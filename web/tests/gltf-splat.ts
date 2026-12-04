@@ -112,7 +112,7 @@ function near(actual: ArrayLike<number>, expected: number[], tolerance: number, 
 }
 
 // The quantized storage the extension allows: rotation as normalized short,
-// opacity as normalized byte, scale as a plain byte the node scales back.
+// opacity as normalized byte, and scale as a plain byte in local space.
 {
   const document = documentOf(oneSplat({
     [`${P}ROTATION`]: accessor([0, 0, 32767, 32767], 4, 5122, true),
@@ -123,14 +123,15 @@ function near(actual: ArrayLike<number>, expected: number[], tolerance: number, 
   assert.deepEqual(warnings, []);
   assert.ok(cloud);
   near(cloud.alphas, [191 / 255], 1e-7, 'a normalized byte is a fraction of 255');
-  near(cloud.scales, [0.5, 1, 2], 1e-6, 'a plain byte is its value, times the node scale');
+  near(cloud.scales, [2, 4, 8], 0, 'a plain byte is its local value');
+  near(cloud.placements!.matrices.subarray(0, 9), [0.25, 0, 0, 0, 0.25, 0, 0, 0, 0.25], 0, 'node scale');
   // A normalized short cannot hold a unit quaternion exactly, and the reader
-  // renormalizes it: a half turn about Z, (0, 0, 1, 1) / sqrt 2.
+  // renormalizes it: a quarter turn about Z, (0, 0, 1, 1) / sqrt 2.
   near(cloud.rotations, [Math.SQRT1_2, 0, 0, Math.SQRT1_2], 1e-6, 'renormalized');
   near(cloud.positions, [0.25, 0.5, 0.75], 1e-7, 'positions take the whole node');
 }
 
-// A node rotation moves positions and orientations into the world and leaves
+// A node rotation moves positions into the world and leaves
 // its inverse as the harmonics' frame.
 {
   const s = Math.SQRT1_2;
@@ -139,7 +140,7 @@ function near(actual: ArrayLike<number>, expected: number[], tolerance: number, 
   const { cloud } = splatCloudFromSceneDocument(document);
   assert.ok(cloud);
   near(cloud.positions, [0, 1, 0], 1e-6, 'x turned onto y');
-  near(cloud.rotations, [s, 0, 0, s], 1e-6, 'the node turns the splat');
+  near(cloud.rotations, [1, 0, 0, 0], 0, 'the splat orientation stays local');
   // World to local: y goes back to x.
   near(cloud.shFrame, [0, 1, 0, -1, 0, 0, 0, 0, 1], 1e-6, 'the inverse rotation, row-major');
 }
@@ -213,13 +214,24 @@ function near(actual: ArrayLike<number>, expected: number[], tolerance: number, 
   assert.match(unknown.warnings[0], /"acescg" is not one the extension defines/);
 }
 
-// A non-uniform node scale shears a rotated gaussian into a shape no axis
-// triple holds; the mean is used, and said.
+// A 45-degree Z rotation of axes (3, 1, 1), followed by a node scale (2, 3, 1).
 {
-  const { cloud, warnings } = splatCloudFromSceneDocument(documentOf(oneSplat(), { scale: [1, 2, 4] }));
+  const { cloud, warnings } = splatCloudFromSceneDocument(documentOf(oneSplat({
+    [`${P}SCALE`]: accessor([3, 1, 1], 3),
+    [`${P}ROTATION`]: accessor([0, 0, Math.sin(Math.PI / 8), Math.cos(Math.PI / 8)], 4),
+  }), { scale: [2, 3, 1] }));
   assert.ok(cloud);
-  near(cloud.scales, [1, 0.5, 0.25], 1e-6, 'scaled by the mean, 2');
-  assert.match(warnings[0], /scales unevenly/);
+  assert.deepEqual(warnings, []);
+  const [w, , , z] = cloud.rotations;
+  const [sx, sy] = cloud.scales;
+  const m = cloud.placements!.matrices;
+  const c = 1 - 2 * z * z, s = 2 * w * z;
+  const x = [m[0] * c * sx, -m[0] * s * sy];
+  const y = [m[4] * s * sx, m[4] * c * sy];
+  const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1];
+  // Float32 rounding of the quaternion before the CPU products, including
+  // input normalization. Bound the resulting covariance error by 8 ULPs at 45.
+  near([dot(x, x), dot(x, y), dot(y, y)], [20, 24, 45], 8 * 2 ** -18, 'world covariance');
 }
 
 // ---------------------------------------------------------------------------

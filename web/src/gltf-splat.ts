@@ -12,10 +12,9 @@
  *
  * What glTF adds is the node. A splat primitive's positions are in its node's
  * space, and the specification has the harmonics turn with the node's
- * rotation. Positions, orientations and scales are moved into the world here,
- * as Cesium does; the harmonics stay where they were stored, and the node's
- * inverse rotation becomes the cloud's `shFrame`, so the renderer turns the
- * view direction instead of the coefficients.
+ * rotation. Positions are moved into the world here. The renderer uses the
+ * placement's linear map for the local covariance and its inverse rotation
+ * for the view direction used to evaluate the local harmonics.
  *
  * Read against the ratified specification (KhronosGroup/glTF `81762cc`), and
  * checked against three implementations of it: Khronos's sample renderer and
@@ -97,18 +96,6 @@ function worldMatrices(document: SceneDocument): Array<number[] | null> {
   return worlds;
 }
 
-/** `r` then `q`, both `(x, y, z, w)`: the orientation `q` has once `r` turns it. */
-function multiplyQuaternions(r: readonly number[], q: readonly number[]): number[] {
-  const [rx, ry, rz, rw] = r;
-  const [qx, qy, qz, qw] = q;
-  return [
-    rw * qx + rx * qw + ry * qz - rz * qy,
-    rw * qy - rx * qz + ry * qw + rz * qx,
-    rw * qz + rx * qy - ry * qx + rz * qw,
-    rw * qw - rx * qx - ry * qy - rz * qz,
-  ];
-}
-
 /** The rotation `(x, y, z, w)` stands for, inverted, row-major: world to local. */
 function inverseRotationRowMajor(q: readonly number[]): number[] {
   const [x, y, z, w] = q;
@@ -120,7 +107,7 @@ function inverseRotationRowMajor(q: readonly number[]): number[] {
   ];
 }
 
-/** One primitive's splats, in the world, before they are joined into a cloud. */
+/** One primitive's local splats, shared by all of its placements. */
 interface PrimitiveSplats {
   count: number;
   positions: Float32Array;
@@ -131,7 +118,6 @@ interface PrimitiveSplats {
   /** Coefficient-major, rgb inside, `coefficientsFor(degree)` a splat. */
   sh: Float32Array;
   degree: number;
-  shFrame: number[];
   colorSpace: 'srgb' | 'linear';
 }
 
@@ -160,7 +146,6 @@ function harmonicDegree(primitive: ScenePrimitive): { degree: number; partial: b
 function readPrimitive(
   document: SceneDocument,
   primitive: ScenePrimitive,
-  world: number[],
   label: string,
   warnings: string[],
 ): PrimitiveSplats | null {
@@ -239,35 +224,15 @@ function readPrimitive(
     warnings.push(`${label}: kernel ${JSON.stringify(extension.kernel)} is drawn as an ellipse`);
   }
 
-  // The node: positions take the whole matrix; orientations its rotation; the
-  // axes its scale, which only a uniform scale carries exactly -- a
-  // non-uniform one shears a rotated gaussian into a shape no axis triple
-  // describes, and is approximated by its mean.
-  const { rotation, scale } = decomposeMat4(world);
-  const meanScale = Math.cbrt(Math.abs(scale[0] * scale[1] * scale[2])) || 1;
-  if (Math.max(...scale) - Math.min(...scale) > 1e-4 * meanScale) {
-    warnings.push(`${label}: its node scales unevenly; the gaussians are scaled by the mean`);
-  }
-
-  const outPositions = new Float32Array(count * 3);
-  const outScales = new Float32Array(count * 3);
   const outRotations = new Float32Array(count * 4);
   const outAlphas = new Float32Array(count);
   const outSh = new Float32Array(count * perChannel * 3);
   for (let splat = 0; splat < count; splat += 1) {
-    const [x, y, z] = [positions[splat * 3], positions[splat * 3 + 1], positions[splat * 3 + 2]];
-    for (let axis = 0; axis < 3; axis += 1) {
-      outPositions[splat * 3 + axis] = world[axis] * x + world[4 + axis] * y + world[8 + axis] * z
-        + world[12 + axis];
-      outScales[splat * 3 + axis] = scales[splat * 3 + axis] * meanScale;
-    }
-    const turned = multiplyQuaternions(rotation, [
-      rotations[splat * 4], rotations[splat * 4 + 1], rotations[splat * 4 + 2], rotations[splat * 4 + 3],
-    ]);
+    const [x, y, z, w] = rotations.subarray(splat * 4, splat * 4 + 4);
     // Normalized here even though the file promises unit quaternions: a
     // normalized byte or short cannot hold one exactly.
-    const length = Math.hypot(...turned) || 1;
-    outRotations.set([turned[3] / length, turned[0] / length, turned[1] / length, turned[2] / length], splat * 4);
+    const length = Math.hypot(x, y, z, w) || 1;
+    outRotations.set([w / length, x / length, y / length, z / length], splat * 4);
     outAlphas[splat] = Math.min(1, Math.max(0, opacities[splat]));
     for (let coefficient = 0; coefficient < perChannel; coefficient += 1) {
       outSh.set(planes[coefficient].subarray(splat * 3, splat * 3 + 3), (splat * perChannel + coefficient) * 3);
@@ -275,14 +240,13 @@ function readPrimitive(
   }
   return {
     count,
-    positions: outPositions,
-    scales: outScales,
+    positions,
+    scales,
     rotations: outRotations,
     alphas: outAlphas,
-    dc: dc.slice(0, count * 3),
+    dc,
     sh: outSh,
     degree,
-    shFrame: inverseRotationRowMajor(rotation),
     colorSpace,
   };
 }
@@ -292,14 +256,12 @@ function readPrimitive(
  *
  * The viewer draws one cloud, so several primitives are joined. What cannot be
  * joined exactly is reported: primitives whose harmonics stop at different
- * degrees are cut to the lowest, and ones placed under different rotations
- * share the first one's harmonic frame, which leaves the others' view-dependent
- * colour turned.
+ * degrees are cut to the lowest.
  */
 export function splatCloudFromSceneDocument(document: SceneDocument): GltfSplats {
   const warnings: string[] = [];
   const worlds = worldMatrices(document);
-  const parts: PrimitiveSplats[] = [];
+  const parts: Array<{ splats: PrimitiveSplats; world: number[] }> = [];
   document.nodes.forEach((node, nodeIndex) => {
     const world = worlds[nodeIndex];
     if (node.mesh === undefined || !world) return;
@@ -312,26 +274,27 @@ export function splatCloudFromSceneDocument(document: SceneDocument): GltfSplats
         warnings.push(`node ${nodeIndex}: GPU instancing of a splat primitive is not drawn; one copy is`);
       }
       const label = `mesh ${node.mesh} primitive ${primitiveIndex}`;
-      const part = readPrimitive(document, primitive, world, label, warnings);
-      if (part) parts.push(part);
+      const splats = readPrimitive(document, primitive, label, warnings);
+      if (splats) parts.push({ splats, world });
     });
   });
   if (parts.length === 0) return { cloud: null, warnings };
 
-  const degree = Math.min(...parts.map((part) => part.degree));
-  if (parts.some((part) => part.degree !== degree)) {
+  const degree = parts.reduce((min, { splats }) => Math.min(min, splats.degree), 3);
+  if (parts.some(({ splats }) => splats.degree !== degree)) {
     warnings.push(`Splat primitives carry different harmonic degrees; all are drawn at degree ${degree}`);
   }
-  const [first] = parts;
-  if (parts.some((part) => part.shFrame.some((value, index) => Math.abs(value - first.shFrame[index]) > 1e-6))) {
-    warnings.push('Splat primitives are placed under different rotations; their view-dependent colour uses the first one\'s');
-  }
-  if (parts.some((part) => part.colorSpace !== first.colorSpace)) {
+  const first = parts[0].splats;
+  if (parts.some(({ splats }) => splats.colorSpace !== first.colorSpace)) {
     warnings.push(`Splat primitives disagree on colorSpace; all are drawn as ${first.colorSpace}`);
   }
 
-  const count = parts.reduce((sum, part) => sum + part.count, 0);
+  const count = parts.reduce((sum, { splats }) => sum + splats.count, 0);
   const perChannel = coefficientsFor(degree);
+  const placements = {
+    matrices: new Float32Array(parts.length * 18),
+    indices: new Uint32Array(count),
+  };
   const cloud: SplatCloud = {
     count,
     positions: new Float32Array(count * 3),
@@ -341,24 +304,39 @@ export function splatCloudFromSceneDocument(document: SceneDocument): GltfSplats
     dc: new Float32Array(count * 3),
     sh: new Float32Array(count * perChannel * 3),
     shDegree: degree,
-    shFrame: Float32Array.from(first.shFrame),
+    shFrame: Float32Array.from(inverseRotationRowMajor(decomposeMat4(parts[0].world).rotation)),
+    placements,
     colorSpace: first.colorSpace,
   };
   let at = 0;
-  for (const part of parts) {
-    cloud.positions.set(part.positions, at * 3);
+  parts.forEach(({ splats: part, world }, placement) => {
+    const frame = placement === 0
+      ? cloud.shFrame
+      : inverseRotationRowMajor(decomposeMat4(world).rotation);
+    placements.matrices.set([
+      world[0], world[1], world[2], world[4], world[5], world[6], world[8], world[9], world[10],
+      frame[0], frame[3], frame[6], frame[1], frame[4], frame[7], frame[2], frame[5], frame[8],
+    ], placement * 18);
+    placements.indices.fill(placement, at, at + part.count);
     cloud.scales.set(part.scales, at * 3);
     cloud.rotations.set(part.rotations, at * 4);
     cloud.alphas.set(part.alphas, at);
     cloud.dc.set(part.dc, at * 3);
     const partPerChannel = coefficientsFor(part.degree);
     for (let splat = 0; splat < part.count; splat += 1) {
+      const source = splat * 3;
+      const dest = (at + splat) * 3;
+      const x = part.positions[source], y = part.positions[source + 1], z = part.positions[source + 2];
+      for (let axis = 0; axis < 3; axis += 1) {
+        cloud.positions[dest + axis] = world[axis] * x + world[4 + axis] * y
+          + world[8 + axis] * z + world[12 + axis];
+      }
       cloud.sh.set(
         part.sh.subarray(splat * partPerChannel * 3, (splat * partPerChannel + perChannel) * 3),
         (at + splat) * perChannel * 3,
       );
     }
     at += part.count;
-  }
+  });
   return { cloud, warnings };
 }

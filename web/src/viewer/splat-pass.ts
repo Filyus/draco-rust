@@ -59,6 +59,8 @@ uniform int uShDegree;
 // rotation. The harmonics are a function of direction in their own frame.
 uniform vec3 uEye;
 uniform mat3 uShFrame;
+uniform highp sampler2D uPlacements;
+uniform int uPlacementWidth;
 
 uniform mat4 uView;
 uniform mat4 uProjection;
@@ -85,6 +87,14 @@ mat3 rotationOf(vec4 q) {
 vec4 splatTexel(uint splat, int which) {
   int texel = int(splat) * 4 + which;
   return texelFetch(uSplats, ivec2(texel % uTextureWidth, texel / uTextureWidth), 0);
+}
+
+vec3 placementColumn(int texel) {
+  return texelFetch(uPlacements, ivec2(texel % uPlacementWidth, texel / uPlacementWidth), 0).xyz;
+}
+
+mat3 placementMatrix(int texel) {
+  return mat3(placementColumn(texel), placementColumn(texel + 1), placementColumn(texel + 2));
 }
 
 vec3 harmonic(uint splat, int coefficients, int k) {
@@ -140,9 +150,11 @@ void main() {
   vec4 centreAlpha = splatTexel(aIndex, 0);
   vec3 aCenter = centreAlpha.xyz;
   float aAlpha = centreAlpha.w;
-  vec3 aScale = splatTexel(aIndex, 1).xyz;
+  vec4 scaleAndIndex = splatTexel(aIndex, 1);
+  vec3 aScale = scaleAndIndex.xyz;
   vec4 aRotation = splatTexel(aIndex, 2);
-  vec3 aDc = splatTexel(aIndex, 3).xyz;
+  vec4 dcAndIndex = splatTexel(aIndex, 3);
+  vec3 aDc = dcAndIndex.xyz;
 
   vec4 viewCenter = uView * vec4(aCenter, 1.0);
   vec4 clip = uProjection * viewCenter;
@@ -161,6 +173,8 @@ void main() {
     rotation[1] * aScale.y,
     rotation[2] * aScale.z
   );
+  int placementTexel = int(uint(scaleAndIndex.w) | (uint(dcAndIndex.w) << 16u)) * 6;
+  if (uPlacementWidth > 0) scaled = placementMatrix(placementTexel) * scaled;
   mat3 covariance = scaled * transpose(scaled);
   mat3 viewRotation = mat3(uView);
   mat3 viewCovariance = viewRotation * covariance * transpose(viewRotation);
@@ -222,7 +236,9 @@ void main() {
   vLocal = aCorner * uExtent;
   // From the eye to the splat, as the reference and glTF both define it, and
   // turned into the harmonics' frame rather than turning the harmonics.
-  vec3 dir = normalize(uShFrame * (aCenter - uEye));
+  mat3 shFrame = uShFrame;
+  if (uPlacementWidth > 0 && uShDegree > 0) shFrame = placementMatrix(placementTexel + 3);
+  vec3 dir = normalize(shFrame * (aCenter - uEye));
   vec3 colour = SH_C0_CONST * aDc + evaluateHarmonics(aIndex, dir, uShDegree) + 0.5;
   vColour = vec4(colour, aAlpha);
   gl_Position = vec4(
@@ -283,6 +299,8 @@ export interface SplatResources {
   /** One RGB32F texel a harmonic coefficient, or null when there are none. */
   harmonics: WebGLTexture | null;
   harmonicsWidth: number;
+  placements: WebGLTexture | null;
+  placementWidth: number;
   shDegree: number;
   cloud: SplatCloud;
   scratch: SortScratch;
@@ -301,6 +319,8 @@ export interface SplatResources {
     shDegree: WebGLUniformLocation | null;
     eye: WebGLUniformLocation | null;
     shFrame: WebGLUniformLocation | null;
+    placements: WebGLUniformLocation | null;
+    placementWidth: WebGLUniformLocation | null;
     linearColour: WebGLUniformLocation | null;
   };
 }
@@ -380,6 +400,8 @@ export function packSplats(cloud: SplatCloud): Float32Array {
     packed[at + 4] = cloud.scales[splat * 3];
     packed[at + 5] = cloud.scales[splat * 3 + 1];
     packed[at + 6] = cloud.scales[splat * 3 + 2];
+    const placement = cloud.placements?.indices[splat] ?? 0;
+    packed[at + 7] = placement & 0xffff;
     packed[at + 8] = cloud.rotations[splat * 4];
     packed[at + 9] = cloud.rotations[splat * 4 + 1];
     packed[at + 10] = cloud.rotations[splat * 4 + 2];
@@ -387,6 +409,7 @@ export function packSplats(cloud: SplatCloud): Float32Array {
     packed[at + 12] = cloud.dc[splat * 3];
     packed[at + 13] = cloud.dc[splat * 3 + 1];
     packed[at + 14] = cloud.dc[splat * 3 + 2];
+    packed[at + 15] = placement >>> 16;
   }
   return packed;
 }
@@ -493,6 +516,13 @@ export function makeSortScratch(count: number): SortScratch {
 }
 
 export function uploadSplats(gl: WebGL2RenderingContext, cloud: SplatCloud): SplatResources {
+  const { width: textureWidth, height } = layoutFor(gl, cloud.count * 4, 'data');
+  const perChannel = coefficientsFor(cloud.shDegree);
+  const coefficientTexels = cloud.count * perChannel;
+  const shLayout = perChannel > 0 && cloud.sh.length >= coefficientTexels * 3
+    ? layoutFor(gl, coefficientTexels, 'harmonics') : null;
+  const matrices = cloud.placements?.matrices;
+  const placementLayout = matrices?.length ? layoutFor(gl, matrices.length / 3, 'placements') : null;
   const program = link(gl);
   const vao = gl.createVertexArray()!;
   gl.bindVertexArray(vao);
@@ -520,7 +550,6 @@ export function uploadSplats(gl: WebGL2RenderingContext, cloud: SplatCloud): Spl
 
   // The splats themselves, which never move again.
   const packed = packSplats(cloud);
-  const { width: textureWidth, height } = layoutFor(gl, cloud.count * 4, 'data');
   const padded = new Float32Array(textureWidth * height * 4);
   padded.set(packed);
   const texture = gl.createTexture()!;
@@ -540,10 +569,7 @@ export function uploadSplats(gl: WebGL2RenderingContext, cloud: SplatCloud): Spl
   // a second texture rather than more channels on the first.
   let harmonics: WebGLTexture | null = null;
   let harmonicsWidth = 1;
-  const perChannel = coefficientsFor(cloud.shDegree);
-  if (perChannel > 0 && cloud.sh.length >= cloud.count * perChannel * 3) {
-    const coefficientTexels = cloud.count * perChannel;
-    const shLayout = layoutFor(gl, coefficientTexels, 'harmonics');
+  if (shLayout) {
     harmonicsWidth = shLayout.width;
     const shHeight = shLayout.height;
     const shPadded = new Float32Array(harmonicsWidth * shHeight * 3);
@@ -560,6 +586,21 @@ export function uploadSplats(gl: WebGL2RenderingContext, cloud: SplatCloud): Spl
     gl.bindTexture(gl.TEXTURE_2D, null);
   }
 
+  let placements: WebGLTexture | null = null;
+  if (placementLayout && matrices) {
+    const { width, height: rows } = placementLayout;
+    const data = new Float32Array(width * rows * 3);
+    data.set(matrices);
+    placements = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, placements);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB32F, width, rows, 0, gl.RGB, gl.FLOAT, data);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
   return {
     program,
     vao,
@@ -570,6 +611,8 @@ export function uploadSplats(gl: WebGL2RenderingContext, cloud: SplatCloud): Spl
     textureHeight: height,
     harmonics,
     harmonicsWidth,
+    placements,
+    placementWidth: placementLayout?.width ?? 0,
     shDegree: harmonics ? cloud.shDegree : 0,
     cloud,
     scratch: makeSortScratch(cloud.count),
@@ -588,6 +631,8 @@ export function uploadSplats(gl: WebGL2RenderingContext, cloud: SplatCloud): Spl
       shDegree: gl.getUniformLocation(program, 'uShDegree'),
       eye: gl.getUniformLocation(program, 'uEye'),
       shFrame: gl.getUniformLocation(program, 'uShFrame'),
+      placements: gl.getUniformLocation(program, 'uPlacements'),
+      placementWidth: gl.getUniformLocation(program, 'uPlacementWidth'),
       linearColour: gl.getUniformLocation(program, 'uLinearColour'),
     },
   };
@@ -640,6 +685,10 @@ export function drawSplats(
   gl.bindTexture(gl.TEXTURE_2D, splats.harmonics);
   gl.uniform1i(splats.uniforms.harmonics, 1);
   gl.uniform1i(splats.uniforms.harmonicsWidth, splats.harmonicsWidth);
+  gl.activeTexture(gl.TEXTURE2);
+  gl.bindTexture(gl.TEXTURE_2D, splats.placements);
+  gl.uniform1i(splats.uniforms.placements, 2);
+  gl.uniform1i(splats.uniforms.placementWidth, splats.placementWidth);
   gl.uniform1i(splats.uniforms.shDegree, splats.shDegree);
   gl.uniform3f(splats.uniforms.eye, eye[0], eye[1], eye[2]);
   // Row-major in the cloud, column-major in GLSL.
@@ -675,5 +724,6 @@ export function disposeSplats(gl: WebGL2RenderingContext, splats: SplatResources
   gl.deleteBuffer(splats.instances);
   gl.deleteTexture(splats.texture);
   if (splats.harmonics) gl.deleteTexture(splats.harmonics);
+  if (splats.placements) gl.deleteTexture(splats.placements);
   gl.deleteProgram(splats.program);
 }

@@ -48,13 +48,16 @@ function cloudOf(positions: number[][]): SplatCloud {
   const cloud = cloudOf([[10, 11, 12], [20, 21, 22]]);
   const packed = packSplats(cloud);
   assert.equal(packed.length, 2 * STRIDE);
-  // Four RGBA texels: centre and alpha, scale, rotation, colour. The two spare
-  // floats are padding and must stay zero, or the shader reads them as data.
+  // Clouds without placements have zeros in both index fields.
   assert.deepEqual(
     [...packed.subarray(0, STRIDE)].map((v) => Math.round(v * 10) / 10),
     [10, 11, 12, 0.4, 0.1, 0.2, 0.3, 0, 1, 0, 0, 0, 0.5, 0.6, 0.7, 0],
   );
   assert.equal(packed[STRIDE], 20, 'the second splat starts at the second stride');
+  cloud.placements = { matrices: new Float32Array(0), indices: Uint32Array.of(0, 0xfedcba98) };
+  const placed = packSplats(cloud);
+  assert.equal(placed[STRIDE + 7], 0xba98);
+  assert.equal(placed[STRIDE + 15], 0xfedc);
 }
 
 // ---------------------------------------------------------------------------

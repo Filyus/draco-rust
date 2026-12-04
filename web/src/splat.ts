@@ -33,7 +33,7 @@ export interface SplatCloud {
   count: number;
   /** `xyz` per splat, in the viewer's world: Y up. */
   positions: Float32Array;
-  /** The gaussian's axes as lengths, not the log a PLY stores. */
+  /** The gaussian's axes as lengths, in placement space when present. */
   scales: Float32Array;
   /** Normalized, `(w, x, y, z)` — not glTF's `xyzw`. */
   rotations: Float32Array;
@@ -52,11 +52,8 @@ export interface SplatCloud {
    * coefficient-major with rgb inside -- which is a PLY's layout transposed,
    * and exactly glTF's `SH_DEGREE_l_COEF_m` in order.
    *
-   * **In the frame the file stored them in, not the world's.** Positions and
-   * orientations are moved into the world on the way in, and these are not,
-   * because rotating a harmonic basis is a much heavier job than rotating a
-   * direction. So the renderer turns the view direction into this frame
-   * instead, through `shFrame`.
+   * In the frame the file stored them in. The renderer turns the view
+   * direction into this frame using the placement or `shFrame`.
    */
   sh: Float32Array;
   /** 0 when the file carried no usable harmonics, up to 3. */
@@ -66,10 +63,15 @@ export interface SplatCloud {
    * numbers, row-major. What the harmonics are asked about is this times the
    * direction from the eye to the splat.
    *
-   * A PLY's is the upright turn, which is its own inverse; a glTF splat's is
-   * the inverse of the rotation of the node that placed it.
+   * Used for clouds without placements, such as PLY and standalone Draco.
    */
   shFrame: Float32Array;
+  placements?: {
+    /** Per placement: two column-major mat3s, local-to-world linear and world-to-SH. */
+    matrices: Float32Array;
+    /** One placement index per splat, in the same order as positions. */
+    indices: Uint32Array;
+  };
   /**
    * What the reconstructed colour means. `srgb` is display-encoded, as 3DGS
    * trains, and is decoded to light before blending; `linear` already is

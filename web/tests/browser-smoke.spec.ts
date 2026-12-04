@@ -1071,9 +1071,12 @@ test('a KHR_gaussian_splatting glTF reads as the same splats as the PLY it came 
 
   expect(fromGltf.shDegree).toBe(3);
   expect(fromGltf.colorSpace).toBe('srgb');
-  // The node's half turn is the PLY reader's own, so every field agrees --
-  // to float32 rounding of a quaternion renormalized on the way in, and
-  // nothing else.
+  // The glTF quaternion is local. Apply the node's half turn about X to
+  // compare it with the orientation already upright in the PLY cloud.
+  for (let at = 0; at < fromGltf.rotations.length; at += 4) {
+    const [w, x, y, z] = fromGltf.rotations.slice(at, at + 4);
+    fromGltf.rotations.splice(at, 4, -x, w, -z, y);
+  }
   for (const field of ['positions', 'scales', 'rotations', 'alphas', 'dc', 'sh', 'shFrame'] as const) {
     const worst = fromPly[field].reduce((max, value, index) =>
       Math.max(max, Math.abs(value - fromGltf[field][index])), 0);
@@ -1167,9 +1170,49 @@ test('splat instance lighting is independent of node enumeration', async ({ page
   await splatPixels(page, tinySplatGltf(64), 0.7);
   const controlB = await splatPixels(page, JSON.stringify(scene), 0.7, 128);
   expect(controlA.every((v, i) => v === controlB[i])).toBe(true);
-  console.log('RGB channels changed by node enumeration:', changed);
-  test.fail(true, 'The viewer currently shares the first instance harmonic frame.');
   expect(changed).toBe(0);
+});
+
+test('a splat under non-uniform scale renders its full covariance', async ({ page }) => {
+  await page.goto('/index.html');
+  await waitForConverterReady(page);
+  const scene = JSON.parse(tinySplatGltf(1, [0, 0, 0, 1]));
+  const uri: string = scene.buffers[0].uri;
+  const bin = Buffer.from(uri.slice(uri.indexOf(',') + 1), 'base64');
+  delete scene.buffers[0].uri;
+  const attributes = scene.meshes[0].primitives[0].attributes;
+  const prefix = 'KHR_gaussian_splatting:';
+  const write = (semantic: string, values: number[]) => {
+    const { bufferView } = scene.accessors[attributes[semantic]];
+    const { byteOffset } = scene.bufferViews[bufferView];
+    values.forEach((value, index) => bin.writeFloatLE(value, byteOffset + index * 4));
+  };
+  const file = (name: string) => ({
+    name, mimeType: 'model/gltf-binary', buffer: glbOf(scene, bin),
+  });
+  write('POSITION', [0, 0, 0]);
+  scene.accessors[attributes.POSITION].min = scene.accessors[attributes.POSITION].max = [0, 0, 0];
+  write(prefix + 'OPACITY', [1]);
+  write(prefix + 'SH_DEGREE_0_COEF_0', [1, 0.5, 0]);
+  for (const semantic of Object.keys(attributes)) {
+    if (/SH_DEGREE_[123]/.test(semantic)) delete attributes[semantic];
+  }
+  write(prefix + 'SCALE', [0.9, 0.3, 0.3]);
+  write(prefix + 'ROTATION', [0, 0, Math.sin(Math.PI / 8), Math.cos(Math.PI / 8)]);
+  scene.nodes[0].scale = [2, 3, 1];
+  const transformed = await splatPixels(page, file('scaled-covariance.glb'), 0.7, 1);
+
+  // Diagonalize the analytic XY covariance [[20,24],[24,45]].
+  const separation = Math.hypot(20 - 45, 2 * 24);
+  const angle = Math.atan2(2 * 24, 20 - 45) / 2;
+  delete scene.nodes[0].scale;
+  write(prefix + 'SCALE', [Math.sqrt((65 + separation) / 2) * 0.3, Math.sqrt((65 - separation) / 2) * 0.3, 0.3]);
+  write(prefix + 'ROTATION', [0, 0, Math.sin(angle / 2), Math.cos(angle / 2)]);
+  await splatPixels(page, tinySplatGltf(16), 0.7, 16);
+  const baked = await splatPixels(page, file('baked-covariance.glb'), 0.7, 1);
+  expect(baked.filter((v, i) => i % 4 === 0 && v > 64).length).toBeGreaterThan(100);
+  // Allow one output code value for rounding across the Float32 and 8-bit boundaries.
+  expect(transformed.reduce((worst, v, i) => Math.max(worst, Math.abs(v - baked[i])), 0)).toBeLessThanOrEqual(1);
 });
 
 /** Assembled GLB bytes: JSON chunk padded to four, BIN chunk zero-padded. */
