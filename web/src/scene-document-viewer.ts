@@ -23,6 +23,7 @@ import type {
   SceneAccessor,
   SceneAnimation,
   SceneDocument,
+  SceneInstancing,
   SceneLight,
   SceneMaterial,
   SceneMesh,
@@ -75,10 +76,10 @@ export function buildViewerSceneFromDocument(document: SceneDocument, variant: n
     )),
     aabb: meshAabb(mesh, accessors),
   }));
-  const nodes = document.nodes.map((node) => ({
-    ...adaptNode(node, document),
-    ...(adaptInstancing(node, accessors) ? { instancing: adaptInstancing(node, accessors)! } : {}),
-  }));
+  const nodes = document.nodes.map((node) => {
+    const instancing = adaptInstancing(node, accessors);
+    return { ...adaptNode(node, document), ...(instancing ? { instancing } : {}) };
+  });
   const materials = document.materials.map(adaptMaterial);
   const textures = document.textures.map((texture, textureIndex) => adaptTexture(texture, document.resources, textureIndex));
   const skins = document.skins.map((skin, skinIndex) => adaptSkin(skin, nodes, accessors, skinIndex));
@@ -197,25 +198,37 @@ function adaptPrimitive(
  * attribute the node left out takes the identity value for its part, which is
  * what "any subset" means in the extension.
  */
+export function* instanceMatrices(
+  source: SceneInstancing,
+  accessors: readonly (RuntimeAccessor | SceneAccessor)[],
+): IterableIterator<number[]> {
+  const read = (semantic: string) => {
+    const index = source.attributes[semantic];
+    return index === undefined ? null : floatAccessor(accessors[index]);
+  };
+  const translations = read('TRANSLATION');
+  const rotations = read('ROTATION');
+  const scales = read('SCALE');
+  for (let index = 0; index < source.count; index += 1) {
+    const rotation = rotations ? rotations.subarray(index * 4, index * 4 + 4) : [0, 0, 0, 1];
+    const length = Math.hypot(...rotation);
+    const trs = {
+      translation: translations ? [...translations.subarray(index * 3, index * 3 + 3)] : [0, 0, 0],
+      rotation: length > 0 && Number.isFinite(length) ? Array.from(rotation, (value) => value / length) : [0, 0, 0, 1],
+      scale: scales ? [...scales.subarray(index * 3, index * 3 + 3)] : [1, 1, 1],
+    };
+    yield composeTrs(trs);
+  }
+}
+
 function adaptInstancing(node: SceneNode, accessors: RuntimeAccessor[]): ViewerInstancing | undefined {
   const source = node.instancing;
   if (!source) return undefined;
-  const read = (semantic: string, components: number) => {
-    const index = source.attributes[semantic];
-    void components;
-    return index === undefined ? null : floatAccessor(accessors[index]);
-  };
-  const translations = read('TRANSLATION', 3);
-  const rotations = read('ROTATION', 4);
-  const scales = read('SCALE', 3);
   const matrices = new Float32Array(source.count * 16);
-  for (let index = 0; index < source.count; index += 1) {
-    const trs = {
-      translation: translations ? [...translations.subarray(index * 3, index * 3 + 3)] : [0, 0, 0],
-      rotation: rotations ? [...rotations.subarray(index * 4, index * 4 + 4)] : [0, 0, 0, 1],
-      scale: scales ? [...scales.subarray(index * 3, index * 3 + 3)] : [1, 1, 1],
-    };
-    matrices.set(composeTrs(trs), index * 16);
+  let offset = 0;
+  for (const matrix of instanceMatrices(source, accessors)) {
+    matrices.set(matrix, offset);
+    offset += 16;
   }
   return { matrices, count: source.count };
 }
@@ -414,7 +427,7 @@ function textureInfo(info: TextureInfo | undefined) {
  * `normalized` decides whether an integer means itself or a fraction of its
  * range.
  */
-function floatAccessor(accessor: RuntimeAccessor): Float32Array {
+function floatAccessor(accessor: RuntimeAccessor | SceneAccessor): Float32Array {
   const view = new DataView(accessor.bytes.buffer, accessor.bytes.byteOffset, accessor.bytes.byteLength);
   const width = componentByteSize(accessor.componentType);
   const values = new Float32Array(accessor.count * accessor.components);

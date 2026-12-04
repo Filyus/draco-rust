@@ -1274,28 +1274,32 @@ function sourceSplatDoc() {
   return { doc, bin };
 }
 
-function sourceSplatsFile(): SplatFile & { buffer: Buffer } {
+/** Two overlapping copies, encoded as nodes or EXT_mesh_gpu_instancing. */
+function instancedSplatsFile(instanced: boolean): SplatFile {
   const { doc, bin } = sourceSplatDoc();
-  return { name: 'splat-source.glb', mimeType: 'model/gltf-binary', buffer: glbOf(doc, bin) };
-}
-
-/** The same source splats, instantiated twice through EXT_mesh_gpu_instancing. */
-function instancedSplatsFile(): SplatFile & { buffer: Buffer } {
-  const { doc, bin } = sourceSplatDoc();
+  const translations = [[0.25, 0, 0.125], [-0.25, 0, -0.125]];
+  const rotations = [[0, 0, 0, 1], [0, 0, 1, 0]];
+  doc.nodes.push({ children: instanced ? [0] : [0, 2], translation: [0, 0.25, 0] });
+  doc.scenes[0].nodes = [1];
+  if (!instanced) {
+    Object.assign(doc.nodes[0], { translation: translations[0], rotation: rotations[0] });
+    doc.nodes.push({ mesh: 0, translation: translations[1], rotation: rotations[1] });
+    return { name: 'splat-nodes.glb', mimeType: 'model/gltf-binary', buffer: glbOf(doc, bin) };
+  }
   const instances = Buffer.concat([
-    Buffer.from(new Float32Array([7, 0, 0, -7, 0, 0]).buffer),
-    Buffer.from(new Float32Array([0, 0, 0, 1, 0, 0, Math.SQRT1_2, Math.SQRT1_2]).buffer),
+    Buffer.from(new Float32Array(translations.flat()).buffer),
+    Buffer.from(new Int8Array(rotations.flat().map((value) => 127 * value)).buffer),
   ]);
   doc.bufferViews.push(
     { buffer: 0, byteOffset: bin.length, byteLength: 24 },
-    { buffer: 0, byteOffset: bin.length + 24, byteLength: 32 },
+    { buffer: 0, byteOffset: bin.length + 24, byteLength: 8 },
   );
   doc.accessors.push(
     {
       bufferView: doc.bufferViews.length - 2, componentType: 5126, count: 2,
-      type: 'VEC3', min: [-7, 0, 0], max: [7, 0, 0],
+      type: 'VEC3', min: translations[1], max: translations[0],
     },
-    { bufferView: doc.bufferViews.length - 1, componentType: 5126, count: 2, type: 'VEC4' },
+    { bufferView: doc.bufferViews.length - 1, componentType: 5120, normalized: true, count: 2, type: 'VEC4' },
   );
   doc.nodes[0].extensions = {
     EXT_mesh_gpu_instancing: {
@@ -1358,18 +1362,15 @@ test('a mixed splat asset with an unknown required extension is rejected', async
   expect((await loadedSplatCloud(page))?.count ?? 0).toBe(0);
 });
 
-test('a gpu-instanced splat node draws one copy with a warning until per-instance drawing lands', async ({ page }) => {
+test('a gpu-instanced splat node draws the same overlapping copies as separate nodes', async ({ page }) => {
   await page.goto('/index.html');
   await waitForConverterReady(page);
   const azimuth = 0.7;
-  // Two instances with distinct transforms. The draft's decoded-accessor rules
-  // put per-instance SH rotation on the renderer; the viewer warns and draws
-  // the primitive once at the node transform. Pinned here so implementing the
-  // rule turns this test loud instead of silently wrong.
-  const instanced = await splatPixels(page, instancedSplatsFile(), azimuth);
-  // Same guard against the stale-count race between two 64-splat files.
+  const instanced = await splatPixels(page, instancedSplatsFile(true), azimuth, 128);
+  await expect(page.locator('#console')).not.toContainText('one copy is');
   await splatPixels(page, tinySplatGltf(16), azimuth, 16);
-  const plain = await splatPixels(page, sourceSplatsFile(), azimuth);
+  const plain = await splatPixels(page, instancedSplatsFile(false), azimuth, 128);
+  expect(plain.filter((value, index) => index % 4 !== 3 && value > 64).length).toBeGreaterThan(100);
   expect(instanced).toEqual(plain);
 });
 

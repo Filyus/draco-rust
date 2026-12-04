@@ -33,6 +33,7 @@ import {
 } from './component-values.ts';
 import { composeTrs, decomposeMat4, identityMat4, multiplyMat4 } from './mat4.ts';
 import type { SceneAccessor, SceneDocument, ScenePrimitive } from './scene-document.ts';
+import { instanceMatrices } from './scene-document-viewer.ts';
 import { coefficientsFor } from './splat.ts';
 import type { SplatCloud } from './splat.ts';
 
@@ -262,20 +263,24 @@ export function splatCloudFromSceneDocument(document: SceneDocument): GltfSplats
   const warnings: string[] = [];
   const worlds = worldMatrices(document);
   const parts: Array<{ splats: PrimitiveSplats; world: number[] }> = [];
+  const decoded = new Map<ScenePrimitive, PrimitiveSplats | null>();
   document.nodes.forEach((node, nodeIndex) => {
     const world = worlds[nodeIndex];
     if (node.mesh === undefined || !world) return;
     const mesh = document.meshes[node.mesh];
+    let placements: number[][] | undefined;
     mesh?.primitives.forEach((primitive, primitiveIndex) => {
       const isSplat = primitive.gaussianSplatting
         || Object.keys(primitive.attributes).some((semantic) => semantic.startsWith(PREFIX));
       if (!isSplat) return;
-      if (node.instancing) {
-        warnings.push(`node ${nodeIndex}: GPU instancing of a splat primitive is not drawn; one copy is`);
-      }
       const label = `mesh ${node.mesh} primitive ${primitiveIndex}`;
-      const splats = readPrimitive(document, primitive, label, warnings);
-      if (splats) parts.push({ splats, world });
+      if (!decoded.has(primitive)) decoded.set(primitive, readPrimitive(document, primitive, label, warnings));
+      const splats = decoded.get(primitive);
+      if (!splats?.count) return;
+      placements ??= node.instancing
+        ? Array.from(instanceMatrices(node.instancing, document.accessors), (local) => multiplyMat4(world, local)!)
+        : [world];
+      for (const placement of placements) parts.push({ splats, world: placement });
     });
   });
   if (parts.length === 0) return { cloud: null, warnings };

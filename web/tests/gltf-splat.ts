@@ -150,6 +150,21 @@ function near(actual: ArrayLike<number>, expected: number[], tolerance: number, 
 // ---------------------------------------------------------------------------
 
 {
+  const document = documentOf(oneSplat({ POSITION: accessor([1, 0, 0], 3) }), {
+    translation: [10, 0, 0], scale: [2, 3, 1],
+  });
+  const instanceRotation = document.accessors.push(accessor([0, 0, 0, 127, 0, 0, 90, 90], 4, 5120, true)) - 1;
+  document.nodes[0].instancing = { count: 2, attributes: { ROTATION: instanceRotation } };
+  const { cloud, warnings } = splatCloudFromSceneDocument(document);
+  assert.ok(cloud?.placements);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual([...cloud.placements.indices], [0, 1]);
+  near(cloud.positions, [12, 0, 0, 10, 3, 0], 2 ** -22, 'instance rotation before node scale and translation');
+  near(cloud.placements.matrices.subarray(18, 27), [0, 3, 0, -2, 0, 0, 0, 0, 1], 2 ** -22, 'instance linear map');
+  near(cloud.placements.matrices.subarray(27, 36), [0, -1, 0, 1, 0, 0, 0, 0, 1], 2 ** -22, 'instance SH frame');
+}
+
+{
   const band1 = [0, 1, 2].map((m) => [10 + m, 20 + m, 30 + m]);
   const document = documentOf(oneSplat(Object.fromEntries(band1.map((rgb, m) => [
     `${P}SH_DEGREE_1_COEF_${m}`, accessor(rgb, 3),
