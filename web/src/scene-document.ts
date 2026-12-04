@@ -418,7 +418,7 @@ export function validateSceneDocument(input: unknown): ValidationResult {
 
   const parentCount = new Uint32Array(document.nodes.length);
   document.nodes.forEach((node: Untrusted, nodeIndex: number) => {
-    validateNode(node, nodeIndex, document, parentCount, errors, warnings, capabilities);
+    validateNode(node, nodeIndex, document, parentCount, errors, capabilities);
   });
   parentCount.forEach((count, nodeIndex) => {
     if (count > 1) errors.push(`nodes[${nodeIndex}] has multiple parents`);
@@ -714,7 +714,6 @@ function validateNode(
   document: Untrusted,
   parentCount: Uint32Array,
   errors: string[],
-  warnings: string[],
   capabilities: SceneCapabilities,
 ) {
   const label = `nodes[${index}]`;
@@ -725,7 +724,6 @@ function validateNode(
   if (hasMatrix) {
     validateNumberArray(node.matrix, 16, `${label}.matrix`, errors);
     capabilities.matrixNodes = true;
-    warnings.push(`${label} uses a matrix local transform; animated matrix nodes must be baked to TRS for GLB export`);
   } else {
     validateNumberArray(node.translation, 3, `${label}.translation`, errors, [0, 0, 0]);
     validateQuaternion(node.rotation, `${label}.rotation`, errors);

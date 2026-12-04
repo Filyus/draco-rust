@@ -7,6 +7,7 @@ import {
     sceneDocumentTransferables,
     validateSceneDocument,
 } from '../src/scene-document.ts';
+import { lowerSceneDocumentToGltf } from '../src/scene-document-gltf.ts';
 
 function bytes(values: Float32Array | Uint16Array): Uint8Array {
     return new Uint8Array(values.buffer.slice(values.byteOffset, values.byteOffset + values.byteLength));
@@ -113,14 +114,26 @@ delete matrixDocument.nodes[1].rotation;
 delete matrixDocument.nodes[1].scale;
 matrixDocument.nodes[1].matrix = [
     1, 0, 0, 0,
+    0, 0, -1, 0,
     0, 1, 0, 0,
-    0, 0, 1, 0,
     0, 0, 0, 1,
 ];
 const matrixResult = validateSceneDocument(matrixDocument);
 assert.equal(matrixResult.ok, true);
 assert.equal(matrixResult.capabilities.matrixNodes, true);
-assert.match(matrixResult.warnings.join('\n'), /matrix local transform/);
+assert.deepEqual(matrixResult.warnings, result.warnings);
+
+const loweredStatic = lowerSceneDocumentToGltf(matrixDocument);
+const decode = (json: Uint8Array) => JSON.parse(new TextDecoder().decode(json));
+assert.deepEqual(decode(loweredStatic.json).nodes[1].matrix, matrixDocument.nodes[1].matrix);
+matrixDocument.animations[0].channels[0].node = 1;
+const animatedMatrix = validateSceneDocument(matrixDocument);
+assert.equal(animatedMatrix.ok, true);
+assert.match(animatedMatrix.warnings.join('\n'), /targets a matrix node/);
+const loweredAnimated = lowerSceneDocumentToGltf(matrixDocument);
+assert.equal(decode(loweredAnimated.json).nodes[1].matrix, undefined);
+assert.ok(decode(loweredAnimated.json).nodes[1].rotation);
+assert.match(loweredAnimated.warnings.join('\n'), /baked to local TRS/);
 
 const invalid = cloneSceneDocument(document);
 invalid.accessors[0].bytes = new Uint8Array(1);
