@@ -6,6 +6,13 @@ The local writer uses `draco-gltf` to write the point stream and its nested
 extension. The fixture builder combines it with the mesh. The verifier reopens the GLB
 with Google's full Draco decoder, checks geometry types and counts, resolves
 attribute IDs, and compares every decoded splat component with its source.
+The JavaScript GLB verifier checks the nested extension, accessor types and
+required declarations. It computes the two placements from the scene graph
+using Three.js math, checks every world center and a degree-one SH response,
+and verifies that an equivalent in-memory GPU-instanced variant gives the same
+placements. It normalizes the decoded rotations and rejects a scene with an
+unknown required extension. This verifier reads the generated GLB directly
+without calling `draco-gltf`.
 
 To compress a `POINTS` primitive that declares
 `KHR_gaussian_splatting`, set `CompressionOptions::compress_splats`
@@ -62,17 +69,14 @@ The single-instance camera/rotation equivalence check passes. The compressed
 path loads `mixed.glb` directly through the app reader and draws a frame
 byte-identical to the same scene with interleaved plain splat accessors.
 The browser also rejects a variant with an unknown required extension.
-A node instantiating the splat
-primitive through `EXT_mesh_gpu_instancing` draws one copy at the node
-transform; the reader collects the instance transforms, per-instance drawing
-is not implemented yet, and the test pins that behavior so implementing the
-draft's per-instance rule turns it loud.
+Two overlapping `EXT_mesh_gpu_instancing` copies with signed normalized
+rotations render a byte-identical frame to equivalent separate nodes. Reversing
+the enumeration of two nodes with different rotations leaves their visible SH
+lighting unchanged. A separate test checks non-uniform node scale against an
+analytically equivalent splat with its world covariance baked into its axes.
 
-With two plain nodes instantiating the same mesh, reversing their enumeration
-changes visible SH lighting in the current viewer. Repeating the comparison
-with equal rotations produces byte-identical frames. The failing pixel
-comparison is marked as an expected failure until the viewer retains a
-harmonic frame per instance.
+See [proposed Khronos clarifications](khronos-proposals.md) for wording covering
+quaternion normalization and per-placement SH rotation.
 
 ## Fixed-overhead size and loading comparison
 

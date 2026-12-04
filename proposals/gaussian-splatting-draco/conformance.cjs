@@ -285,6 +285,10 @@ async function run() {
         repeated._POINT_ID.flat().sort((a, b) => a - b),
         Array.from({ length: count }, (_, i) => (i === 1 ? 0 : i)),
     );
+    const copies = repeated._POINT_ID.flatMap(([id], i) => id === 0 ? [i] : []);
+    for (const values of Object.values(repeated)) {
+        assert.deepEqual(values[copies[0]], values[copies[1]], 'duplicate point values and multiplicity');
+    }
     const [scene, bytes] = build('plain');
     checkReader('kd-tree', scene, bytes);
     checkReader('sequential', ...readGLB(path.join(__dirname, 'mixed.glb')));
