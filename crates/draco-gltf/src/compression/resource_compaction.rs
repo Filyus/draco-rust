@@ -78,13 +78,11 @@ pub(super) fn compact_draco_only_resources(
     let mut blocks = Vec::<Range>::new();
     let mut block_for_view = vec![usize::MAX; old_views.len()];
     for (view, range) in ranges {
-        let last_index = blocks.len().checked_sub(1);
-        let coalesces = last_index.is_some_and(|index| {
+        let coalescing_index = blocks.len().checked_sub(1).filter(|&index| {
             let last = blocks[index];
             last.buffer == range.buffer && range.start <= last.end
         });
-        if coalesces {
-            let index = last_index.expect("coalescing has a preceding range");
+        if let Some(index) = coalescing_index {
             blocks[index].end = blocks[index].end.max(range.end);
             block_for_view[view] = index;
         } else {

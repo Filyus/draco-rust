@@ -1106,9 +1106,9 @@ impl Import {
                 .primitive(mesh, primitive)
                 .ok_or_else(|| Error::Extension("compressed splat primitive is missing".into()))?;
             crate::splat_draco::contract(self.document(), reference)?;
-            let geometry = decoded
-                .as_mut()
-                .expect("experimental splats are decoded for validation");
+            let geometry = decoded.as_mut().ok_or_else(|| {
+                Error::Extension("compressed splat geometry is unavailable for validation".into())
+            })?;
             crate::splat_draco::validate_decoded(self.document(), reference, geometry)?;
         }
         let output_bytes = self
