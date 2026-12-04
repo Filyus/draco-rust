@@ -10,7 +10,7 @@ import { validateBytes } from 'gltf-validator';
 
 import { buildSceneDocumentFromFbx } from '../src/fbx-scene-document.ts';
 import { buildSceneDocumentFromGltf } from '../src/gltf-scene-document.ts';
-import { cloneSceneDocument } from '../src/scene-document.ts';
+import { cloneSceneDocument, createSceneDocument } from '../src/scene-document.ts';
 import { sniffMime } from '../src/scene-resources.ts';
 import { lowerSceneDocumentToGltf, serializeSceneDocumentToGlb } from '../src/scene-document-gltf.ts';
 import { invertMat4, multiplyMat4 } from '../src/mat4.ts';
@@ -434,6 +434,32 @@ for (const [label, path] of [['Mixamo', mixamoFbx], ['Samba', sambaFbx]]) {
         }
     }
     console.log(`PASS ${label} SceneDocument -> GLB: world=${worstWorld.toExponential(2)}, skin=${worstSkin.toExponential(2)}`);
+}
+
+{
+    const matrix = [1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1];
+    const document = createSceneDocument({
+        nodes: [{ matrix: [...matrix], children: [1] }, { matrix: [...matrix] }],
+        rootNodes: [0],
+        accessors: [
+            { bytes: new Uint8Array(Float32Array.of(0, 1).buffer), componentType: 5126, components: 1, count: 2 },
+            { bytes: new Uint8Array(Float32Array.of(0, 0, 0, 1, 0, 0).buffer), componentType: 5126, components: 3, count: 2 },
+        ],
+        animations: [{
+            duration: 1,
+            samplers: [{ input: 0, output: 1, interpolation: 'LINEAR' }],
+            channels: [{ sampler: 0, node: 1, path: 'translation' }],
+        }],
+    });
+    const output = serializeSceneDocumentToGlb(document, gltf);
+    await assertValidGlb(output.binary, 'static and animated matrices');
+    const roundtrip = buildSceneDocumentFromGltf(output.binary, {}, gltf);
+    assert.deepEqual(roundtrip.nodes[0].matrix, matrix);
+    assert.equal(roundtrip.nodes[1].matrix, undefined);
+    const rotation = roundtrip.nodes[1].rotation!;
+    assert.ok(Math.abs(rotation[0] + Math.SQRT1_2) <= 2 ** -24);
+    assert.ok(Math.abs(rotation[3] - Math.SQRT1_2) <= 2 ** -24);
+    assert.deepEqual(roundtrip.animations[0].channels.map((channel) => channel.node), [1]);
 }
 
 console.log('SceneDocument GLB structural and animation roundtrip passed');
