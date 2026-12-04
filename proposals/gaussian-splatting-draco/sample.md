@@ -62,7 +62,7 @@ uniform-grid bounds with a Float32 rounding allowance.
 With the web converter built in its app profile, run:
 
 ```sh
-npm --prefix web run test:browser -- --grep "a splat node rotated|splat instance lighting|draco-compressed splat primitive renders|gpu-instanced splat node|mixed splat asset"
+npm --prefix web run test:browser -- --grep "a splat node rotated|splat instance lighting|non-uniform scale renders|draco-compressed splat primitive renders|gpu-instanced splat node|mixed splat asset"
 ```
 
 The single-instance camera/rotation equivalence check passes. The compressed
