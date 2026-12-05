@@ -316,11 +316,11 @@ fn validate_position_bounds(
     for row in attribute.bytes().chunks_exact(3 * width) {
         for (axis, bytes) in row.chunks_exact(width).enumerate() {
             let value = match component {
-                ComponentType::F32 => f64::from(f32::from_le_bytes(bytes.try_into().unwrap())),
-                ComponentType::I8 => f64::from(bytes[0] as i8),
-                ComponentType::U8 => f64::from(bytes[0]),
-                ComponentType::I16 => f64::from(i16::from_le_bytes(bytes.try_into().unwrap())),
-                ComponentType::U16 => f64::from(u16::from_le_bytes(bytes.try_into().unwrap())),
+                ComponentType::F32 => f64::from(f32::from_le_bytes(read_array::<4>(bytes)?)),
+                ComponentType::I8 => f64::from(i8::from_le_bytes(read_array::<1>(bytes)?)),
+                ComponentType::U8 => f64::from(u8::from_le_bytes(read_array::<1>(bytes)?)),
+                ComponentType::I16 => f64::from(i16::from_le_bytes(read_array::<2>(bytes)?)),
+                ComponentType::U16 => f64::from(u16::from_le_bytes(read_array::<2>(bytes)?)),
                 _ => return Err(error("invalid POSITION component type")),
             };
             if !value.is_finite() {
@@ -352,4 +352,9 @@ fn validate_position_bounds(
         }
     }
     Ok(())
+}
+
+fn read_array<const N: usize>(bytes: &[u8]) -> Result<[u8; N]> {
+    crate::byte_reader::array(bytes)
+        .ok_or_else(|| error("decoded POSITION scalar has invalid width"))
 }

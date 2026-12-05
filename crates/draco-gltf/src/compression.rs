@@ -261,7 +261,7 @@ fn decoded_position_bounds(
             let bytes = data
                 .get(start..start + width)
                 .ok_or_else(|| Error::Extension("decoded POSITION is truncated".into()))?;
-            let value = scalar_as_f64(attribute.data_type(), bytes);
+            let value = scalar_as_f64(attribute.data_type(), bytes)?;
             min[component] = min[component].min(value);
             max[component] = max[component].max(value);
         }
@@ -270,21 +270,26 @@ fn decoded_position_bounds(
 }
 
 /// One component as a double, which every Draco type fits without loss.
-fn scalar_as_f64(data_type: draco_core::DataType, bytes: &[u8]) -> f64 {
+fn scalar_as_f64(data_type: draco_core::DataType, bytes: &[u8]) -> Result<f64> {
     use draco_core::DataType as Dt;
-    match data_type {
-        Dt::Int8 => bytes[0] as i8 as f64,
-        Dt::Uint8 | Dt::Bool => bytes[0] as f64,
-        Dt::Int16 => i16::from_le_bytes(bytes.try_into().unwrap()) as f64,
-        Dt::Uint16 => u16::from_le_bytes(bytes.try_into().unwrap()) as f64,
-        Dt::Int32 => i32::from_le_bytes(bytes.try_into().unwrap()) as f64,
-        Dt::Uint32 => u32::from_le_bytes(bytes.try_into().unwrap()) as f64,
-        Dt::Int64 => i64::from_le_bytes(bytes.try_into().unwrap()) as f64,
-        Dt::Uint64 => u64::from_le_bytes(bytes.try_into().unwrap()) as f64,
-        Dt::Float32 => f32::from_le_bytes(bytes.try_into().unwrap()) as f64,
-        Dt::Float64 => f64::from_le_bytes(bytes.try_into().unwrap()),
-        Dt::Invalid => 0.0,
+    fn array<const N: usize>(bytes: &[u8]) -> Result<[u8; N]> {
+        crate::byte_reader::array(bytes)
+            .ok_or_else(|| Error::Extension("decoded POSITION scalar has invalid width".into()))
     }
+    let value = match data_type {
+        Dt::Int8 => i8::from_le_bytes(array::<1>(bytes)?) as f64,
+        Dt::Uint8 | Dt::Bool => u8::from_le_bytes(array::<1>(bytes)?) as f64,
+        Dt::Int16 => i16::from_le_bytes(array::<2>(bytes)?) as f64,
+        Dt::Uint16 => u16::from_le_bytes(array::<2>(bytes)?) as f64,
+        Dt::Int32 => i32::from_le_bytes(array::<4>(bytes)?) as f64,
+        Dt::Uint32 => u32::from_le_bytes(array::<4>(bytes)?) as f64,
+        Dt::Int64 => i64::from_le_bytes(array::<8>(bytes)?) as f64,
+        Dt::Uint64 => u64::from_le_bytes(array::<8>(bytes)?) as f64,
+        Dt::Float32 => f32::from_le_bytes(array::<4>(bytes)?) as f64,
+        Dt::Float64 => f64::from_le_bytes(array::<8>(bytes)?),
+        Dt::Invalid => 0.0,
+    };
+    Ok(value)
 }
 
 /// A primitive encoded, with what its accessors declare.

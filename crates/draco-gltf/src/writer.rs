@@ -442,36 +442,56 @@ fn read_bound_scalar(
     offset: usize,
     component_type: ComponentType,
 ) -> std::result::Result<BoundScalar, GeometryError> {
-    let bytes = &bytes[offset..offset + component_type.byte_width()];
+    let width = component_type.byte_width();
+    let end = offset
+        .checked_add(width)
+        .ok_or(GeometryError::ByteSizeOverflow)?;
+    let scalar = bytes.get(offset..end).ok_or(GeometryError::ByteLength {
+        kind: "accessor scalar",
+        actual: bytes.len().saturating_sub(offset),
+        expected: width,
+    })?;
     let scalar = match component_type {
-        ComponentType::I8 => BoundScalar::Signed(bytes[0] as i8 as i64),
-        ComponentType::U8 => BoundScalar::Unsigned(bytes[0] as u64),
+        ComponentType::I8 => {
+            BoundScalar::Signed(i8::from_le_bytes(read_bytes::<1>(scalar)?) as i64)
+        }
+        ComponentType::U8 => {
+            BoundScalar::Unsigned(u8::from_le_bytes(read_bytes::<1>(scalar)?) as u64)
+        }
         ComponentType::I16 => {
-            BoundScalar::Signed(i16::from_le_bytes(bytes.try_into().unwrap()) as i64)
+            BoundScalar::Signed(i16::from_le_bytes(read_bytes::<2>(scalar)?) as i64)
         }
         ComponentType::U16 => {
-            BoundScalar::Unsigned(u16::from_le_bytes(bytes.try_into().unwrap()) as u64)
+            BoundScalar::Unsigned(u16::from_le_bytes(read_bytes::<2>(scalar)?) as u64)
         }
         ComponentType::I32 => {
-            BoundScalar::Signed(i32::from_le_bytes(bytes.try_into().unwrap()) as i64)
+            BoundScalar::Signed(i32::from_le_bytes(read_bytes::<4>(scalar)?) as i64)
         }
         ComponentType::U32 => {
-            BoundScalar::Unsigned(u32::from_le_bytes(bytes.try_into().unwrap()) as u64)
+            BoundScalar::Unsigned(u32::from_le_bytes(read_bytes::<4>(scalar)?) as u64)
         }
         ComponentType::F32 => {
-            BoundScalar::Float(f32::from_le_bytes(bytes.try_into().unwrap()) as f64)
+            BoundScalar::Float(f32::from_le_bytes(read_bytes::<4>(scalar)?) as f64)
         }
         ComponentType::F16 => {
-            BoundScalar::Float(half_to_f32(u16::from_le_bytes(bytes.try_into().unwrap())) as f64)
+            BoundScalar::Float(half_to_f32(u16::from_le_bytes(read_bytes::<2>(scalar)?)) as f64)
         }
-        ComponentType::F64 => BoundScalar::Float(f64::from_le_bytes(bytes.try_into().unwrap())),
-        ComponentType::I64 => BoundScalar::Signed(i64::from_le_bytes(bytes.try_into().unwrap())),
-        ComponentType::U64 => BoundScalar::Unsigned(u64::from_le_bytes(bytes.try_into().unwrap())),
+        ComponentType::F64 => BoundScalar::Float(f64::from_le_bytes(read_bytes::<8>(scalar)?)),
+        ComponentType::I64 => BoundScalar::Signed(i64::from_le_bytes(read_bytes::<8>(scalar)?)),
+        ComponentType::U64 => BoundScalar::Unsigned(u64::from_le_bytes(read_bytes::<8>(scalar)?)),
     };
     if matches!(scalar, BoundScalar::Float(value) if !value.is_finite()) {
         return Err(GeometryError::NonFinitePosition);
     }
     Ok(scalar)
+}
+
+fn read_bytes<const N: usize>(bytes: &[u8]) -> std::result::Result<[u8; N], GeometryError> {
+    crate::byte_reader::array(bytes).ok_or(GeometryError::ByteLength {
+        kind: "accessor scalar",
+        actual: bytes.len(),
+        expected: N,
+    })
 }
 
 fn half_to_f32(bits: u16) -> f32 {
@@ -626,7 +646,23 @@ fn remove_unused_draco_name(root: &mut Value) {
 
 #[cfg(test)]
 mod tests {
-    use super::finite_float_lexeme;
+    use super::{finite_float_lexeme, read_bound_scalar};
+    use crate::{ComponentType, GeometryError};
+
+    #[test]
+    fn bound_scalar_rejects_truncated_bytes() {
+        let error = read_bound_scalar(&[0], 0, ComponentType::I16)
+            .err()
+            .expect("truncated scalar must be rejected");
+        assert_eq!(
+            error,
+            GeometryError::ByteLength {
+                kind: "accessor scalar",
+                actual: 1,
+                expected: 2,
+            }
+        );
+    }
 
     #[test]
     fn exact_float_lexemes_roundtrip() {

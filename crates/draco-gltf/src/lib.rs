@@ -25,6 +25,7 @@ mod accessor;
     any(feature = "geometry", feature = "strict-validation")
 ))]
 mod attribute_rules;
+mod byte_reader;
 #[cfg(feature = "draco-encode")]
 mod compression;
 /// Lossless document model and typed views for glTF scenes.
