@@ -1149,6 +1149,10 @@ test('a splat node rotated by a quarter turn draws what a camera turned by it se
 });
 
 test('splat instance lighting is independent of node enumeration', async ({ page }) => {
+  // This test reads back four full WebGL frames. Keep SwiftShader's drawing
+  // buffer small so the pixel comparisons fit comfortably inside the test
+  // timeout on slower CI runners.
+  await page.setViewportSize({ width: 512, height: 384 });
   await page.goto('/index.html');
   await waitForConverterReady(page);
   const scene = JSON.parse(tinySplatGltf(64, [0, 0, 1, 0]));
