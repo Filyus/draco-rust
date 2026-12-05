@@ -25,6 +25,7 @@ mod accessor;
     any(feature = "geometry", feature = "strict-validation")
 ))]
 mod attribute_rules;
+#[cfg(any(feature = "write", feature = "draco-point-cloud-decode"))]
 mod byte_reader;
 #[cfg(feature = "draco-encode")]
 mod compression;
