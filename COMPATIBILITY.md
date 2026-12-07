@@ -208,6 +208,11 @@ directory. Set `DRACO_REQUIRE_CPP_BRIDGE=1` and run
 `cargo test --manifest-path crates/Cargo.toml -p draco-cpp-test-bridge --release --test decode_fingerprint`.
 The fingerprint suite compares both v2.2 transform-2 fixtures against the C++
 decoder.
+It also compares the historical cube and sphere streams in
+[`testdata/reference_cpp`](testdata/reference_cpp/README.md). For the Rust-only
+checks, decoding the existing inputs with 1.5.9 reproduced all four saved
+normal outputs and the face and vertex hashes for all five non-manifold
+EdgeBreaker fixtures originally checked against 1.5.7.
 
 **The randomized sweep runs on CI only over the region it asserts.** The sweep
 in `draco-cpp-test-bridge/tests/parity_random_meshes.rs` also explores 30-bit

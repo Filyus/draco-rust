@@ -293,7 +293,7 @@ def center(normal_bits):
 
 
 def main():
-    enc100, enc157, dec157, work = sys.argv[1:5]
+    enc100, enc157, decoder, work = sys.argv[1:5]
     os.makedirs(work, exist_ok=True)
     rng = random.Random(20261009)
     jobs = []
@@ -324,7 +324,7 @@ def main():
         drc = os.path.join(HERE, name)
         run(encoder, *args, "-o", drc)
         out = os.path.join(work, name + ".ply")
-        run(dec157, "-i", drc, "-o", out)
+        run(decoder, "-i", drc, "-o", out)
         normals = ply_normals(out)
         golden = os.path.join(HERE, name[: -len(".drc")] + ".normals_golden.bin")
         with open(golden, "wb") as f:

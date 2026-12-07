@@ -52,6 +52,8 @@ that compare against legacy decoders can be enabled by setting:
 `sphere.mesh_eb_norm.0.9.1.normals_golden.bin` stores every point's normal,
 sorted, as little-endian `f32` triplets decoded from
 `sphere.mesh_eb_norm.0.9.1.drc` by the Draco 1.5.7 decoder (binary PLY output).
+Decoding the same stream with C++ Draco 1.5.9 produced the same 114 triplets
+bit for bit.
 Draco 0.9.1 to 1.3.x turned octahedral coordinates into a vector with other
 float arithmetic, a few ulps away; 1.5.7 uses the current form for every
 bitstream version, and the golden locks that.

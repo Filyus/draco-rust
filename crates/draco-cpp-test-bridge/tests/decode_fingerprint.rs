@@ -64,8 +64,6 @@ fn cpp_and_rust_decode_fingerprints_match_for_mesh_fixtures() {
 
     let base = testdata_dir();
     let cases = [
-        "reference_cpp/cpp_encoded_cube_speed_10.drc",
-        "reference_cpp/cpp_encoded_cube_speed_0.drc",
         "legacy_draco/cube_att.mesh_seq.1.0.0.drc",
         "legacy_draco/cube_att.mesh_eb.1.1.0.drc",
         "production_draco/cube_att.mesh_eb.v2.2.pos_norm_uv.drc",
@@ -74,11 +72,22 @@ fn cpp_and_rust_decode_fingerprints_match_for_mesh_fixtures() {
         "octahedral_transform_2/icosphere.edgebreaker.transform_2.drc",
     ];
 
-    for case in cases {
-        let data = std::fs::read(base.join(case)).expect("failed to read fixture");
+    let cases = cases
+        .into_iter()
+        .map(str::to_owned)
+        .chain(["cube", "sphere"].into_iter().flat_map(|model| {
+            (0..=10)
+                .map(move |speed| format!("reference_cpp/cpp_encoded_{model}_speed_{speed}.drc"))
+        }))
+        .map(|case| {
+            let data = std::fs::read(base.join(&case))
+                .unwrap_or_else(|err| panic!("{case}: failed to read fixture: {err}"));
+            (case, data)
+        });
+    for (case, data) in cases {
         let rust = rust_decode_fingerprint(&data);
-        let cpp =
-            draco_cpp_test_bridge::decode_cpp_mesh_fingerprint(&data).expect("C++ decode failed");
+        let cpp = draco_cpp_test_bridge::decode_cpp_mesh_fingerprint(&data)
+            .unwrap_or_else(|| panic!("{case}: C++ decode failed"));
 
         assert_eq!(rust.num_points, cpp.num_points, "{case}: num_points");
         assert_eq!(rust.num_faces, cpp.num_faces, "{case}: num_faces");

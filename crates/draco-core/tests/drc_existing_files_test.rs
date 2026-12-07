@@ -498,6 +498,7 @@ fn fnv1a64(bytes: impl IntoIterator<Item = u8>) -> u64 {
 /// face indices as little-endian u32, and the vertex records (position then
 /// normal, f32 each) in point order. `test_nm_quant.0.9.0` also carries
 /// octahedral normals (transform id 2), so its digest pins their conversion.
+/// C++ Draco 1.5.9 produces the same index and vertex digests for all five.
 ///
 /// To re-derive a pin: `draco_decoder -i testdata/<stream> -o out.ply`, then
 /// FNV-1a 64 over the bytes after `end_header`: for the index, each face's

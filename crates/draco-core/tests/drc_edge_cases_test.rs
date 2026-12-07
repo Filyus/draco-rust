@@ -1601,14 +1601,14 @@ fn legacy_material_attribute_matches_the_modern_reference() {
 /// The 0.9.1 normals use the legacy non-canonicalized octahedron prediction
 /// transform (id 2) over a predictive EdgeBreaker connectivity. Unlike the
 /// 1.1.0/2.2 pair above, the 0.9.1 encoder quantizes the octahedral grid
-/// differently, so we compare against a golden reference captured from the
-/// Draco 1.5.7 decoder rather than a 2.2 fixture. Draco 0.9.1 to 1.3.x turned
-/// octahedral coordinates into a vector with other float arithmetic, a few
-/// ulps away; 1.5.7 converts every bitstream version the current way, and so
-/// does this crate.
+/// differently, so we compare against a golden reference decoded by C++ Draco
+/// rather than a 2.2 fixture: captured with 1.5.7, and reproduced bit for bit
+/// by 1.5.9. Draco 0.9.1 to 1.3.x turned octahedral coordinates into a vector
+/// with other float arithmetic, a few ulps away; 1.5.7 and 1.5.9 convert every
+/// bitstream version the current way, and so does this crate.
 #[cfg(feature = "legacy_bitstream_decode")]
 #[test]
-fn legacy_091_octahedron_normals_match_draco_1_5_7() {
+fn legacy_091_octahedron_normals_match_draco_1_5_9() {
     use draco_core::geometry_attribute::GeometryAttributeType;
     let bytes =
         std::fs::read(repo_testdata_dir().join("legacy_draco/sphere.mesh_eb_norm.0.9.1.drc"))
@@ -1654,15 +1654,16 @@ fn legacy_091_octahedron_normals_match_draco_1_5_7() {
 
     assert_eq!(
         got, expected,
-        "0.9.1 octahedron normals are not byte-exact vs the Draco 1.5.7 decoder"
+        "0.9.1 octahedron normals are not byte-exact vs Draco 1.5.9"
     );
 }
 
 /// Decodes `fixture` and compares every point's normal, sorted, bit for bit
 /// with `<fixture stem>.normals_golden.bin`, which the Draco 1.5.7 decoder
-/// wrote. `testdata/geometric_normal_overflow/README.md` says what each
-/// fixture reaches and how it was built.
-fn assert_overflow_normals_match_cpp(fixture: &str) {
+/// wrote and the 1.5.9 decoder reproduces bit for bit.
+/// `testdata/geometric_normal_overflow/README.md` says what each fixture
+/// reaches and how it was built.
+fn assert_overflow_normals_match_draco_1_5_9(fixture: &str) {
     let dir = repo_testdata_dir().join("geometric_normal_overflow");
     let bytes = std::fs::read(dir.join(fixture)).unwrap_or_else(|e| panic!("read {fixture}: {e}"));
     let mut buffer = DecoderBuffer::new(&bytes);
@@ -1696,10 +1697,7 @@ fn assert_overflow_normals_match_cpp(fixture: &str) {
         })
         .collect();
 
-    assert_eq!(
-        got, expected,
-        "{fixture}: normals differ from the C++ decoder"
-    );
+    assert_eq!(got, expected, "{fixture}: normals differ from Draco 1.5.9");
 }
 
 /// `ONE_TRIANGLE` streams come only from Draco 1.0.0, and upstream predicts
@@ -1707,7 +1705,7 @@ fn assert_overflow_normals_match_cpp(fixture: &str) {
 #[cfg(feature = "legacy_bitstream_decode")]
 #[test]
 fn one_triangle_normals_truncate_the_abs_sum_to_int32() {
-    assert_overflow_normals_match_cpp("icosphere.one_triangle_int32.1.0.0.drc");
+    assert_overflow_normals_match_draco_1_5_9("icosphere.one_triangle_int32.1.0.0.drc");
 }
 
 /// Upstream's `ONE_TRIANGLE` adds the corner's triangle once per face around
@@ -1715,14 +1713,14 @@ fn one_triangle_normals_truncate_the_abs_sum_to_int32() {
 #[cfg(feature = "legacy_bitstream_decode")]
 #[test]
 fn one_triangle_normals_count_the_triangle_once_per_face() {
-    assert_overflow_normals_match_cpp("ellipsoid.one_triangle_count.1.0.0.drc");
+    assert_overflow_normals_match_draco_1_5_9("ellipsoid.one_triangle_count.1.0.0.drc");
 }
 
 /// Apexes whose summed cross products have an abs sum past `i64::MAX`, which
 /// upstream saturates rather than wraps.
 #[test]
 fn triangle_area_normals_saturate_the_abs_sum() {
-    assert_overflow_normals_match_cpp("wound_fan.saturated_abs_sum.2.2.drc");
+    assert_overflow_normals_match_draco_1_5_9("wound_fan.saturated_abs_sum.2.2.drc");
 }
 
 #[test]

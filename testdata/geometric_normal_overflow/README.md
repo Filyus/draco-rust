@@ -5,6 +5,8 @@ Streams whose geometric normal prediction
 takes one of upstream's overflow paths. Each fixture comes with
 `<stem>.normals_golden.bin`: every point's normal as decoded by the Draco 1.5.7
 CLI, written as little-endian `f32` bit patterns, one triplet per point, sorted.
+C++ Draco 1.5.9 produced identical bytes for all three goldens when decoding
+the checked-in streams.
 The tests are in `crates/draco-core/tests/drc_edge_cases_test.rs`.
 
 | Fixture | Encoder | Command options | Reaches |
@@ -23,7 +25,7 @@ truncation and the per-face repetition so they decode what 1.0.0 encoded.
 `generate.py` rebuilds all six files from fixed seeds:
 
 ```sh
-python -I generate.py <1.0.0 draco_encoder> <1.5.7 draco_encoder> <1.5.7 draco_decoder> <scratch dir>
+python -I generate.py <1.0.0 draco_encoder> <1.5.7 draco_encoder> <1.5.9 draco_decoder> <scratch dir>
 ```
 
 It also prints how many corners a model of the predictor expects to differ
