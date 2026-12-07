@@ -48,7 +48,8 @@ pub enum NormalPredictionMode {
 }
 
 // Draco-compatible mesh geometric normal predictor used for normal attributes.
-// Draco bitstreams use the NormalOctahedronCanonicalized transform data for this scheme.
+// Its correction goes through the octahedron transform, canonicalized (id 3)
+// or, in streams from before Draco 0.10.0, not (id 2).
 #[cfg(feature = "decoder")]
 pub struct MeshPredictionSchemeGeometricNormalDecoder<'a> {
     transform: PredictionSchemeNormalOctahedronCanonicalizedDecodingTransform,
@@ -379,7 +380,7 @@ impl<'a> PredictionScheme<'a> for MeshPredictionSchemeGeometricNormalDecoder<'a>
     }
 
     fn get_transform_type(&self) -> PredictionSchemeTransformType {
-        PredictionSchemeTransformType::NormalOctahedronCanonicalized
+        self.transform.get_type()
     }
 }
 
@@ -677,8 +678,10 @@ impl<'a> MeshPredictionSchemeGeometricNormalEncoder<'a> {
     }
 
     /// Targets a specific bitstream version, which the caller reads off the
-    /// encoder options. Without this the newest layout is written.
+    /// encoder options. Without this the newest layout is written. The
+    /// transform follows, since whether it writes its center depends on it.
     pub fn set_bitstream_version(&mut self, major: u8, minor: u8) {
+        self.transform.set_bitstream_version(major, minor);
         self.bitstream_version = crate::version::bitstream_version(major, minor);
         // Bitstream 2.0 is Draco 1.0.0's, which predicted from one triangle,
         // wrote mode 0 and refuses any other; triangle area came with 2.1. No
@@ -1126,6 +1129,58 @@ mod tests {
                     "bitstream {major}.{minor} writes no mode and means triangle area"
                 ),
             }
+        }
+    }
+
+    /// Transform id 2 keeps its center before bitstream 2.2, so the version
+    /// set on the predictor has to reach the transform that writes it.
+    #[cfg(feature = "encoder")]
+    #[test]
+    fn the_predictor_version_reaches_its_transform() {
+        use crate::prediction_scheme::PredictionSchemeEncoder;
+        use crate::prediction_scheme_normal_octahedron_canonicalized_encoding_transform::PredictionSchemeNormalOctahedronCanonicalizedEncodingTransform as Transform;
+        let encode = |major, minor| {
+            let mut transform = Transform::new(255);
+            transform.set_canonicalized(false);
+            let mut encoder = MeshPredictionSchemeGeometricNormalEncoder::new(transform);
+            encoder.set_bitstream_version(major, minor);
+            assert_eq!(
+                encoder.get_transform_type(),
+                PredictionSchemeTransformType::NormalOctahedron
+            );
+            let mut data = Vec::new();
+            encoder.encode_prediction_data(&mut data).unwrap();
+            data
+        };
+        // 2.1 writes max, center and the mode byte; 2.2 the max alone, with
+        // the flip bits straight after it.
+        let old = encode(2, 1);
+        assert_eq!(old[..4], 255i32.to_le_bytes());
+        assert_eq!(old[4..8], 127i32.to_le_bytes(), "center");
+        assert_eq!(old[8], 1, "triangle area, after the center");
+        let new = encode(2, 2);
+        assert_eq!(new[..4], 255i32.to_le_bytes());
+        assert!(
+            !new[4..].starts_with(&127i32.to_le_bytes()),
+            "no center from 2.2"
+        );
+    }
+
+    #[cfg(feature = "decoder")]
+    #[test]
+    fn the_decoder_reports_its_transform_type() {
+        for (canonicalized, expected) in [
+            (
+                true,
+                PredictionSchemeTransformType::NormalOctahedronCanonicalized,
+            ),
+            (false, PredictionSchemeTransformType::NormalOctahedron),
+        ] {
+            let mut transform =
+                PredictionSchemeNormalOctahedronCanonicalizedDecodingTransform::new();
+            transform.set_canonicalized(canonicalized);
+            let decoder = MeshPredictionSchemeGeometricNormalDecoder::new(transform);
+            assert_eq!(decoder.get_transform_type(), expected);
         }
     }
 

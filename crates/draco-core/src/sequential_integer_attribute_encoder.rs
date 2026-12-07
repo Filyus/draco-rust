@@ -73,11 +73,14 @@ impl IntPredictionTransformFamily {
     fn build_octahedron(
         max_quantized_value: i32,
         canonicalized: bool,
+        options: &EncoderOptions,
     ) -> PredictionSchemeNormalOctahedronCanonicalizedEncodingTransform {
         let mut transform = PredictionSchemeNormalOctahedronCanonicalizedEncodingTransform::new(
             max_quantized_value,
         );
         transform.set_canonicalized(canonicalized);
+        let (major, minor) = options.get_version();
+        transform.set_bitstream_version(major, minor);
         transform
     }
 }
@@ -502,6 +505,7 @@ impl SequentialIntegerAttributeEncoder {
                     let transform = IntPredictionTransformFamily::build_octahedron(
                         max_quantized_value,
                         canonicalized,
+                        options,
                     );
                     let mut predictor = PredictionSchemeDeltaEncoder::new(transform);
                     selected_transform_type = predictor.get_transform_type();
@@ -1111,6 +1115,7 @@ impl SequentialIntegerAttributeEncoder {
                             let transform = IntPredictionTransformFamily::build_octahedron(
                                 max_quantized_value,
                                 canonicalized,
+                                options,
                             );
                             let mut predictor =
                                 MeshPredictionSchemeGeometricNormalEncoder::new(transform);

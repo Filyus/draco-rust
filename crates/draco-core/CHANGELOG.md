@@ -13,6 +13,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Decode non-canonical octahedral transform id 2 using the bitstream-versioned
   transform-data layout: v2.2 and later omit `center_value`, while older id 2
   streams and canonicalized transform id 3 still carry it.
+- The octahedral encoding transform writes the same versioned layout, through a
+  new `set_bitstream_version`; id 2 is still selected only for the pre-1.2
+  bitstreams of `legacy_bitstream_encode`, which keep the center.
 
 ## [2.5.1](https://github.com/Filyus/draco-rust/compare/draco-core-v2.5.0...draco-core-v2.5.1) - 2026-11-26
 

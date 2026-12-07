@@ -81,7 +81,9 @@ values in every version. Google Draco 1.5.9 implements this split in its
 [id 2 decoder](https://github.com/google/draco/blob/1.5.9/src/draco/compression/attributes/prediction_schemes/prediction_scheme_normal_octahedron_decoding_transform.h)
 and [id 3 decoder](https://github.com/google/draco/blob/1.5.9/src/draco/compression/attributes/prediction_schemes/prediction_scheme_normal_octahedron_canonicalized_decoding_transform.h).
 The center is derived from the maximum; reading the serialized value preserves
-the transform-data layout.
+the transform-data layout. This crate's encoder writes the same versioned
+layout, so id 2 carries a center only in the pre-2.2 streams
+`legacy_bitstream_encode` emits.
 
 The Draco 1.5.9 encoder does not select id 2; releases before 0.10.0 did, in
 pre-2.2 streams that carry the center, and 0.10.0 onward select id 3. The

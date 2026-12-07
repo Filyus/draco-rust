@@ -15,6 +15,9 @@ pub struct PredictionSchemeNormalOctahedronCanonicalizedEncodingTransform {
     /// When false, emits and computes corrections for the legacy
     /// non-canonicalized octahedron transform (id 2, Draco <= 0.9.1).
     is_canonicalized: bool,
+    /// Target bitstream version as `bitstream_version(major, minor)`; 0 means
+    /// the newest layout.
+    bitstream_version: u16,
 }
 
 impl PredictionSchemeNormalOctahedronCanonicalizedEncodingTransform {
@@ -25,7 +28,21 @@ impl PredictionSchemeNormalOctahedronCanonicalizedEncodingTransform {
             ),
             num_components: 0,
             is_canonicalized: true,
+            bitstream_version: 0,
         }
+    }
+
+    /// Targets a specific bitstream version, which the caller reads off the
+    /// encoder options; `(0, 0)` selects the newest layout. Only the legacy
+    /// id 2 transform data depends on it.
+    pub fn set_bitstream_version(&mut self, major: u8, minor: u8) {
+        self.bitstream_version = crate::version::bitstream_version(major, minor);
+    }
+
+    /// Whether the transform data carries `center_value` after
+    /// `max_quantized_value`. Id 3 always does; id 2 stopped in bitstream 2.2.
+    fn serializes_center_value(&self) -> bool {
+        self.is_canonicalized || (self.bitstream_version != 0 && self.bitstream_version < 0x0202)
     }
 
     /// Quantization bits behind the transform's max value, which the
@@ -51,7 +68,9 @@ impl PredictionSchemeEncodingTransform<i32, i32>
 
     fn encode_transform_data(&mut self, buffer: &mut Vec<u8>) -> Status {
         buffer.extend_from_slice(&self.base.base().max_quantized_value().to_le_bytes());
-        buffer.extend_from_slice(&self.base.base().center_value().to_le_bytes());
+        if self.serializes_center_value() {
+            buffer.extend_from_slice(&self.base.base().center_value().to_le_bytes());
+        }
         Ok(())
     }
 

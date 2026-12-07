@@ -242,7 +242,8 @@ refused on its own.
   and `center_value` before bitstream 2.2, then only `max_quantized_value`;
   canonicalized id 3 carries both in every version. The decoder derives the
   center from the maximum, so the serialized center is read only to advance the
-  buffer in layouts that contain it.
+  buffer in layouts that contain it. The encoder writes the same layout for the
+  version it targets.
 - **Pre-2.2 layout.** The pre-2.2 valence and constrained-multi-parallelogram
   layouts decode with the default compatibility feature and encode with
   `legacy_bitstream_encode`. They differ from
