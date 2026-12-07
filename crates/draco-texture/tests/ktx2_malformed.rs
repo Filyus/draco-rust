@@ -158,6 +158,37 @@ fn survives_a_level_whose_offset_and_length_disagree() {
 }
 
 #[test]
+fn survives_global_data_out_of_range_under_another_scheme() {
+    // Only Basis LZ carries global data, so its range is checked only there -
+    // but an ETC1S descriptor still asks for the codebooks, so a file that
+    // names ETC1S under no supercompression or Zstd must not have the unchecked
+    // fields believed either.
+    for name in ["2d_etc1s.ktx2", "sample_etc1s.ktx2"] {
+        let mut original = read(name);
+        // Both other schemes want uncompressedByteLength set, which Basis LZ
+        // leaves zero; equal to byteLength satisfies either, so the file gets
+        // past the level index to the point where the codebooks are asked for.
+        let level_count = u32::from_le_bytes(original[40..44].try_into().unwrap()).max(1);
+        for level in 0..level_count as usize {
+            let entry = 80 + level * 24;
+            let byte_length: [u8; 8] = original[entry + 8..entry + 16].try_into().unwrap();
+            original[entry + 16..entry + 24].copy_from_slice(&byte_length);
+        }
+        for scheme in [0u32, 2] {
+            for offset in EXTREME_LONGS {
+                for length in EXTREME_LONGS.into_iter().chain([40_681_930_227_712]) {
+                    let mut bytes = original.clone();
+                    bytes[44..48].copy_from_slice(&scheme.to_le_bytes());
+                    bytes[64..72].copy_from_slice(&offset.to_le_bytes());
+                    bytes[72..80].copy_from_slice(&length.to_le_bytes());
+                    exercise(&bytes, &SOME_TARGETS, 1);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn survives_every_truncation() {
     // Truncation is the one malformation that costs nothing to produce - a
     // download that stopped is exactly this - so every prefix of every fixture

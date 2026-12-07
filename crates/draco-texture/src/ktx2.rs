@@ -266,9 +266,18 @@ impl<'a> Ktx2<'a> {
                 && length <= data.len() as u64 - offset
         };
 
-        if supercompression == Supercompression::BasisLz && !in_range(sgd_offset, sgd_length) {
-            return Err(Ktx2Error::Truncated("the supercompression global data"));
-        }
+        // Only Basis LZ has global data, so only there are the fields checked,
+        // as the reference does. Under any other scheme they are not read at
+        // all: the range is left empty rather than believed unchecked, which
+        // an ETC1S descriptor would otherwise do when it asks for codebooks.
+        let global_data = if supercompression == Supercompression::BasisLz {
+            if !in_range(sgd_offset, sgd_length) {
+                return Err(Ktx2Error::Truncated("the supercompression global data"));
+            }
+            (sgd_offset as usize, sgd_length as usize)
+        } else {
+            (0, 0)
+        };
 
         let index_size = level_count as usize * LEVEL_INDEX_SIZE;
         if HEADER_SIZE + index_size > data.len() {
@@ -427,7 +436,7 @@ impl<'a> Ktx2<'a> {
             face_count,
             levels,
             key_values,
-            global_data: (sgd_offset as usize, sgd_length as usize),
+            global_data,
             srgb: transfer_function == TRANSFER_SRGB,
         })
     }
@@ -481,6 +490,7 @@ impl<'a> Ktx2<'a> {
     }
 
     /// The supercompression global data, which for Basis LZ holds the codebooks.
+    /// Empty under every other scheme, whatever the header's fields say.
     pub fn global_data(&self) -> &'a [u8] {
         let (offset, length) = self.global_data;
         &self.data[offset..offset + length]
