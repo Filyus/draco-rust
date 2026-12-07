@@ -2759,7 +2759,9 @@ test('a flat source exports to GLB with its attributes and materials', async ({ 
     path.join(repoRoot, 'testdata', 'mat_test.obj'),
     path.join(repoRoot, 'testdata', 'mat_test.mtl'),
   ]);
-  await expect(page.locator('#console')).toContainText('Preview ready');
+  // The console keeps the first load's 'Preview ready', so only the file's own
+  // line says this one has been read before the export is asked for.
+  await expect(page.locator('#console')).toContainText('Successfully parsed mat_test.obj');
   const fromObj = manifest(await exportGlb());
   expect(fromObj.materials.length).toBeGreaterThan(0);
   // mat14's diffuse, straight out of the library, as an opaque base colour.
