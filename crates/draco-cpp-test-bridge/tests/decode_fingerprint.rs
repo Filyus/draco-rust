@@ -70,6 +70,8 @@ fn cpp_and_rust_decode_fingerprints_match_for_mesh_fixtures() {
         "legacy_draco/cube_att.mesh_eb.1.1.0.drc",
         "production_draco/cube_att.mesh_eb.v2.2.pos_norm_uv.drc",
         "production_draco/test_pos_color.mesh_eb.v2.2.pos_color.drc",
+        "octahedral_transform_2/icosphere.sequential.transform_2.drc",
+        "octahedral_transform_2/icosphere.edgebreaker.transform_2.drc",
     ];
 
     for case in cases {

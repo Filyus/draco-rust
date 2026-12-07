@@ -238,6 +238,11 @@ refused on its own.
   like Draco 1.5.7, turns octahedral coordinates into a vector with the current
   float arithmetic for every bitstream version. Draco 0.9.1 to 1.3.x used other
   arithmetic, a few ulps away, so their output is not reproduced bit for bit.
+  The transform-data layout is versioned too: id 2 carries `max_quantized_value`
+  and `center_value` before bitstream 2.2, then only `max_quantized_value`;
+  canonicalized id 3 carries both in every version. The decoder derives the
+  center from the maximum, so the serialized center is read only to advance the
+  buffer in layouts that contain it.
 - **Pre-2.2 layout.** The pre-2.2 valence and constrained-multi-parallelogram
   layouts decode with the default compatibility feature and encode with
   `legacy_bitstream_encode`. They differ from

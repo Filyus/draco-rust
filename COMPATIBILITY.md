@@ -5,7 +5,8 @@ baseline, and mostly reaches it. The same mesh and options give the same bytes,
 and each implementation reads what the other writes.
 
 The repository's [C++ parity job](.github/workflows/ci.yml#L620) checks out the
-`google/draco` tag `1.5.9`; unless a row says otherwise, "C++" means that
+`google/draco` release `1.5.9` (commit `554628821c3448319d7d4ae48db170b8c63e1aaf`);
+unless a row says otherwise, "C++" means that
 release. Three differences from 1.5.7 were fixed by upstream PRs included in
 1.5.9. Their historical behavior remains below, separated from current results.
 
@@ -70,6 +71,30 @@ for every edge case; see the differences that follow.
 
 "C++ refuses": C++ Draco 1.5.9 will not encode that input. "n/a": nothing
 upstream builds reaches that code.
+
+### Versioned layout of octahedral transform data
+
+The non-canonical octahedral transform (id 2) carries `max_quantized_value`
+and `center_value` before bitstream 2.2. From bitstream 2.2 onward, it carries
+only `max_quantized_value`. The canonicalized transform (id 3) carries both
+values in every version. Google Draco 1.5.9 implements this split in its
+[id 2 decoder](https://github.com/google/draco/blob/1.5.9/src/draco/compression/attributes/prediction_schemes/prediction_scheme_normal_octahedron_decoding_transform.h)
+and [id 3 decoder](https://github.com/google/draco/blob/1.5.9/src/draco/compression/attributes/prediction_schemes/prediction_scheme_normal_octahedron_canonicalized_decoding_transform.h).
+The center is derived from the maximum; reading the serialized value preserves
+the transform-data layout.
+
+The Draco 1.5.9 encoder does not select id 2; releases before 0.10.0 did, in
+pre-2.2 streams that carry the center, and 0.10.0 onward select id 3. The
+1.5.9 decoder still accepts id 2 when built with its default
+backwards-compatibility support.
+The fixtures in
+[`testdata/octahedral_transform_2`](testdata/octahedral_transform_2/README.md)
+are streams the 1.5.9 encoder wrote with id 3, rewritten to id 2 by a script
+there: one with difference prediction on sequential connectivity, one with
+geometric normal prediction on Edgebreaker.
+`version_22_transform_2_normals_match_draco_1_5_9` holds every decoded normal
+to what the unmodified 1.5.9 decoder produces. Focused transform tests pin the
+read position and the encoded bytes of id 2 before and from 2.2, and of id 3.
 
 ### Behaviors fixed upstream in 1.5.9
 
@@ -176,6 +201,13 @@ silently when it cannot find a C++ Draco. The tool-spawning tests return early,
 and the bridge's build script compiles its tests out, and both report success.
 The two variables turn that into a failure, so the job cannot pass without
 having compared.
+
+For local parity, build `google/draco` at the same commit. Set
+`DRACO_CPP_SOURCE_DIR` to that checkout and `DRACO_CPP_BUILD_DIR` to its build
+directory. Set `DRACO_REQUIRE_CPP_BRIDGE=1` and run
+`cargo test --manifest-path crates/Cargo.toml -p draco-cpp-test-bridge --release --test decode_fingerprint`.
+The fingerprint suite compares both v2.2 transform-2 fixtures against the C++
+decoder.
 
 **The randomized sweep runs on CI only over the region it asserts.** The sweep
 in `draco-cpp-test-bridge/tests/parity_random_meshes.rs` also explores 30-bit

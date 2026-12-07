@@ -621,7 +621,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: google/draco
-          ref: '1.5.9'
+          ref: '554628821c3448319d7d4ae48db170b8c63e1aaf' # Draco 1.5.9
           path: draco-cpp
 
       # The ubuntu-26.04 runner image is the amd64v3 cloud variant: its apt

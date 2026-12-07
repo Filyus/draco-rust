@@ -116,3 +116,62 @@ fn test_normal_octahedron_transform_decoding() {
     assert_eq!(out1, [1022, 1022], "Point 1 should be (1022, 1022)");
     assert_eq!(out2, [1022, 511], "Point 2 should be (1022, 511)");
 }
+
+fn assert_octahedral_transform_data_position(
+    bytes: &[u8],
+    version: (u8, u8),
+    canonicalized: bool,
+    expected_position: usize,
+) {
+    use draco_core::decoder_buffer::DecoderBuffer;
+    use draco_core::prediction_scheme::PredictionSchemeDecodingTransform;
+    use draco_core::prediction_scheme_normal_octahedron_canonicalized_decoding_transform::PredictionSchemeNormalOctahedronCanonicalizedDecodingTransform;
+
+    let mut transform = PredictionSchemeNormalOctahedronCanonicalizedDecodingTransform::new();
+    transform.set_canonicalized(canonicalized);
+    let mut buffer = DecoderBuffer::new(bytes);
+    buffer.set_version(version.0, version.1);
+
+    transform
+        .decode_transform_data(&mut buffer)
+        .expect("octahedral transform data should decode");
+    assert_eq!(transform.max_quantized_value(), 1023);
+    assert_eq!(transform.quantization_bits(), 10);
+    assert_eq!(buffer.position(), expected_position);
+}
+
+fn octahedral_transform_data(center_value: Option<i32>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&1023i32.to_le_bytes());
+    if let Some(center_value) = center_value {
+        bytes.extend_from_slice(&center_value.to_le_bytes());
+    }
+    // Represents the next stream field. The transform parser must leave it unread.
+    bytes.extend_from_slice(&[0xA5, 0x5A, 0xC3, 0x3C]);
+    bytes
+}
+
+#[test]
+fn transform_2_in_version_22_leaves_the_following_field_unread() {
+    assert_octahedral_transform_data_position(&octahedral_transform_data(None), (2, 2), false, 4);
+}
+
+#[test]
+fn non_canonical_octahedral_prediction_before_version_22_reads_center() {
+    assert_octahedral_transform_data_position(
+        &octahedral_transform_data(Some(511)),
+        (2, 1),
+        false,
+        8,
+    );
+}
+
+#[test]
+fn canonicalized_octahedral_prediction_in_version_22_reads_center() {
+    assert_octahedral_transform_data_position(
+        &octahedral_transform_data(Some(511)),
+        (2, 2),
+        true,
+        8,
+    );
+}

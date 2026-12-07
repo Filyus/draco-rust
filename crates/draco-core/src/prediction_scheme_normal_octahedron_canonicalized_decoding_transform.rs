@@ -77,9 +77,20 @@ impl PredictionSchemeDecodingTransform<i32>
         let max_quantized_value = buffer
             .decode::<i32>()
             .map_err(|_| truncated("maximum quantized value"))?;
-        let _center_value = buffer
-            .decode::<i32>()
-            .map_err(|_| truncated("center value"))?;
+        // Transform 2 stopped serializing `center_value` in bitstream 2.2;
+        // transform 3 keeps it in every version. The value is redundant either
+        // way because `set_max_quantized_value` derives the center from `max`.
+        let center_is_serialized = self.is_canonicalized
+            || !crate::version::version_at_least(
+                buffer.version_major(),
+                buffer.version_minor(),
+                (2, 2),
+            );
+        if center_is_serialized {
+            let _center_value = buffer
+                .decode::<i32>()
+                .map_err(|_| truncated("center value"))?;
+        }
 
         if !self
             .base
