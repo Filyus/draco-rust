@@ -25,6 +25,10 @@ impl ExtensionHandler for SplatDracoExtension {
         NAME
     }
 
+    fn allows_glb_buffer_consolidation(&self) -> bool {
+        true
+    }
+
     #[cfg(feature = "write")]
     fn allows_binary_transform(&self) -> bool {
         true

@@ -757,12 +757,8 @@ impl Import {
                 self.resources.buffers.len()
             )));
         }
-        if declared > 1 && !can_consolidate_glb_buffers(self.document().as_json(), &self.extensions)
-        {
-            return Err(Error::Extension(
-                "GLB export cannot merge buffers safely because an extension may depend on their layout; use to_gltf_output()"
-                    .into(),
-            ));
+        if declared > 1 {
+            ensure_glb_buffers_consolidatable(self.document().as_json(), &self.extensions)?;
         }
         let mut offsets = Vec::with_capacity(declared);
         let mut bin = Vec::new();
@@ -1349,11 +1345,28 @@ fn consolidated_glb_json(
             )?;
         }
     }
-    let chunk = if explicit_chunk { r#","chunk":1"# } else { "" };
-    let buffers = format!(r#"[{{"byteLength":{bin_len}{chunk}}}]"#);
-    match root.get("buffers") {
-        Some(value) => patches.replace(value, buffers.into_bytes()),
-        None => patches.append(root, format!(r#""buffers":{buffers}"#).into_bytes()),
+    let existing_buffers = root.get("buffers");
+    let single_buffer = existing_buffers
+        .and_then(JsonRef::as_array)
+        .filter(|buffers| buffers.len() == 1)
+        .and_then(|buffers| buffers.get(0));
+    if let Some(buffer) = single_buffer {
+        let mut output = buffer.to_value();
+        if let Some(members) = output.as_object_mut() {
+            members.retain(|(name, _)| !matches!(name.as_str(), "uri" | "chunk" | "byteLength"));
+        }
+        output["byteLength"] = Value::from(bin_len);
+        if explicit_chunk {
+            output["chunk"] = Value::from(1usize);
+        }
+        patches.replace(buffer, output.to_vec());
+    } else {
+        let chunk = if explicit_chunk { r#","chunk":1"# } else { "" };
+        let buffers = format!(r#"[{{"byteLength":{bin_len}{chunk}}}]"#);
+        match existing_buffers {
+            Some(value) => patches.replace(value, buffers.into_bytes()),
+            None => patches.append(root, format!(r#""buffers":{buffers}"#).into_bytes()),
+        }
     }
     let mut json = Vec::new();
     root.write_patched(&mut json, &patches);
@@ -1504,80 +1517,22 @@ fn document_uses_meshopt(root: JsonRef<'_>) -> bool {
     false
 }
 
+fn extension_supports_buffer_reindexing(name: &str, registry: &ExtensionRegistry) -> bool {
+    matches!(
+        name,
+        crate::KHR_DRACO_MESH_COMPRESSION
+            | crate::extensions::SPLAT_DRACO
+            | EXT_MESHOPT_COMPRESSION
+            | KHR_MESHOPT_COMPRESSION
+            | crate::EXT_MESH_GPU_INSTANCING
+            | crate::EXT_STRUCTURAL_METADATA
+            | crate::KHR_ANIMATION_POINTER
+    ) || crate::BINARY_FREE_EXTENSIONS.contains(&name)
+        || registry.allows_glb_buffer_consolidation(name)
+}
+
 #[cfg(feature = "write")]
 fn can_compact_buffers_safely(root: JsonRef<'_>, registry: &ExtensionRegistry) -> bool {
-    if has_buffer_animation_pointer(root) {
-        return false;
-    }
-    let supports_buffer_compaction = |name| {
-        matches!(
-            name,
-            crate::KHR_DRACO_MESH_COMPRESSION | EXT_MESHOPT_COMPRESSION | KHR_MESHOPT_COMPRESSION
-        ) || registry.allows_binary_transform(name)
-    };
-    for field in ["extensionsUsed", "extensionsRequired"] {
-        if let Some(items) = root.get(field).and_then(JsonRef::as_array) {
-            for item in items {
-                let Some(name) = item.as_str() else {
-                    return false;
-                };
-                if !supports_buffer_compaction(name) {
-                    return false;
-                }
-            }
-        }
-    }
-    let mut stack = vec![root];
-    while let Some(value) = stack.pop() {
-        if let Some(values) = value.as_array() {
-            stack.extend(values.iter());
-        } else if let Some(values) = value.as_object() {
-            for (name, child) in values {
-                if name == "extensions" {
-                    let Some(extensions) = child.as_object() else {
-                        return false;
-                    };
-                    for (extension, _) in extensions {
-                        if !supports_buffer_compaction(extension) {
-                            return false;
-                        }
-                    }
-                }
-                stack.push(child);
-            }
-        }
-    }
-    true
-}
-
-fn json_contains_buffer_key(root: JsonRef<'_>) -> bool {
-    let mut stack = vec![root];
-    while let Some(value) = stack.pop() {
-        if let Some(values) = value.as_array() {
-            stack.extend(values.iter());
-        } else if let Some(values) = value.as_object() {
-            for (name, child) in values {
-                if matches!(name, "buffer" | "buffers") {
-                    return true;
-                }
-                stack.push(child);
-            }
-        }
-    }
-    false
-}
-
-/// Checks whether merging `buffers[0..N]` into a single GLB `buffers[0]` is
-/// safe with respect to extensions.
-///
-/// GLB consolidation preserves every `bufferView` and `accessor` index and
-/// rebases `bufferViews[*].buffer` plus `{EXT,KHR}_meshopt_compression.buffer`,
-/// so non-buffer extensions (such as material/metadata extensions) ride
-/// through untouched even when unregistered or built without `write`. We only
-/// refuse when an animation pointer targets `/buffers`, an unknown extension
-/// sits directly on a `buffers[]` entry, or an unregistered extension carries
-/// a `"buffer"` / `"buffers"` field whose index consolidation would break.
-fn can_consolidate_glb_buffers(root: JsonRef<'_>, registry: &ExtensionRegistry) -> bool {
     if has_buffer_animation_pointer(root) {
         return false;
     }
@@ -1588,10 +1543,83 @@ fn can_consolidate_glb_buffers(root: JsonRef<'_>, registry: &ExtensionRegistry) 
                     return false;
                 };
                 for (extension, _) in entries {
-                    if !matches!(extension, EXT_MESHOPT_COMPRESSION | KHR_MESHOPT_COMPRESSION)
-                        && !registry.allows_binary_transform(extension)
-                    {
+                    if !matches!(extension, EXT_MESHOPT_COMPRESSION | KHR_MESHOPT_COMPRESSION) {
                         return false;
+                    }
+                }
+            }
+        }
+    }
+    for field in ["extensionsUsed", "extensionsRequired"] {
+        if let Some(items) = root.get(field).and_then(JsonRef::as_array) {
+            for item in items {
+                let Some(name) = item.as_str() else {
+                    return false;
+                };
+                if !extension_supports_buffer_reindexing(name, registry) {
+                    return false;
+                }
+            }
+        }
+    }
+    let mut stack = vec![root];
+    while let Some(value) = stack.pop() {
+        if let Some(values) = value.as_array() {
+            stack.extend(values.iter());
+        } else if let Some(values) = value.as_object() {
+            for (name, child) in values {
+                if name == "extras" {
+                    continue;
+                }
+                if name == "extensions" {
+                    let Some(extensions) = child.as_object() else {
+                        return false;
+                    };
+                    for (extension, _) in extensions {
+                        if !extension_supports_buffer_reindexing(extension, registry) {
+                            return false;
+                        }
+                    }
+                }
+                stack.push(child);
+            }
+        }
+    }
+    true
+}
+
+/// Verifies that merging `buffers[0..N]` into a single GLB `buffers[0]` is
+/// safe with respect to extensions, naming the blocking extension on failure.
+///
+/// GLB consolidation preserves every `bufferView` and `accessor` index and
+/// rebases `bufferViews[*].buffer` plus `{EXT,KHR}_meshopt_compression.buffer`,
+/// so extensions that refer only to those stable indices can be preserved.
+/// Extensions attached to a buffer object would lose that object during the
+/// merge. The meshopt fallback marker can be dropped because the BIN chunk
+/// stores both the compressed and the fallback data.
+fn ensure_glb_buffers_consolidatable(
+    root: JsonRef<'_>,
+    registry: &ExtensionRegistry,
+) -> Result<()> {
+    if has_buffer_animation_pointer(root) {
+        return Err(Error::Extension(
+            "GLB export cannot merge buffers safely when KHR_animation_pointer targets /buffers; use to_gltf_output()"
+                .into(),
+        ));
+    }
+    if let Some(buffers) = root.get("buffers").and_then(JsonRef::as_array) {
+        for (index, buffer) in buffers.iter().enumerate() {
+            if let Some(extensions) = buffer.get("extensions") {
+                let Some(entries) = extensions.as_object() else {
+                    return Err(Error::Extension(format!(
+                        "GLB export cannot merge buffers safely: buffers[{index}].extensions is not an object"
+                    )));
+                };
+                for (extension, _) in entries {
+                    if !matches!(extension, EXT_MESHOPT_COMPRESSION | KHR_MESHOPT_COMPRESSION) {
+                        return Err(Error::Extension(format!(
+                            "GLB export cannot merge buffers safely because buffers[{index}] carries extension {extension:?}; use to_gltf_output()"
+                        )));
                     }
                 }
             }
@@ -1603,22 +1631,21 @@ fn can_consolidate_glb_buffers(root: JsonRef<'_>, registry: &ExtensionRegistry) 
             stack.extend(values.iter());
         } else if let Some(values) = value.as_object() {
             for (name, child) in values {
+                if name == "extras" {
+                    continue;
+                }
                 if name == "extensions" {
                     let Some(extensions) = child.as_object() else {
-                        return false;
+                        return Err(Error::Extension(
+                            "GLB export cannot merge buffers safely: extensions is not an object"
+                                .into(),
+                        ));
                     };
-                    for (extension, payload) in extensions {
-                        if matches!(
-                            extension,
-                            crate::KHR_DRACO_MESH_COMPRESSION
-                                | EXT_MESHOPT_COMPRESSION
-                                | KHR_MESHOPT_COMPRESSION
-                        ) || registry.allows_binary_transform(extension)
-                        {
-                            continue;
-                        }
-                        if json_contains_buffer_key(payload) {
-                            return false;
+                    for (extension, _) in extensions {
+                        if !extension_supports_buffer_reindexing(extension, registry) {
+                            return Err(Error::Extension(format!(
+                                "GLB export cannot merge buffers safely with extension {extension:?}: its buffer-reference semantics are not registered; register BinaryFreeExtension / ExtensionHandler::allows_glb_buffer_consolidation or use to_gltf_output()"
+                            )));
                         }
                     }
                 }
@@ -1626,7 +1653,7 @@ fn can_consolidate_glb_buffers(root: JsonRef<'_>, registry: &ExtensionRegistry) 
             }
         }
     }
-    true
+    Ok(())
 }
 
 fn has_buffer_animation_pointer(root: JsonRef<'_>) -> bool {
@@ -2362,6 +2389,45 @@ mod tests {
             output.as_value()["extensions"]["VENDOR_blob"]["buffer"].as_u64(),
             Some(1)
         );
+
+        // Even when an extension has opted into buffer consolidation, an
+        // extension attached directly to the compressed meshopt source buffer
+        // must not be dropped along with that buffer object.
+        let on_source_buffer = format!(
+            r#"{{"asset":{{"version":"2.0"}},
+            "extensionsUsed":["EXT_meshopt_compression","VENDOR_buffer_tag"],
+            "extensionsRequired":["EXT_meshopt_compression"],
+            "buffers":[{{"byteLength":{},"uri":"data:application/octet-stream,{source_uri}",
+                         "extensions":{{"VENDOR_buffer_tag":{{"flag":true}}}}}},
+                       {{"byteLength":4,"uri":"data:application/octet-stream;base64,AAAAAA==",
+                         "extensions":{{"EXT_meshopt_compression":{{"fallback":true}}}}}}],
+            "bufferViews":[{{"buffer":1,"byteLength":4,"byteStride":4,
+                "extensions":{{"EXT_meshopt_compression":{{"buffer":0,"byteOffset":0,"byteLength":{},
+                    "byteStride":4,"count":1,"mode":"ATTRIBUTES"}}}}}}]}}"#,
+            encoded.len(),
+            encoded.len(),
+        );
+        let mut registry = ExtensionRegistry::default();
+        registry
+            .register(crate::BinaryFreeExtension("VENDOR_buffer_tag"))
+            .unwrap();
+        let mut import = parse_with_options(
+            on_source_buffer.as_bytes(),
+            None,
+            None,
+            &ResourceLimits::default(),
+            &crate::DracoDecodeOptions::default(),
+            ValidationProfile::Gltf20,
+            &registry,
+        )
+        .unwrap();
+        assert!(import.materialize_meshopt_in_place().unwrap());
+        assert_eq!(import.resources.buffers.len(), 2);
+        assert_eq!(
+            import.document().as_value()["buffers"][0]["extensions"]["VENDOR_buffer_tag"]["flag"],
+            Value::Bool(true)
+        );
+        assert_eq!(import.resources.buffers[1], vec![1, 2, 3, 4]);
     }
 
     #[cfg(feature = "write")]
@@ -2517,7 +2583,7 @@ mod tests {
     }
 
     #[test]
-    fn glb_export_merges_buffers_with_non_buffer_extensions_and_rejects_buffer_refs() {
+    fn glb_export_requires_opt_in_for_unknown_extensions_when_merging_buffers() {
         let harmless = br#"{"asset":{"version":"2.0"},
             "extensionsUsed":["KHR_materials_unlit","VENDOR_metadata"],
             "extensions":{"VENDOR_metadata":{"tag":7}},
@@ -2531,6 +2597,58 @@ mod tests {
                 {"buffer":1,"byteLength":4}
             ]}"#;
         let import = parse(harmless, ValidationProfile::Gltf20).unwrap();
+        assert!(matches!(
+            import.to_bytes(crate::OutputFormat::GlbV2),
+            Err(Error::Extension(message))
+                if message.contains("cannot merge buffers safely")
+                    && message.contains("VENDOR_metadata")
+        ));
+
+        // `allows_binary_transform` alone does NOT imply GLB buffer
+        // consolidation safety, because GLB consolidation rebases `bufferViews`
+        // without invoking `remap_binary_references`.
+        struct TransformOnlyVendor;
+        impl crate::ExtensionHandler for TransformOnlyVendor {
+            fn name(&self) -> &'static str {
+                "VENDOR_metadata"
+            }
+            fn allows_binary_transform(&self) -> bool {
+                true
+            }
+        }
+        let mut transform_only_registry = ExtensionRegistry::default();
+        transform_only_registry
+            .register(TransformOnlyVendor)
+            .unwrap();
+        assert!(!transform_only_registry.allows_glb_buffer_consolidation("VENDOR_metadata"));
+        let import = parse_with_options(
+            harmless,
+            None,
+            None,
+            &ResourceLimits::default(),
+            &crate::DracoDecodeOptions::default(),
+            ValidationProfile::Gltf20,
+            &transform_only_registry,
+        )
+        .unwrap();
+        assert!(import.to_bytes(crate::OutputFormat::GlbV2).is_err());
+
+        let mut registry = ExtensionRegistry::default();
+        registry
+            .register(crate::BinaryFreeExtension("VENDOR_metadata"))
+            .unwrap();
+        assert!(registry.allows_glb_buffer_consolidation("VENDOR_metadata"));
+        assert!(registry.allows_glb_buffer_consolidation(crate::KHR_DRACO_MESH_COMPRESSION));
+        let import = parse_with_options(
+            harmless,
+            None,
+            None,
+            &ResourceLimits::default(),
+            &crate::DracoDecodeOptions::default(),
+            ValidationProfile::Gltf20,
+            &registry,
+        )
+        .unwrap();
         let glb = import.to_bytes(crate::OutputFormat::GlbV2).unwrap();
         let reread = parse(&glb, ValidationProfile::Gltf20).unwrap();
         assert_eq!(reread.resources.buffers, vec![vec![1, 2, 3, 4, 5, 6, 7, 8]]);
@@ -2539,9 +2657,59 @@ mod tests {
             Some(7)
         );
 
+        // Built-in Gaussian splat Draco extension is also allowed across all
+        // feature sets when merging multiple buffers into GLB.
+        assert!(extension_supports_buffer_reindexing(
+            crate::extensions::SPLAT_DRACO,
+            &ExtensionRegistry::default()
+        ));
+        #[cfg(any(
+            not(feature = "strict-validation"),
+            feature = "draco-point-cloud-decode"
+        ))]
+        {
+            let splat_multi = br#"{"asset":{"version":"2.0"},
+                "extensionsUsed":["KHR_gaussian_splatting","TEST_gaussian_splatting_compression_draco"],
+                "extensionsRequired":["KHR_gaussian_splatting","TEST_gaussian_splatting_compression_draco"],
+                "buffers":[
+                    {"byteLength":4,"uri":"data:application/octet-stream;base64,AQIDBA=="},
+                    {"byteLength":4,"uri":"data:application/octet-stream;base64,BQYHCA=="}
+                ],
+                "bufferViews":[
+                    {"buffer":0,"byteLength":4},
+                    {"buffer":1,"byteLength":4}
+                ],
+                "accessors":[
+                    {"componentType":5126,"count":1,"type":"VEC3","min":[0,0,0],"max":[0,0,0]},
+                    {"componentType":5126,"count":1,"type":"VEC4"},
+                    {"componentType":5126,"count":1,"type":"VEC3"},
+                    {"componentType":5126,"count":1,"type":"SCALAR"},
+                    {"componentType":5126,"count":1,"type":"VEC3"}
+                ],
+                "meshes":[{"primitives":[{"mode":0,"attributes":{
+                    "POSITION":0,
+                    "KHR_gaussian_splatting:ROTATION":1,
+                    "KHR_gaussian_splatting:SCALE":2,
+                    "KHR_gaussian_splatting:OPACITY":3,
+                    "KHR_gaussian_splatting:SH_DEGREE_0_COEF_0":4
+                },"extensions":{"KHR_gaussian_splatting":{
+                    "extensions":{"TEST_gaussian_splatting_compression_draco":{"bufferView":1,"attributes":{
+                        "POSITION":0,
+                        "KHR_gaussian_splatting:ROTATION":1,
+                        "KHR_gaussian_splatting:SCALE":2,
+                        "KHR_gaussian_splatting:OPACITY":3,
+                        "KHR_gaussian_splatting:SH_DEGREE_0_COEF_0":4
+                    }}}
+                }}}]}]}"#;
+            let import = parse(splat_multi, ValidationProfile::Gltf20).unwrap();
+            let glb = import.to_bytes(crate::OutputFormat::GlbV2).unwrap();
+            let reread = parse(&glb, ValidationProfile::Gltf20).unwrap();
+            assert_eq!(reread.resources.buffers, vec![vec![1, 2, 3, 4, 5, 6, 7, 8]]);
+        }
+
         let buffer_ref = br#"{"asset":{"version":"2.0"},
             "extensionsUsed":["VENDOR_blob"],
-            "extensions":{"VENDOR_blob":{"nested":{"buffer":1}}},
+            "extensions":{"VENDOR_blob":{"nested":{"bufferIndex":1}}},
             "buffers":[
                 {"byteLength":4,"uri":"data:application/octet-stream;base64,AQIDBA=="},
                 {"byteLength":4,"uri":"data:application/octet-stream;base64,BQYHCA=="}
@@ -2550,7 +2718,9 @@ mod tests {
         let import = parse(buffer_ref, ValidationProfile::Gltf20).unwrap();
         assert!(matches!(
             import.to_bytes(crate::OutputFormat::GlbV2),
-            Err(Error::Extension(message)) if message.contains("cannot merge buffers safely")
+            Err(Error::Extension(message))
+                if message.contains("cannot merge buffers safely")
+                    && message.contains("VENDOR_blob")
         ));
 
         let on_buffer = br#"{"asset":{"version":"2.0"},
@@ -2563,16 +2733,47 @@ mod tests {
         let import = parse(on_buffer, ValidationProfile::Gltf20).unwrap();
         assert!(matches!(
             import.to_bytes(crate::OutputFormat::GlbV2),
-            Err(Error::Extension(message)) if message.contains("cannot merge buffers safely")
+            Err(Error::Extension(message))
+                if message.contains("cannot merge buffers safely")
+                    && message.contains("VENDOR_buffer_tag")
         ));
+    }
+
+    #[test]
+    fn glb_export_preserves_metadata_on_a_single_buffer() {
+        let json = br#"{"asset":{"version":"2.1"},
+            "extensionsUsed":["VENDOR_buffer_tag"],
+            "buffers":[{"byteLength":4,"name":"geometry",
+                "uri":"data:application/octet-stream;base64,AQIDBA==",
+                "extensions":{"VENDOR_buffer_tag":{"flag":true}},
+                "extras":{"tag":7}}],
+            "bufferViews":[{"buffer":0,"byteLength":4}]}"#;
+        let import = parse(json, ValidationProfile::Gltf21Draft).unwrap();
+        for (format, expected_chunk) in [
+            (crate::OutputFormat::GlbV2, None),
+            (crate::OutputFormat::GlbV3, Some(1)),
+        ] {
+            let glb = import.to_bytes(format).unwrap();
+            let reread = parse(&glb, ValidationProfile::Gltf21Draft).unwrap();
+            assert_eq!(reread.resources.buffers, [vec![1, 2, 3, 4]]);
+            let buffer = &reread.document().as_value()["buffers"][0];
+            assert_eq!(buffer["name"].as_str(), Some("geometry"));
+            assert_eq!(buffer["extras"]["tag"].as_u64(), Some(7));
+            assert_eq!(
+                buffer["extensions"]["VENDOR_buffer_tag"]["flag"],
+                Value::Bool(true)
+            );
+            assert!(buffer.get("uri").is_none());
+            assert_eq!(buffer["chunk"].as_u64(), expected_chunk);
+        }
     }
 
     #[cfg(feature = "write")]
     #[test]
-    fn embed_images_in_place_exports_glb_with_non_buffer_vendor_extension() {
+    fn embed_images_in_place_exports_glb_with_known_non_buffer_extension() {
         let json = br#"{"asset":{"version":"2.0"},
-            "extensionsUsed":["VENDOR_metadata"],
-            "extensions":{"VENDOR_metadata":{"author":"test"}},
+            "extensionsUsed":["KHR_materials_unlit"],
+            "materials":[{"extensions":{"KHR_materials_unlit":{}}}],
             "buffers":[{"byteLength":4,"uri":"data:application/octet-stream;base64,AQIDBA=="}],
             "bufferViews":[{"buffer":0,"byteLength":4}],
             "images":[{"uri":"data:image/jpeg;base64,/9j/AA=="}]}"#;
@@ -2585,9 +2786,8 @@ mod tests {
         );
         let glb = import.to_bytes(crate::OutputFormat::GlbV2).unwrap();
         let reread = parse(&glb, ValidationProfile::Gltf20).unwrap();
-        assert_eq!(
-            reread.document().as_value()["extensions"]["VENDOR_metadata"]["author"].as_str(),
-            Some("test")
-        );
+        assert!(reread.document().as_value()["materials"][0]["extensions"]
+            .get("KHR_materials_unlit")
+            .is_some());
     }
 }

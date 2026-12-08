@@ -11,6 +11,16 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### API
 
+- **GLB buffer metadata preservation and fail-closed multi-buffer consolidation.**
+  GLB V2/V3 export now preserves `name`, `extras`, and `extensions` on a single
+  buffer. **Behavior change:** when merging multiple buffers (`buffers.len() > 1`)
+  into one GLB binary chunk, unregistered extensions now refuse export by name
+  instead of merging blindly; custom handlers opt in explicitly via
+  `ExtensionHandler::allows_glb_buffer_consolidation` (defaulting to `false`
+  because GLB consolidation rebases `bufferViews` without invoking
+  `remap_binary_references`) and can be queried through
+  `ExtensionRegistry::allows_glb_buffer_consolidation`, or callers can register
+  `BinaryFreeExtension` / export `.gltf` via `Import::to_gltf_output`.
 - **`Import::materialize_meshopt_in_place` and `Import::embed_images_in_place`.**
   `materialize_meshopt_in_place` strips `EXT_meshopt_compression` and
   `KHR_meshopt_compression` metadata and drops orphaned compressed source

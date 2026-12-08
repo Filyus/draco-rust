@@ -12,7 +12,6 @@ use crate::{Document, Error, Result};
 
 /// Extension name for the Khronos Draco mesh compression contract.
 pub const KHR_DRACO_MESH_COMPRESSION: &str = "KHR_draco_mesh_compression";
-#[cfg(feature = "geometry")]
 pub(crate) const SPLAT_DRACO: &str = "TEST_gaussian_splatting_compression_draco";
 
 #[cfg(feature = "geometry")]
@@ -279,6 +278,9 @@ impl ExtensionHandler for MeshGpuInstancingExtension {
     fn allows_binary_transform(&self) -> bool {
         true
     }
+    fn allows_glb_buffer_consolidation(&self) -> bool {
+        true
+    }
     fn collect_binary_references(
         &self,
         document: &Document,
@@ -311,6 +313,9 @@ impl ExtensionHandler for StructuralMetadataExtension {
         EXT_STRUCTURAL_METADATA
     }
     fn allows_binary_transform(&self) -> bool {
+        true
+    }
+    fn allows_glb_buffer_consolidation(&self) -> bool {
         true
     }
     fn collect_binary_references(
@@ -353,6 +358,9 @@ impl ExtensionHandler for BinaryFreeExtension {
     fn allows_binary_transform(&self) -> bool {
         true
     }
+    fn allows_glb_buffer_consolidation(&self) -> bool {
+        true
+    }
 }
 
 /// Animation pointers may target any mutable glTF property, including the
@@ -366,6 +374,10 @@ impl ExtensionHandler for AnimationPointerExtension {
     }
 
     fn allows_binary_transform(&self) -> bool {
+        true
+    }
+
+    fn allows_glb_buffer_consolidation(&self) -> bool {
         true
     }
 
@@ -503,6 +515,18 @@ pub trait ExtensionHandler: Send + Sync {
     fn allows_binary_transform(&self) -> bool {
         false
     }
+    /// Whether GLB export (and buffer compaction) can merge or drop buffers
+    /// without rewriting this extension.
+    ///
+    /// Accessor and buffer-view indices are preserved, while buffer indices and
+    /// byte offsets within buffers may change without invoking
+    /// [`Self::remap_binary_references`]. Defaults to `false`: opt in only when
+    /// the extension does not depend on raw buffer indices or cached byte
+    /// offsets derived from `bufferViews`. Extensions attached directly to
+    /// buffer objects are checked separately.
+    fn allows_glb_buffer_consolidation(&self) -> bool {
+        false
+    }
     /// Marks every accessor and buffer-view reference owned by this extension.
     ///
     /// A handler that opts into binary transforms must implement this together
@@ -581,6 +605,19 @@ impl ExtensionRegistry {
             .iter()
             .any(|handler| handler.name() == name && handler.allows_binary_transform())
     }
+    /// Returns whether a handler registered in this registry for `name`
+    /// permits merging `buffers[]` into one GLB chunk while preserving all
+    /// accessor and buffer-view indices.
+    ///
+    /// This queries registered handlers only; GLB export also permits the
+    /// built-in binary-free and codec extensions (such as
+    /// [`BINARY_FREE_EXTENSIONS`]) even in builds without the `write` feature
+    /// where those handlers are not registered by default.
+    pub fn allows_glb_buffer_consolidation(&self, name: &str) -> bool {
+        self.handlers
+            .iter()
+            .any(|handler| handler.name() == name && handler.allows_glb_buffer_consolidation())
+    }
     /// Validates every registered extension against `document`.
     pub fn validate(&self, document: &Document) -> Result<ExtensionValidationContext> {
         let mut context = ExtensionValidationContext::default();
@@ -649,6 +686,9 @@ pub struct DracoExtension;
 impl ExtensionHandler for DracoExtension {
     fn name(&self) -> &'static str {
         KHR_DRACO_MESH_COMPRESSION
+    }
+    fn allows_glb_buffer_consolidation(&self) -> bool {
+        true
     }
     #[cfg(feature = "write")]
     fn allows_binary_transform(&self) -> bool {
