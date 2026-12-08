@@ -84,8 +84,9 @@ fn rust_decode_us(encoded: &[u8], iters: u32) -> (f64, (usize, usize), f64, f64)
     )
 }
 
-/// Prints the per-decode phase split when `DECODE_PHASES=1` -- see
-/// `draco_core::decode_phase_probe`. `setup`/`values`/`mapfix` are subsets of
+/// Prints the per-decode phase split when built with `--features decode_phases`
+/// and run with `DECODE_PHASES=1` -- see `draco_core::decode_phase_probe`.
+/// `setup`/`values`/`mapfix` are subsets of `attrs`, not siblings.
 /// `attrs`, not siblings.
 fn report_phases(label: &str, speed: i32, iters: u32) {
     if !draco_core::decode_phase_probe::enabled() {

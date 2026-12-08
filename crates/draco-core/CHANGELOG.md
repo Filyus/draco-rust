@@ -8,6 +8,18 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Safety and Hardening
+
+- **Cap decoded metadata nesting at 64 levels.** `Metadata::decode` now
+  rejects sub-metadata nested deeper than 64 levels (down from 1000), keeping
+  recursive decode and drop stack depth bounded on small worker stacks and
+  WebAssembly against hostile streams.
+- **No process-environment reads in default builds.** The `DECODE_PHASES`
+  wall-clock phase probe is now gated behind the opt-in `decode_phases`
+  feature (matching `count_table_loads`), so default library builds
+  constant-fold `decode_phase_probe::enabled()` to `false` without reading the
+  environment or clock.
+
 ### Fixed
 
 - Decode non-canonical octahedral transform id 2 using the bitstream-versioned

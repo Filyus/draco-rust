@@ -62,17 +62,18 @@ jobs:
       # The broken configuration was decoder+legacy_bitstream_decode, one pair
       # away from two of the entries and covered by neither.
       #
-      # debug_logs and force_sequential_seeds are excluded: they gate logging
-      # and a test seed rather than any cfg the modules are shaped by, and
-      # including them doubles the run twice over. They are checked once each,
-      # on top of the defaults, in the step below.
+      # debug_logs, decode_phases and force_sequential_seeds are excluded: they
+      # gate logging, the harness phase probe and a test seed rather than any
+      # cfg the modules are shaped by, and including them doubles the run each
+      # time. They are checked once each, on top of the defaults, in the step
+      # below.
       - name: Check draco-core feature combinations
         env:
           RUSTFLAGS: -D warnings
         run: |
           cargo hack check --manifest-path crates/Cargo.toml -p draco-core \
             --feature-powerset --no-dev-deps \
-            --exclude-features debug_logs,force_sequential_seeds
+            --exclude-features debug_logs,decode_phases,force_sequential_seeds
 
       # The step above passes --no-dev-deps, so it never builds the unit tests,
       # and a test module reaching for the other half of the codec went
@@ -82,13 +83,13 @@ jobs:
       # single feature and every pair: 25 configurations once cargo-hack drops
       # the ones a feature's implications make redundant, about two minutes
       # cold on a four-core runner. The full powerset is 46 and buys
-      # little over pairs, which is the shape these mistakes take. The three
+      # little over pairs, which is the shape these mistakes take. The four
       # auxiliary flags are excluded as above: they shape no test module.
       - name: Check draco-core lib tests across feature pairs
         run: |
           cargo hack clippy --manifest-path crates/Cargo.toml -p draco-core \
             --lib --profile test --feature-powerset --depth 2 \
-            --exclude-features debug_logs,force_sequential_seeds,count_table_loads \
+            --exclude-features debug_logs,decode_phases,force_sequential_seeds,count_table_loads \
             -- -D warnings
 
       - name: Check draco-core auxiliary feature flags
@@ -96,6 +97,7 @@ jobs:
           RUSTFLAGS: -D warnings
         run: |
           cargo check --manifest-path crates/Cargo.toml -p draco-core --features debug_logs
+          cargo check --manifest-path crates/Cargo.toml -p draco-core --features decode_phases
           cargo check --manifest-path crates/Cargo.toml -p draco-core --features force_sequential_seeds
 
       - name: Test draco-io

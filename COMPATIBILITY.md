@@ -35,7 +35,7 @@ documented tools; the Rust column names the crate that owns the feature.
 | Triangle-mesh coding | Sequential and EdgeBreaker; experimental AOMedia PMC in the glTF transcoder | `draco-core`: sequential, standard and valence EdgeBreaker | Rust does not implement the separate experimental PMC path. Historical predictive traversal and legacy encode paths require explicit selection/features; exact encode targets are in the [support matrix](crates/draco-core/SUPPORT_MATRIX.md#legacy--compatibility). |
 | Attributes, prediction and transforms | Integer, generic, quantization and normal coding; semantic attributes and prediction schemes | `draco-core` implements the same codec families and schemes | 64-bit values round-trip through generic raw-byte coding; they are not prediction-compressed. See the [attribute matrix](crates/draco-core/SUPPORT_MATRIX.md#attribute-encoders--semantics). |
 | Skip an attribute transform while decoding | `Decoder::SetSkipAttributeTransform` | `MeshDecoder::set_skip_attribute_transform`, `PointCloudDecoder::set_skip_attribute_transform` | Same capability: retain transformed values and the transform parameters for caller-side processing. |
-| Geometry and attribute metadata | Yes | `draco-core` | Binary and typed metadata, including nested sub-metadata, round-trips with the same bitstream representation. |
+| Geometry and attribute metadata | Yes | `draco-core` | Binary and typed metadata, including nested sub-metadata (capped at 64 levels on decode; C++ allows 1000), round-trips with the same bitstream representation. |
 | Keyframe animation bitstream | Library type and codec; no standard CLI or JavaScript workflow | `draco-core`: keyframe animation container, encoder and decoder | The Rust port covers this legacy bitstream path; it is separate from glTF node animation. |
 | OBJ, PLY and STL | The upstream command-line tools import these for encoding and export them after decoding; 1.5.8 added big-endian binary PLY reading | `draco-io` reads and writes them as independent formats, including big-endian binary PLY | These adapters convert to/from geometry; they do not contain a Draco bitstream. Matching codec output does not imply identical file-reader behavior. |
 | FBX | Not in the documented upstream CLI format set | `draco-io` reads and writes FBX 7.x scenes | Rust adds this format path; see [`crates/draco-io/FBX.md`](crates/draco-io/FBX.md) for its format-specific support and limits. |
@@ -59,6 +59,7 @@ for every edge case; see the differences that follow.
 | [Point-cloud options][options] | only when off | yes | yes |
 | [`Mesh::finalize`][finalize] | yes; the mesh differs | yes | yes |
 | [64-bit dedup][dedup] | n/a | yes | yes |
+| [Metadata nesting depth][metadata-depth] | yes | yes | up to 64 levels (C++ allows 1000) |
 
 [uint32]: #uint32-attribute-values-above-i32max
 [wrap]: #prediction-corrections-that-overflow-int32-fixed-in-1-5-9
@@ -66,6 +67,7 @@ for every edge case; see the differences that follow.
 [options]: #point-cloud-encoder-options-not-in-upstream
 [finalize]: #meshfinalize-drops-unused-points-and-values
 [dedup]: #deduplication-of-64-bit-attribute-values
+[metadata-depth]: #metadata-nesting-depth
 [range]: #quantizing-a-range-wider-than-f32-fixed-in-1-5-9
 [intnormals]: #unquantized-integer-normals-below-speed-4-fixed-in-1-5-9
 
@@ -432,6 +434,16 @@ No stream changes: nothing upstream builds hands its `Finalize` a 64-bit
 attribute, and for every type it handles the result is the same. The
 difference lets a caller finalize a mesh carrying a 64-bit attribute, which
 used to fail here as it does upstream.
+
+### Metadata nesting depth
+
+`Metadata::decode` caps nested sub-metadata at 64 levels
+(`MAX_METADATA_NESTING_DEPTH` in
+[`metadata.rs`](crates/draco-core/src/metadata.rs)), where C++ Draco 1.5.9
+allows 1000 (`kMaxSubmetadataLevel`). Metadata decoding recurses once per
+nesting level under stream control, so 64 bounds stack usage on constrained
+thread stacks (such as 512 KiB–1 MiB worker stacks or WebAssembly) against
+hostile inputs. Streams within 64 levels decode identically.
 
 ### Quantizing a range wider than `f32` (fixed in 1.5.9)
 

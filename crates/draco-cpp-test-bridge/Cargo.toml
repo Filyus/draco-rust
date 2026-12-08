@@ -13,6 +13,8 @@ publish = false
 # against the instrumented C++ described in PERFORMANCE.md. Counts only --
 # a build carrying these counters is never a build to time.
 count_table_loads = ["draco-core/count_table_loads"]
+# Coarse wall-clock decode phase probe (`DECODE_PHASES=1`) for `decode_matrix`.
+decode_phases = ["draco-core/decode_phases"]
 # Run the matrices against mimalloc instead of the platform allocator. The
 # decode gap is load-identical against C++, which leaves memory behaviour as
 # the candidate; this is how that is tested without touching draco-core.

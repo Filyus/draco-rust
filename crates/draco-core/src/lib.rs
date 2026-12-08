@@ -121,7 +121,8 @@ mod decode_budget;
 /// to name it whether or not the decoder is compiled in. Only the checks the
 /// decoder runs carry the gate.
 pub mod decode_limits;
-/// Coarse decode phase timing for the performance harness (`DECODE_PHASES=1`).
+/// Coarse decode phase timing for the performance harness (`DECODE_PHASES=1`
+/// with the `decode_phases` feature).
 #[doc(hidden)]
 #[cfg(feature = "decoder")]
 pub mod decode_phase_probe;
