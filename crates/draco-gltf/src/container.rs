@@ -1249,7 +1249,7 @@ fn base64_value(byte: u8) -> Result<u8> {
     }
 }
 
-fn percent_decode(input: &str) -> Result<Vec<u8>> {
+pub(crate) fn percent_decode(input: &str) -> Result<Vec<u8>> {
     percent_decode_with_limit(input, None, "percent-encoded URI")
 }
 

@@ -183,6 +183,20 @@ fn check_centered_sh_grid(
     Some(([-offset; 3], range))
 }
 
+/// Returns whether a glTF semantic is a 3D Tiles / `EXT_mesh_features`
+/// per-vertex identifier attribute that must never be quantized.
+///
+/// Integer feature IDs are already left unquantized by Draco, but 3D Tiles 1.0
+/// `_BATCHID` and `EXT_mesh_features` `_FEATURE_ID_N` are also permitted as
+/// `FLOAT`, where generic quantization would round discrete IDs onto wrong
+/// property-table rows.
+fn is_feature_id_semantic(semantic: &str) -> bool {
+    semantic == "_BATCHID"
+        || semantic
+            .strip_prefix("_FEATURE_ID_")
+            .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+}
+
 pub(super) fn set_quantization_options(
     settings: &mut EncoderOptions,
     point_cloud: &draco_core::PointCloud,
@@ -255,6 +269,13 @@ pub(super) fn set_quantization_options(
     }
 
     for (semantic, unique_id) in mapping {
+        if is_feature_id_semantic(semantic) {
+            let attribute_id = point_cloud.attribute_id_by_unique_id(*unique_id);
+            if attribute_id >= 0 {
+                settings.set_attribute_int(attribute_id, "quantization_bits", 0);
+            }
+            continue;
+        }
         let Some(splat_semantic) = semantic.strip_prefix(KHR_GAUSSIAN_SPLATTING_PREFIX) else {
             continue;
         };
@@ -409,7 +430,10 @@ pub struct QuantizationBits {
     pub tex_coord: Option<u8>,
     /// Bits for `COLOR_n`.
     pub color: Option<u8>,
-    /// Bits for every other attribute, `_`-prefixed ones included.
+    /// Bits for every other attribute, `_`-prefixed ones included — except
+    /// 3D Tiles / `EXT_mesh_features` identifier semantics (`_FEATURE_ID_N`
+    /// and `_BATCHID`), which are always preserved unquantized so Float32 IDs
+    /// cannot drift onto the wrong metadata row.
     pub generic: Option<u8>,
 }
 

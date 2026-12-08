@@ -123,6 +123,13 @@ pub const BINARY_FREE_EXTENSIONS: &[&str] = &[
     // every vertex record survives compression with its values, its component
     // types and its pairing intact, and the semantics keep their names.
     "EXT_mesh_features",
+    // The per-instance counterpart of `EXT_mesh_features` on a node. Its
+    // `featureIds[].attribute: N` names `_FEATURE_ID_N` inside
+    // `EXT_mesh_gpu_instancing.attributes` (whose accessors
+    // `MeshGpuInstancingExtension` already tracks and remaps) and
+    // `propertyTable` indexes root `EXT_structural_metadata.propertyTables`.
+    // It owns no accessor or buffer-view index itself.
+    "EXT_instance_features",
     // Four strings -- `kernel`, `colorSpace`, `projection`, `sortingMethod` --
     // and nothing else. A splat's payload rides in the primitive's own
     // `attributes` under `KHR_gaussian_splatting:ROTATION`, `:SCALE`,

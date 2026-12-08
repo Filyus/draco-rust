@@ -368,3 +368,174 @@ fn float_rotation_quantizes_when_rotation_bits_is_set() {
         assert!(DracoPrimitiveEncoding::encode(&geometry, &options).is_err());
     }
 }
+
+#[test]
+fn feature_id_and_batchid_float_attributes_are_never_quantized_by_generic_bits() {
+    let positions = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect::<Vec<_>>();
+    // Wide integer IDs stored as Float32: 12-bit generic quantization would round 12345.0.
+    let feature_ids = [0.0f32, 12345.0, 65432.0];
+    let batch_ids = [1.0f32, 50001.0, 100003.0];
+    let custom_floats = [0.1234567f32, 10.987654, 100.54321];
+    let to_bytes = |vals: &[f32]| {
+        vals.iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect::<Vec<u8>>()
+    };
+
+    let geometry = PackedGeometry::new(
+        PrimitiveMode::Triangles,
+        vec![
+            PackedAttribute::new("POSITION", 3, 3, ComponentType::F32, false, positions).unwrap(),
+            PackedAttribute::new(
+                "_FEATURE_ID_0",
+                3,
+                1,
+                ComponentType::F32,
+                false,
+                to_bytes(&feature_ids),
+            )
+            .unwrap(),
+            PackedAttribute::new(
+                "_BATCHID",
+                3,
+                1,
+                ComponentType::F32,
+                false,
+                to_bytes(&batch_ids),
+            )
+            .unwrap(),
+            PackedAttribute::new(
+                "_CUSTOM_METRIC",
+                3,
+                1,
+                ComponentType::F32,
+                false,
+                to_bytes(&custom_floats),
+            )
+            .unwrap(),
+        ],
+        Some(
+            crate::PackedIndices::new(
+                3,
+                ComponentType::U16,
+                [0u16, 1, 2].iter().flat_map(|v| v.to_le_bytes()).collect(),
+            )
+            .unwrap(),
+        ),
+    )
+    .unwrap();
+
+    let options = CompressionOptions {
+        quantization: QuantizationBits::GLTF,
+        ..CompressionOptions::default()
+    };
+    let encoded = DracoPrimitiveEncoding::encode(&geometry, &options).unwrap();
+    let decoded = encoded.decoded().unwrap();
+
+    let read_f32s = |semantic: &str| {
+        decoded
+            .attributes()
+            .iter()
+            .find(|attr| attr.semantic() == semantic)
+            .unwrap()
+            .bytes()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
+            .collect::<Vec<_>>()
+    };
+
+    let mut got_feature = read_f32s("_FEATURE_ID_0");
+    got_feature.sort_by(f32::total_cmp);
+    assert_eq!(got_feature, feature_ids);
+
+    let mut got_batch = read_f32s("_BATCHID");
+    got_batch.sort_by(f32::total_cmp);
+    assert_eq!(got_batch, batch_ids);
+
+    // Ordinary custom float generic attributes still get quantized by generic = Some(12).
+    let mut got_custom = read_f32s("_CUSTOM_METRIC");
+    got_custom.sort_by(f32::total_cmp);
+    assert_ne!(got_custom, custom_floats);
+}
+
+#[test]
+fn ext_instance_features_allows_draco_compression_and_preserves_instance_accessors() {
+    let mut bin = Vec::new();
+    // 0..36: 3 POSITION vec3 f32
+    for v in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+        bin.extend_from_slice(&v.to_le_bytes());
+    }
+    // 36..60: 2 instance TRANSLATION vec3 f32
+    for v in [0.0f32, 0.0, 0.0, 5.0, 0.0, 0.0] {
+        bin.extend_from_slice(&v.to_le_bytes());
+    }
+    // 60..68: 2 instance _FEATURE_ID_0 scalar f32
+    for v in [10.0f32, 20.0] {
+        bin.extend_from_slice(&v.to_le_bytes());
+    }
+    let json = br#"{
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["EXT_mesh_gpu_instancing", "EXT_instance_features"],
+        "buffers": [{"byteLength": 68}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+            {"buffer": 0, "byteOffset": 36, "byteLength": 24},
+            {"buffer": 0, "byteOffset": 60, "byteLength": 8}
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [1,1,0]},
+            {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5126, "count": 2, "type": "SCALAR"}
+        ],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+        "nodes": [{
+            "mesh": 0,
+            "extensions": {
+                "EXT_mesh_gpu_instancing": {
+                    "attributes": {"TRANSLATION": 1, "_FEATURE_ID_0": 2}
+                },
+                "EXT_instance_features": {
+                    "featureIds": [{"featureCount": 2, "attribute": 0}]
+                }
+            }
+        }]
+    }"#;
+    let glb = crate::container::build_glb_from_json(json, &bin, crate::GltfContainerFormat::GlbV2)
+        .unwrap();
+    let mut import = crate::parse(&glb, crate::ValidationProfile::Gltf20).unwrap();
+    let options = CompressionOptions {
+        mode: crate::CompressionMode::DracoOnly,
+        quantization: QuantizationBits::GLTF,
+        ..CompressionOptions::default()
+    };
+    import
+        .compress_primitive(crate::MeshIndex(0), 0, options)
+        .unwrap();
+
+    let node = &import.document().as_value()["nodes"][0];
+    assert_eq!(
+        node["extensions"]["EXT_instance_features"]["featureIds"][0]["featureCount"].as_u64(),
+        Some(2)
+    );
+    let inst_attrs = &node["extensions"]["EXT_mesh_gpu_instancing"]["attributes"];
+    let fid_accessor = inst_attrs["_FEATURE_ID_0"].as_u64().unwrap() as usize;
+    let accessor_data = import
+        .accessor_source()
+        .read_accessor(fid_accessor)
+        .unwrap();
+    let vals: Vec<f32> = accessor_data
+        .bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(f32::from_le_bytes)
+        .collect();
+    assert_eq!(vals, vec![10.0, 20.0]);
+}

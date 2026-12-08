@@ -11,6 +11,20 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### API
 
+- **`Import::materialize_meshopt_in_place` and `Import::embed_images_in_place`.**
+  `materialize_meshopt_in_place` strips `EXT_meshopt_compression` and
+  `KHR_meshopt_compression` metadata and drops orphaned compressed source
+  buffers once import has decoded the fallback buffers, enabling plain GLB
+  export or Draco recompression without manual JSON post-processing.
+  `embed_images_in_place` resolves URI-backed `images[]` entries (both external
+  files via `ResourceResolver` and `data:` URIs) into a binary buffer view with
+  `mimeType` for self-contained GLB export.
+- **3D Tiles Next `EXT_instance_features` and feature-ID quantization guard.**
+  `EXT_instance_features` is now registered in `BINARY_FREE_EXTENSIONS` (its
+  instance attribute accessors are already tracked and remapped by
+  `EXT_mesh_gpu_instancing`), and `_FEATURE_ID_N` / `_BATCHID` semantics are
+  always left unquantized even when `QuantizationBits::generic` is set, so
+  `Float32` feature and batch IDs do not drift onto wrong metadata rows.
 - **Experimental Draco compression for Gaussian splats.**
   `CompressionOptions::compress_splats` compresses a `POINTS` primitive that
   declares `KHR_gaussian_splatting` as a Draco point cloud under the nested

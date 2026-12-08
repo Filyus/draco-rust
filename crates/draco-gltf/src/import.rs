@@ -1,9 +1,12 @@
+use std::collections::HashSet;
 use std::path::Path;
 
+#[cfg(feature = "write")]
+use crate::container::resolve_resource_uri;
 use crate::container::{parse_gltf_container_with_layout, resolve_glb_v3_buffers};
 use crate::json::{JsonRef, Patches, Value};
 
-use crate::extensions::meshopt_extension;
+use crate::extensions::{meshopt_extension, EXT_MESHOPT_COMPRESSION, KHR_MESHOPT_COMPRESSION};
 #[cfg(feature = "draco-decode")]
 use crate::PrimitiveRef;
 use crate::{
@@ -91,7 +94,6 @@ pub struct Import {
     /// Container format from which this import was read.
     pub input_format: GltfContainerFormat,
     profile: ValidationProfile,
-    #[cfg(any(feature = "draco-decode", feature = "draco-encode"))]
     pub(crate) extensions: ExtensionRegistry,
     /// Caller's ceilings on what one Draco decode may produce, applied to
     /// every primitive this import decodes -- directly, through
@@ -622,7 +624,8 @@ impl Import {
     /// buffer already has an embedded or external URI. For transformed scenes
     /// that need newly generated companion buffers, use
     /// [`Import::to_gltf_output`] instead. GLB output embeds all resolved
-    /// buffers in one binary chunk.
+    /// buffers in one binary chunk. If an extension may depend on the
+    /// original buffer layout, merging multiple buffers returns an error.
     ///
     /// ```
     /// # use draco_gltf::{import_slice, OutputFormat};
@@ -634,26 +637,7 @@ impl Import {
     /// ```
     pub fn to_bytes(&self, output: crate::OutputFormat) -> Result<Vec<u8>> {
         let format = match output {
-            crate::OutputFormat::GltfJson => {
-                if self.document().buffers().into_iter().any(|buffer| {
-                    buffer
-                        .value()
-                        .get("uri")
-                        .and_then(JsonRef::as_str)
-                        .is_none()
-                        && self
-                            .resources
-                            .buffers
-                            .get(buffer.index().0)
-                            .is_some_and(|bytes| !bytes.is_empty())
-                }) {
-                    return Err(Error::Extension(
-                        "GltfJson cannot carry materialized companion buffers; use to_gltf_output()"
-                            .into(),
-                    ));
-                }
-                return self.document().to_json_bytes();
-            }
+            crate::OutputFormat::GltfJson => crate::GltfContainerFormat::Gltf,
             crate::OutputFormat::SameAsInput => self.input_format,
             crate::OutputFormat::GlbV2 => crate::GltfContainerFormat::GlbV2,
             crate::OutputFormat::GlbV3 => crate::GltfContainerFormat::GlbV3,
@@ -661,6 +645,22 @@ impl Import {
         if format.is_glb() {
             let (json, bin) = self.consolidated_glb_payload(format)?;
             return Ok(crate::container::build_glb_from_json(&json, &bin, format)?);
+        }
+        if self.document().buffers().into_iter().any(|buffer| {
+            buffer
+                .value()
+                .get("uri")
+                .and_then(JsonRef::as_str)
+                .is_none()
+                && self
+                    .resources
+                    .buffers
+                    .get(buffer.index().0)
+                    .is_some_and(|bytes| !bytes.is_empty())
+        }) {
+            return Err(Error::Extension(
+                "GltfJson cannot carry materialized companion buffers; use to_gltf_output()".into(),
+            ));
         }
         self.document().to_json_bytes()
     }
@@ -670,7 +670,8 @@ impl Import {
     /// Unlike [`Import::to_bytes`] with [`crate::OutputFormat::GltfJson`],
     /// this method returns companion buffer payloads as well. Buffers without
     /// a URI (for example a Draco payload appended during compression) receive
-    /// a deterministic `buffer-{index}.bin` URI in the returned JSON.
+    /// a deterministic companion URI in the returned JSON, using
+    /// `buffer-{index}.bin` when that name is available.
     ///
     /// ```
     /// # use draco_gltf::import_slice;
@@ -689,6 +690,24 @@ impl Import {
                 self.resources.buffers.len()
             )));
         }
+        let root = self.document().as_json();
+        let mut used_uris = HashSet::new();
+        for field in ["buffers", "images", "files", "externalAssets"] {
+            for entry in root
+                .get(field)
+                .and_then(JsonRef::as_array)
+                .unwrap_or_default()
+            {
+                if let Some(uri) = entry.get("uri").and_then(JsonRef::as_str) {
+                    if !uri.starts_with("data:") {
+                        used_uris.insert(uri.to_ascii_lowercase());
+                    }
+                    if let Some(name) = reserved_root_companion_name(uri) {
+                        used_uris.insert(name);
+                    }
+                }
+            }
+        }
         let mut document = self.document().clone();
         let mut resources = Vec::new();
         let buffers = document
@@ -703,7 +722,12 @@ impl Import {
                 Some(uri) if uri.starts_with("data:") => continue,
                 Some(uri) => uri,
                 None => {
-                    let uri = format!("buffer-{index}.bin");
+                    let mut uri = format!("buffer-{index}.bin");
+                    let mut suffix = 1;
+                    while used_uris.contains(uri.as_str()) {
+                        uri = format!("buffer-{index}-{suffix}.bin");
+                        suffix += 1;
+                    }
                     buffer["uri"] = Value::from(uri.as_str());
                     // The bytes leave the GLB chunk for a companion file.
                     if let Some(entries) = buffer.as_object_mut() {
@@ -732,6 +756,13 @@ impl Import {
                 "document declares {declared} buffers but resource store has {}",
                 self.resources.buffers.len()
             )));
+        }
+        if declared > 1 && !can_consolidate_glb_buffers(self.document().as_json(), &self.extensions)
+        {
+            return Err(Error::Extension(
+                "GLB export cannot merge buffers safely because an extension may depend on their layout; use to_gltf_output()"
+                    .into(),
+            ));
         }
         let mut offsets = Vec::with_capacity(declared);
         let mut bin = Vec::new();
@@ -804,6 +835,332 @@ impl Import {
         self.document().validate(self.profile)?;
         self.extensions.validate(self.document())?;
         Ok(())
+    }
+
+    /// Strips `EXT_meshopt_compression` and `KHR_meshopt_compression` metadata
+    /// now that import has decoded every meshopt buffer view into its target
+    /// buffer, dropping orphaned compressed source buffers when no extension
+    /// could depend on existing buffer indices.
+    ///
+    /// Any buffer whose contents were written by a meshopt buffer view has its
+    /// stale `uri`/`chunk` cleared so subsequent `.gltf` export via
+    /// [`Import::to_gltf_output`] emits the materialized bytes rather than a
+    /// pre-decode payload.
+    ///
+    /// Returns `Ok(true)` when meshopt metadata was present and materialized,
+    /// or `Ok(false)` when the document did not use meshopt compression.
+    /// Buffer-view and accessor indices are preserved; after this call the
+    /// scene can be exported as an ordinary uncompressed GLB/glTF or
+    /// recompressed with Draco via `compress_in_place`.
+    #[cfg(feature = "write")]
+    pub fn materialize_meshopt_in_place(&mut self) -> Result<bool> {
+        let mut candidate = self.clone();
+        if !candidate.materialize_meshopt_in_place_inner()? {
+            return Ok(false);
+        }
+        *self = candidate;
+        Ok(true)
+    }
+
+    #[cfg(feature = "write")]
+    fn materialize_meshopt_in_place_inner(&mut self) -> Result<bool> {
+        let has_meshopt = document_uses_meshopt(self.document().as_json());
+        if !has_meshopt {
+            return Ok(false);
+        }
+        let declared = self.document().buffers().len();
+        if declared != self.resources.buffers.len() {
+            return Err(Error::ResourceLimit(format!(
+                "document declares {declared} buffers but resource store has {}",
+                self.resources.buffers.len()
+            )));
+        }
+
+        let preserve_buffer_indices =
+            !can_compact_buffers_safely(self.document().as_json(), &self.extensions);
+        let mut keep_buffers: Option<Vec<bool>> = None;
+        {
+            let root = self.document_mut().as_value_mut();
+            let mut materialized_buffers = vec![false; declared];
+            if let Some(views) = root.get_mut("bufferViews").and_then(Value::as_array_mut) {
+                for view in views {
+                    if remove_meshopt_extension(view) {
+                        if let Some(index) = view
+                            .get("buffer")
+                            .and_then(Value::as_u64)
+                            .and_then(|value| usize::try_from(value).ok())
+                        {
+                            if index < materialized_buffers.len() {
+                                materialized_buffers[index] = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(buffers) = root.get_mut("buffers").and_then(Value::as_array_mut) {
+                for (index, buffer) in buffers.iter_mut().enumerate() {
+                    remove_meshopt_extension(buffer);
+                    if materialized_buffers.get(index).copied().unwrap_or(false) {
+                        // In-memory bytes were overwritten by meshopt decoding,
+                        // so any pre-decode data:/external URI or chunk pointer
+                        // is stale and must not be reused on `.gltf` export.
+                        remove_json_key(buffer, "uri");
+                        remove_json_key(buffer, "chunk");
+                    }
+                }
+            }
+            for field in ["extensionsUsed", "extensionsRequired"] {
+                if let Some(values) = root.get_mut(field).and_then(Value::as_array_mut) {
+                    values.retain(|value| {
+                        !matches!(
+                            value.as_str(),
+                            Some(EXT_MESHOPT_COMPRESSION | KHR_MESHOPT_COMPRESSION)
+                        )
+                    });
+                    if values.is_empty() {
+                        remove_json_key(root, field);
+                    }
+                }
+            }
+
+            if !preserve_buffer_indices && declared > 0 {
+                let mut used_buffers = vec![false; declared];
+                if let Some(views) = root.get("bufferViews").and_then(Value::as_array) {
+                    for view in views {
+                        if let Some(index) = view
+                            .get("buffer")
+                            .and_then(Value::as_u64)
+                            .and_then(|value| usize::try_from(value).ok())
+                        {
+                            if index < used_buffers.len() {
+                                used_buffers[index] = true;
+                            }
+                        }
+                    }
+                }
+                if used_buffers.iter().any(|&used| !used) {
+                    let mut remap = vec![None; declared];
+                    let mut next_index = 0usize;
+                    for (old_index, &used) in used_buffers.iter().enumerate() {
+                        if used {
+                            remap[old_index] = Some(next_index);
+                            next_index += 1;
+                        }
+                    }
+                    if let Some(buffers) = root.get_mut("buffers").and_then(Value::as_array_mut) {
+                        let old_buffers = std::mem::take(buffers);
+                        for (old_index, buffer) in old_buffers.into_iter().enumerate() {
+                            if used_buffers[old_index] {
+                                buffers.push(buffer);
+                            }
+                        }
+                        if buffers.is_empty() {
+                            remove_json_key(root, "buffers");
+                        }
+                    }
+                    if let Some(views) = root.get_mut("bufferViews").and_then(Value::as_array_mut) {
+                        for view in views {
+                            if let Some(slot) = view.get_mut("buffer") {
+                                if let Some(old_index) =
+                                    slot.as_u64().and_then(|value| usize::try_from(value).ok())
+                                {
+                                    if let Some(new_index) =
+                                        remap.get(old_index).and_then(|value| *value)
+                                    {
+                                        *slot = Value::from(new_index);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    keep_buffers = Some(used_buffers);
+                }
+            }
+        }
+        if let Some(used_buffers) = keep_buffers {
+            let old_resources = std::mem::take(&mut self.resources.buffers);
+            for (old_index, bytes) in old_resources.into_iter().enumerate() {
+                if used_buffers[old_index] {
+                    self.resources.buffers.push(bytes);
+                }
+            }
+        }
+
+        self.document().validate(self.profile)?;
+        self.extensions.validate(self.document())?;
+        Ok(true)
+    }
+
+    /// Resolves every URI-backed entry in `images[]` and embeds its bytes into
+    /// a binary `bufferView` (setting `mimeType` and removing `uri`), so a
+    /// subsequent [`Import::to_bytes`] with [`crate::OutputFormat::GlbV2`] or
+    /// [`crate::OutputFormat::GlbV3`] produces a self-contained GLB.
+    ///
+    /// Existing `bufferView` and `accessor` indices are unchanged. Returns the
+    /// number of images embedded (`0` when every image already used a
+    /// `bufferView` or the document has no `images`).
+    #[cfg(feature = "write")]
+    pub fn embed_images_in_place(
+        &mut self,
+        resolver: Option<&dyn ResourceResolver>,
+        limits: &ResourceLimits,
+    ) -> Result<usize> {
+        let mut candidate = self.clone();
+        let embedded = candidate.embed_images_in_place_inner(resolver, limits)?;
+        if embedded > 0 {
+            *self = candidate;
+        }
+        Ok(embedded)
+    }
+
+    #[cfg(feature = "write")]
+    fn embed_images_in_place_inner(
+        &mut self,
+        resolver: Option<&dyn ResourceResolver>,
+        limits: &ResourceLimits,
+    ) -> Result<usize> {
+        let image_uris: Vec<(usize, String, Option<String>)> = {
+            let Some(images) = self
+                .document()
+                .as_json()
+                .get("images")
+                .and_then(JsonRef::as_array)
+            else {
+                return Ok(0);
+            };
+            images
+                .iter()
+                .enumerate()
+                .filter_map(|(index, image)| {
+                    if image.get("bufferView").is_some() {
+                        return None;
+                    }
+                    let uri = image.get("uri").and_then(JsonRef::as_str)?;
+                    let mime = image
+                        .get("mimeType")
+                        .and_then(JsonRef::as_str)
+                        .map(str::to_owned);
+                    Some((index, uri.to_owned(), mime))
+                })
+                .collect()
+        };
+        if image_uris.is_empty() {
+            return Ok(0);
+        }
+
+        let declared = self.document().buffers().len();
+        if declared != self.resources.buffers.len() {
+            return Err(Error::ResourceLimit(format!(
+                "document declares {declared} buffers but resource store has {}",
+                self.resources.buffers.len()
+            )));
+        }
+
+        let existing_bytes = self
+            .resources
+            .buffers
+            .iter()
+            .try_fold(0usize, |acc, buf| acc.checked_add(buf.len()))
+            .ok_or_else(|| Error::ResourceLimit("existing buffer size overflow".into()))?;
+        if let Some(limit) = limits.max_total_buffer_bytes {
+            if existing_bytes > limit {
+                return Err(Error::ResourceLimit(format!(
+                    "existing buffer bytes {existing_bytes} exceeds limit {limit}"
+                )));
+            }
+        }
+
+        let mut image_buffer = Vec::new();
+        let mut new_views = Vec::with_capacity(image_uris.len());
+        for (image_index, uri, declared_mime) in image_uris {
+            let padding = (4 - (image_buffer.len() % 4)) % 4;
+            let used_before = existing_bytes
+                .checked_add(image_buffer.len())
+                .and_then(|size| size.checked_add(padding))
+                .ok_or_else(|| Error::ResourceLimit("embedded image size overflow".into()))?;
+            let remaining_total = match limits.max_total_buffer_bytes {
+                Some(limit) => Some(limit.checked_sub(used_before).ok_or_else(|| {
+                    Error::ResourceLimit(format!(
+                        "embedded image total buffer bytes {used_before} exceeds limit"
+                    ))
+                })?),
+                None => None,
+            };
+            let effective_limit = match (limits.max_resource_bytes, remaining_total) {
+                (Some(single), Some(rem)) => Some(single.min(rem)),
+                (Some(single), None) => Some(single),
+                (None, Some(rem)) => Some(rem),
+                (None, None) => None,
+            };
+
+            let bytes = resolve_resource_uri(&uri, resolver, effective_limit)?;
+            let mime = declared_mime
+                .or_else(|| infer_image_mime_type(&uri, &bytes).map(str::to_owned))
+                .ok_or_else(|| {
+                    Error::Extension(format!(
+                        "images[{image_index}]: cannot determine mimeType for embedded image {uri:?}"
+                    ))
+                })?;
+
+            let byte_length = bytes.len();
+            if remaining_total.is_some_and(|rem| byte_length > rem) {
+                return Err(Error::ResourceLimit(
+                    "embedded image total buffer bytes exceeds limit".into(),
+                ));
+            }
+            let needed = padding
+                .checked_add(byte_length)
+                .ok_or_else(|| Error::ResourceLimit("embedded image size overflow".into()))?;
+            image_buffer.try_reserve(needed).map_err(|_| {
+                Error::ResourceLimit("unable to reserve embedded image buffer".into())
+            })?;
+            image_buffer.resize(image_buffer.len() + padding, 0);
+            let byte_offset = image_buffer.len();
+            image_buffer.extend_from_slice(&bytes);
+            new_views.push((image_index, byte_offset, byte_length, mime));
+        }
+
+        let target_buffer = self.resources.buffers.len();
+        let image_buffer_len = image_buffer.len();
+        self.resources.buffers.push(image_buffer);
+        let embedded_count = new_views.len();
+        {
+            let root = self.document_mut().as_value_mut();
+            let buffer_entry = Value::object([("byteLength", Value::from(image_buffer_len))]);
+            match root.get_mut("buffers").and_then(Value::as_array_mut) {
+                Some(buffers) => buffers.push(buffer_entry),
+                None => root["buffers"] = Value::Array(vec![buffer_entry]),
+            }
+            if root.get("bufferViews").and_then(Value::as_array).is_none() {
+                root["bufferViews"] = Value::Array(Vec::new());
+            }
+            let base_view_index = root
+                .get("bufferViews")
+                .and_then(Value::as_array)
+                .map_or(0, <[Value]>::len);
+            if let Some(views) = root.get_mut("bufferViews").and_then(Value::as_array_mut) {
+                for &(_, byte_offset, byte_length, _) in &new_views {
+                    views.push(Value::object([
+                        ("buffer", Value::from(target_buffer)),
+                        ("byteOffset", Value::from(byte_offset)),
+                        ("byteLength", Value::from(byte_length)),
+                    ]));
+                }
+            }
+            if let Some(images) = root.get_mut("images").and_then(Value::as_array_mut) {
+                for (offset, (image_index, _, _, mime)) in new_views.into_iter().enumerate() {
+                    if let Some(image) = images.get_mut(image_index) {
+                        remove_json_key(image, "uri");
+                        image["bufferView"] = Value::from(base_view_index + offset);
+                        image["mimeType"] = Value::from(mime.as_str());
+                    }
+                }
+            }
+        }
+
+        self.document().validate(self.profile)?;
+        self.extensions.validate(self.document())?;
+        Ok(embedded_count)
     }
 
     /// Lists declared glTF 2.1 `files` entries without resolving them.
@@ -1042,6 +1399,298 @@ fn rebase_buffer_reference(
     Ok(())
 }
 
+/// Returns the lowercase root-directory filename that a relative companion
+/// `uri` resolves to (accounting for percent-encoding, `./`, `sub/../`, and
+/// case-insensitive filesystems), or `None` when `uri` is a `data:` URI, has
+/// an explicit URI scheme, or stays inside a subdirectory.
+fn reserved_root_companion_name(uri: &str) -> Option<String> {
+    if uri.starts_with("data:") || uri.contains("://") {
+        return None;
+    }
+    let path_part = uri.split(['?', '#']).next().unwrap_or(uri);
+    let decoded_bytes = crate::container::percent_decode(path_part).ok();
+    let candidate = decoded_bytes
+        .as_deref()
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .unwrap_or(path_part);
+    if candidate.starts_with(['/', '\\'])
+        || (candidate.as_bytes().get(1) == Some(&b':')
+            && candidate
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphabetic))
+    {
+        return None;
+    }
+    let mut segments: Vec<&str> = Vec::new();
+    let mut escaped_root = false;
+    for segment in candidate.split(['/', '\\']) {
+        match segment {
+            "" | "." => continue,
+            ".." => {
+                if segments.pop().is_none() {
+                    escaped_root = true;
+                }
+            }
+            other => segments.push(other),
+        }
+    }
+    if !escaped_root && segments.len() == 1 {
+        Some(segments[0].to_ascii_lowercase())
+    } else if escaped_root {
+        segments.last().map(|name| name.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+#[cfg(feature = "write")]
+fn remove_json_key(object: &mut Value, key: &str) {
+    if let Some(entries) = object.as_object_mut() {
+        entries.retain(|(name, _)| name != key);
+    }
+}
+
+#[cfg(feature = "write")]
+fn remove_meshopt_extension(object: &mut Value) -> bool {
+    let mut removed = false;
+    let empty = if let Some(extensions) =
+        object.get_mut("extensions").and_then(Value::as_object_mut)
+    {
+        let before = extensions.len();
+        extensions
+            .retain(|(name, _)| name != EXT_MESHOPT_COMPRESSION && name != KHR_MESHOPT_COMPRESSION);
+        removed = extensions.len() != before;
+        extensions.is_empty()
+    } else {
+        false
+    };
+    if empty {
+        remove_json_key(object, "extensions");
+    }
+    removed
+}
+
+#[cfg(feature = "write")]
+fn document_uses_meshopt(root: JsonRef<'_>) -> bool {
+    let list_has_meshopt = |field: &str| {
+        root.get(field)
+            .and_then(JsonRef::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    matches!(
+                        item.as_str(),
+                        Some(EXT_MESHOPT_COMPRESSION | KHR_MESHOPT_COMPRESSION)
+                    )
+                })
+            })
+    };
+    if list_has_meshopt("extensionsUsed") || list_has_meshopt("extensionsRequired") {
+        return true;
+    }
+    for array_key in ["bufferViews", "buffers"] {
+        if root
+            .get(array_key)
+            .and_then(JsonRef::as_array)
+            .is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| meshopt_extension(item.get("extensions")).is_some())
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(feature = "write")]
+fn can_compact_buffers_safely(root: JsonRef<'_>, registry: &ExtensionRegistry) -> bool {
+    if has_buffer_animation_pointer(root) {
+        return false;
+    }
+    let supports_buffer_compaction = |name| {
+        matches!(
+            name,
+            crate::KHR_DRACO_MESH_COMPRESSION | EXT_MESHOPT_COMPRESSION | KHR_MESHOPT_COMPRESSION
+        ) || registry.allows_binary_transform(name)
+    };
+    for field in ["extensionsUsed", "extensionsRequired"] {
+        if let Some(items) = root.get(field).and_then(JsonRef::as_array) {
+            for item in items {
+                let Some(name) = item.as_str() else {
+                    return false;
+                };
+                if !supports_buffer_compaction(name) {
+                    return false;
+                }
+            }
+        }
+    }
+    let mut stack = vec![root];
+    while let Some(value) = stack.pop() {
+        if let Some(values) = value.as_array() {
+            stack.extend(values.iter());
+        } else if let Some(values) = value.as_object() {
+            for (name, child) in values {
+                if name == "extensions" {
+                    let Some(extensions) = child.as_object() else {
+                        return false;
+                    };
+                    for (extension, _) in extensions {
+                        if !supports_buffer_compaction(extension) {
+                            return false;
+                        }
+                    }
+                }
+                stack.push(child);
+            }
+        }
+    }
+    true
+}
+
+fn json_contains_buffer_key(root: JsonRef<'_>) -> bool {
+    let mut stack = vec![root];
+    while let Some(value) = stack.pop() {
+        if let Some(values) = value.as_array() {
+            stack.extend(values.iter());
+        } else if let Some(values) = value.as_object() {
+            for (name, child) in values {
+                if matches!(name, "buffer" | "buffers") {
+                    return true;
+                }
+                stack.push(child);
+            }
+        }
+    }
+    false
+}
+
+/// Checks whether merging `buffers[0..N]` into a single GLB `buffers[0]` is
+/// safe with respect to extensions.
+///
+/// GLB consolidation preserves every `bufferView` and `accessor` index and
+/// rebases `bufferViews[*].buffer` plus `{EXT,KHR}_meshopt_compression.buffer`,
+/// so non-buffer extensions (such as material/metadata extensions) ride
+/// through untouched even when unregistered or built without `write`. We only
+/// refuse when an animation pointer targets `/buffers`, an unknown extension
+/// sits directly on a `buffers[]` entry, or an unregistered extension carries
+/// a `"buffer"` / `"buffers"` field whose index consolidation would break.
+fn can_consolidate_glb_buffers(root: JsonRef<'_>, registry: &ExtensionRegistry) -> bool {
+    if has_buffer_animation_pointer(root) {
+        return false;
+    }
+    if let Some(buffers) = root.get("buffers").and_then(JsonRef::as_array) {
+        for buffer in buffers {
+            if let Some(extensions) = buffer.get("extensions") {
+                let Some(entries) = extensions.as_object() else {
+                    return false;
+                };
+                for (extension, _) in entries {
+                    if !matches!(extension, EXT_MESHOPT_COMPRESSION | KHR_MESHOPT_COMPRESSION)
+                        && !registry.allows_binary_transform(extension)
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    let mut stack = vec![root];
+    while let Some(value) = stack.pop() {
+        if let Some(values) = value.as_array() {
+            stack.extend(values.iter());
+        } else if let Some(values) = value.as_object() {
+            for (name, child) in values {
+                if name == "extensions" {
+                    let Some(extensions) = child.as_object() else {
+                        return false;
+                    };
+                    for (extension, payload) in extensions {
+                        if matches!(
+                            extension,
+                            crate::KHR_DRACO_MESH_COMPRESSION
+                                | EXT_MESHOPT_COMPRESSION
+                                | KHR_MESHOPT_COMPRESSION
+                        ) || registry.allows_binary_transform(extension)
+                        {
+                            continue;
+                        }
+                        if json_contains_buffer_key(payload) {
+                            return false;
+                        }
+                    }
+                }
+                stack.push(child);
+            }
+        }
+    }
+    true
+}
+
+fn has_buffer_animation_pointer(root: JsonRef<'_>) -> bool {
+    root.get("animations")
+        .and_then(JsonRef::as_array)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|animation| animation.get("channels")?.as_array())
+        .flatten()
+        .filter_map(|channel| {
+            channel
+                .get("target")?
+                .get("extensions")?
+                .get(crate::KHR_ANIMATION_POINTER)?
+                .get("pointer")?
+                .as_str()
+        })
+        .any(|pointer| pointer == "/buffers" || pointer.starts_with("/buffers/"))
+}
+
+#[cfg(feature = "write")]
+fn infer_image_mime_type<'a>(uri: &'a str, bytes: &[u8]) -> Option<&'a str> {
+    if let Some(rest) = uri.strip_prefix("data:") {
+        let header = rest.split_once(',')?.0;
+        let media = header.split(';').next()?.trim();
+        if !media.is_empty() {
+            return Some(media);
+        }
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.starts_with(b"\xABKTX 20\xBB\r\n\x1A\n") {
+        return Some("image/ktx2");
+    }
+    if bytes.len() >= 12
+        && &bytes[4..8] == b"ftyp"
+        && (&bytes[8..12] == b"avif" || &bytes[8..12] == b"avis")
+    {
+        return Some("image/avif");
+    }
+    let path = uri.split(['?', '#']).next().unwrap_or(uri);
+    let ext = path.rsplit('.').next()?;
+    if ext.eq_ignore_ascii_case("png") {
+        Some("image/png")
+    } else if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
+        Some("image/jpeg")
+    } else if ext.eq_ignore_ascii_case("webp") {
+        Some("image/webp")
+    } else if ext.eq_ignore_ascii_case("ktx2") {
+        Some("image/ktx2")
+    } else if ext.eq_ignore_ascii_case("avif") {
+        Some("image/avif")
+    } else {
+        None
+    }
+}
+
 /// Expands every `EXT_meshopt_compression` buffer view into its target buffer.
 ///
 /// The extension stores compressed views in a real buffer and points the plain
@@ -1222,7 +1871,6 @@ pub fn parse_with_options(
         resources: ResourceStore { buffers },
         input_format: container.format,
         profile,
-        #[cfg(any(feature = "draco-decode", feature = "draco-encode"))]
         extensions: extensions.clone(),
         #[cfg(feature = "draco-decode")]
         draco_decode: *draco,
@@ -1490,5 +2138,456 @@ mod tests {
         let import = parse(json.as_bytes(), ValidationProfile::Gltf20).unwrap();
 
         assert_eq!(import.resources.buffers[0], vec![1, 2, 3, 4]);
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn materialize_meshopt_in_place_strips_extension_and_orphaned_buffers() {
+        for ext_name in [EXT_MESHOPT_COMPRESSION, KHR_MESHOPT_COMPRESSION] {
+            let encoded = meshopt_vertex_stream();
+            let json = format!(
+                r#"{{"asset":{{"version":"2.0"}},
+                "extensionsUsed":["{ext_name}"],
+                "extensionsRequired":["{ext_name}"],
+                "buffers":[{{"byteLength":{}}},
+                           {{"byteLength":4,"extensions":{{"{ext_name}":{{"fallback":true}}}}}}],
+                "bufferViews":[{{"buffer":1,"byteLength":4,
+                    "extensions":{{"{ext_name}":{{"buffer":0,"byteOffset":0,"byteLength":{},
+                        "byteStride":4,"count":1,"mode":"ATTRIBUTES"}}}}}}]}}"#,
+                encoded.len(),
+                encoded.len(),
+            );
+            let glb = crate::container::build_glb_from_json(
+                json.as_bytes(),
+                &encoded,
+                GltfContainerFormat::GlbV2,
+            )
+            .unwrap();
+            let mut import = parse(&glb, ValidationProfile::Gltf20).unwrap();
+            assert!(import.materialize_meshopt_in_place().unwrap());
+            // Second call is a no-op.
+            assert!(!import.materialize_meshopt_in_place().unwrap());
+
+            let root = import.document().as_value();
+            assert!(root.get("extensionsUsed").is_none());
+            assert!(root.get("extensionsRequired").is_none());
+            assert_eq!(import.resources.buffers.len(), 1);
+            assert_eq!(import.resources.buffers[0], vec![1, 2, 3, 4]);
+            assert_eq!(root["bufferViews"][0]["buffer"].as_u64(), Some(0));
+            assert!(root["bufferViews"][0].get("extensions").is_none());
+            assert!(root["buffers"][0].get("extensions").is_none());
+
+            let out_glb = import.to_bytes(crate::OutputFormat::GlbV2).unwrap();
+            let reimported = parse(&out_glb, ValidationProfile::Gltf20).unwrap();
+            assert_eq!(reimported.resources.buffers[0], vec![1, 2, 3, 4]);
+            assert!(reimported
+                .document()
+                .as_value()
+                .get("extensionsRequired")
+                .is_none());
+        }
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn materialize_meshopt_in_place_clears_stale_data_uri_for_gltf_export() {
+        struct OutputResolver<'a>(&'a [GltfResource]);
+        impl ResourceResolver for OutputResolver<'_> {
+            fn resolve(&self, uri: &str) -> crate::gltf_error::Result<Vec<u8>> {
+                self.0
+                    .iter()
+                    .find(|resource| resource.uri == uri)
+                    .map(|resource| resource.bytes.clone())
+                    .ok_or_else(|| crate::GltfError::ExternalResourceDenied(uri.to_owned()))
+            }
+        }
+
+        let encoded = meshopt_vertex_stream();
+        let source_uri: String = encoded
+            .iter()
+            .map(|byte| format!("%{byte:02X}"))
+            .collect::<Vec<_>>()
+            .concat();
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},
+            "extensionsUsed":["EXT_meshopt_compression"],
+            "extensionsRequired":["EXT_meshopt_compression"],
+            "buffers":[{{"byteLength":{},"uri":"data:application/octet-stream,{source_uri}"}},
+                       {{"byteLength":4,"uri":"data:application/octet-stream;base64,AAAAAA==",
+                         "extensions":{{"EXT_meshopt_compression":{{"fallback":true}}}}}},
+                       {{"byteLength":4,"uri":"buffer-0.bin"}}],
+            "images":[{{"uri":"buffer-0-1.bin"}}],
+            "bufferViews":[{{"buffer":1,"byteLength":4,"byteStride":4,
+                "extensions":{{"EXT_meshopt_compression":{{"buffer":0,"byteOffset":0,"byteLength":{},
+                    "byteStride":4,"count":1,"mode":"ATTRIBUTES"}}}}}},
+                {{"buffer":2,"byteLength":4}}]}}"#,
+            encoded.len(),
+            encoded.len(),
+        );
+
+        let original_resources = [GltfResource {
+            uri: "buffer-0.bin".into(),
+            bytes: vec![9; 4],
+        }];
+        let mut import = parse_with_options(
+            json.as_bytes(),
+            None,
+            Some(&OutputResolver(&original_resources)),
+            &ResourceLimits::default(),
+            &crate::DracoDecodeOptions::default(),
+            ValidationProfile::Gltf20,
+            &ExtensionRegistry::default(),
+        )
+        .unwrap();
+        assert!(import.materialize_meshopt_in_place().unwrap());
+        assert!(import.document().as_value()["buffers"][0]
+            .get("uri")
+            .is_none());
+        assert!(import.to_bytes(crate::OutputFormat::GltfJson).is_err());
+        assert!(import.to_bytes(crate::OutputFormat::SameAsInput).is_err());
+
+        let gltf = import.to_gltf_output().unwrap();
+        let text = String::from_utf8(gltf.json.clone()).unwrap();
+        assert!(!text.contains("AAAAAA=="), "stale data URI leaked: {text}");
+        assert_eq!(gltf.resources.len(), 2);
+        assert_eq!(gltf.resources[0].uri, "buffer-0-2.bin");
+        assert_eq!(gltf.resources[0].bytes, vec![1, 2, 3, 4]);
+        assert_eq!(gltf.resources[1].uri, "buffer-0.bin");
+
+        let resolver = OutputResolver(&gltf.resources);
+        let reimported = parse_with_options(
+            &gltf.json,
+            None,
+            Some(&resolver),
+            &ResourceLimits::default(),
+            &crate::DracoDecodeOptions::default(),
+            ValidationProfile::Gltf20,
+            &ExtensionRegistry::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            reimported.resources.buffers,
+            vec![vec![1, 2, 3, 4], vec![9; 4]]
+        );
+
+        let glb = import.to_bytes(crate::OutputFormat::GlbV2).unwrap();
+        let binary = parse(&glb, ValidationProfile::Gltf20).unwrap();
+        assert_eq!(binary.resources.buffers, vec![vec![1, 2, 3, 4, 9, 9, 9, 9]]);
+
+        // Equivalent relative paths (`./`, percent-encoding, `sub/../`, and
+        // uppercase on case-insensitive filesystems) must also prevent filename
+        // collisions while keeping original image URIs verbatim in JSON.
+        let equiv_json = format!(
+            r#"{{"asset":{{"version":"2.0"}},
+            "extensionsUsed":["EXT_meshopt_compression"],
+            "extensionsRequired":["EXT_meshopt_compression"],
+            "buffers":[{{"byteLength":{},"uri":"data:application/octet-stream,{source_uri}"}},
+                       {{"byteLength":4,"uri":"data:application/octet-stream;base64,AAAAAA==",
+                         "extensions":{{"EXT_meshopt_compression":{{"fallback":true}}}}}}],
+            "images":[
+                {{"uri":"./buffer-0.bin"}},
+                {{"uri":"%62uffer-0-1.bin"}},
+                {{"uri":"sub/../BUFFER-0-2.BIN"}}
+            ],
+            "bufferViews":[{{"buffer":1,"byteLength":4,"byteStride":4,
+                "extensions":{{"EXT_meshopt_compression":{{"buffer":0,"byteOffset":0,"byteLength":{},
+                    "byteStride":4,"count":1,"mode":"ATTRIBUTES"}}}}}}]}}"#,
+            encoded.len(),
+            encoded.len(),
+        );
+        let mut equiv_import = parse(equiv_json.as_bytes(), ValidationProfile::Gltf20).unwrap();
+        assert!(equiv_import.materialize_meshopt_in_place().unwrap());
+        let equiv_out = equiv_import.to_gltf_output().unwrap();
+        assert_eq!(equiv_out.resources.len(), 1);
+        assert_eq!(equiv_out.resources[0].uri, "buffer-0-3.bin");
+        let equiv_doc = Document::from_json_bytes(&equiv_out.json).unwrap();
+        let out_images = equiv_doc.as_value()["images"].as_array().unwrap();
+        assert_eq!(out_images[0]["uri"].as_str(), Some("./buffer-0.bin"));
+        assert_eq!(out_images[1]["uri"].as_str(), Some("%62uffer-0-1.bin"));
+        assert_eq!(out_images[2]["uri"].as_str(), Some("sub/../BUFFER-0-2.BIN"));
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn materialize_meshopt_in_place_preserves_buffer_indices_with_unknown_extension() {
+        let encoded = meshopt_vertex_stream();
+        let source_uri: String = encoded
+            .iter()
+            .map(|byte| format!("%{byte:02X}"))
+            .collect::<Vec<_>>()
+            .concat();
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},
+            "extensionsUsed":["EXT_meshopt_compression","VENDOR_blob"],
+            "extensionsRequired":["EXT_meshopt_compression"],
+            "extensions":{{"VENDOR_blob":{{"buffer":1}}}},
+            "buffers":[{{"byteLength":{},"uri":"data:application/octet-stream,{source_uri}"}},
+                       {{"byteLength":4,"uri":"data:application/octet-stream;base64,AAAAAA==",
+                         "extensions":{{"EXT_meshopt_compression":{{"fallback":true}}}}}}],
+            "bufferViews":[{{"buffer":1,"byteLength":4,"byteStride":4,
+                "extensions":{{"EXT_meshopt_compression":{{"buffer":0,"byteOffset":0,"byteLength":{},
+                    "byteStride":4,"count":1,"mode":"ATTRIBUTES"}}}}}}]}}"#,
+            encoded.len(),
+            encoded.len(),
+        );
+
+        let mut import = parse(json.as_bytes(), ValidationProfile::Gltf20).unwrap();
+        assert_eq!(import.resources.buffers[0].len(), encoded.len());
+        assert!(import.materialize_meshopt_in_place().unwrap());
+
+        assert_eq!(import.resources.buffers.len(), 2);
+        assert_eq!(import.resources.buffers[0].len(), encoded.len());
+        assert_eq!(import.resources.buffers[1], vec![1, 2, 3, 4]);
+
+        let root = import.document().as_value();
+        assert_eq!(root["bufferViews"][0]["buffer"].as_u64(), Some(1));
+        assert!(root["buffers"][1].get("uri").is_none());
+        assert_eq!(
+            root["extensions"]["VENDOR_blob"]["buffer"].as_u64(),
+            Some(1)
+        );
+        assert_eq!(root["extensionsUsed"].as_array().map(|a| a.len()), Some(1));
+        assert_eq!(root["extensionsUsed"][0].as_str(), Some("VENDOR_blob"));
+        assert!(root.get("extensionsRequired").is_none());
+        for format in [crate::OutputFormat::GlbV2, crate::OutputFormat::GlbV3] {
+            assert!(matches!(
+                import.to_bytes(format),
+                Err(Error::Extension(message)) if message.contains("cannot merge buffers safely")
+            ));
+        }
+        let gltf = import.to_gltf_output().unwrap();
+        let output = Document::from_json_bytes(&gltf.json).unwrap();
+        assert_eq!(output.buffers().len(), 2);
+        assert_eq!(
+            output.as_value()["extensions"]["VENDOR_blob"]["buffer"].as_u64(),
+            Some(1)
+        );
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn embed_images_in_place_packs_external_and_data_uri_images_into_glb() {
+        struct MapResolver;
+        impl ResourceResolver for MapResolver {
+            fn resolve(&self, uri: &str) -> crate::gltf_error::Result<Vec<u8>> {
+                match uri {
+                    "albedo.png" => Ok(b"\x89PNG\r\n\x1a\nPNGDATA".to_vec()),
+                    other => Err(crate::GltfError::ExternalResourceDenied(other.to_owned())),
+                }
+            }
+        }
+
+        let json = br#"{"asset":{"version":"2.0"},
+            "buffers":[{"byteLength":4,"uri":"data:application/octet-stream;base64,AQIDBA=="}],
+            "bufferViews":[{"buffer":0,"byteLength":4}],
+            "images":[
+                {"uri":"albedo.png"},
+                {"uri":"data:image/jpeg;base64,/9j/AA=="}
+            ]}"#;
+        let mut import = parse(json, ValidationProfile::Gltf20).unwrap();
+        let embedded = import
+            .embed_images_in_place(Some(&MapResolver), &ResourceLimits::default())
+            .unwrap();
+        assert_eq!(embedded, 2);
+        // Second call embeds nothing.
+        assert_eq!(
+            import
+                .embed_images_in_place(Some(&MapResolver), &ResourceLimits::default())
+                .unwrap(),
+            0
+        );
+
+        let root = import.document().as_value();
+        assert!(root["images"][0].get("uri").is_none());
+        assert_eq!(root["images"][0]["mimeType"].as_str(), Some("image/png"));
+        assert_eq!(root["images"][0]["bufferView"].as_u64(), Some(1));
+        assert!(root["images"][1].get("uri").is_none());
+        assert_eq!(root["images"][1]["mimeType"].as_str(), Some("image/jpeg"));
+        assert_eq!(root["images"][1]["bufferView"].as_u64(), Some(2));
+
+        let glb = import.to_bytes(crate::OutputFormat::GlbV2).unwrap();
+        let reread = parse(&glb, ValidationProfile::Gltf20).unwrap();
+        let read_view = |idx: usize| {
+            let v = &reread.document().as_value()["bufferViews"][idx];
+            let buf = v["buffer"].as_u64().unwrap() as usize;
+            let off = v.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let len = v["byteLength"].as_u64().unwrap() as usize;
+            &reread.resources.buffers[buf][off..off + len]
+        };
+        assert_eq!(read_view(0), &[1, 2, 3, 4]);
+        assert_eq!(read_view(1), b"\x89PNG\r\n\x1a\nPNGDATA");
+        assert_eq!(read_view(2), &[0xFF, 0xD8, 0xFF, 0x00]);
+
+        // Exact quota accounting and pre-read forwarding to `resolve_with_limit`:
+        // 1) A single image equal to `max_total_buffer_bytes` with empty initial
+        //    buffers has 0 alignment padding and succeeds.
+        // 2) For subsequent images, the exact alignment padding (`0..=3`) is
+        //    subtracted and `min(max_resource_bytes, remaining_total)` is
+        //    forwarded to `resolve_with_limit` before reading.
+        struct QuotaProbeResolver {
+            seen_limits: std::cell::RefCell<Vec<Option<usize>>>,
+        }
+        impl ResourceResolver for QuotaProbeResolver {
+            fn resolve(&self, _uri: &str) -> crate::gltf_error::Result<Vec<u8>> {
+                unreachable!("embed_images_in_place must call resolve_with_limit")
+            }
+            fn resolve_with_limit(
+                &self,
+                uri: &str,
+                max_bytes: Option<usize>,
+            ) -> crate::gltf_error::Result<Vec<u8>> {
+                self.seen_limits.borrow_mut().push(max_bytes);
+                let data = match uri {
+                    "exact15.png" => b"\x89PNG\r\n\x1a\n1234567".to_vec(), // 15 bytes
+                    "second8.png" => b"\x89PNG\r\n\x1a\n".to_vec(),        // 8 bytes
+                    other => {
+                        return Err(crate::GltfError::ExternalResourceDenied(other.to_owned()))
+                    }
+                };
+                if max_bytes.is_some_and(|limit| data.len() > limit) {
+                    return Err(crate::GltfError::ResourceLimitExceeded(uri.to_owned()));
+                }
+                Ok(data)
+            }
+        }
+
+        let single_exact = br#"{"asset":{"version":"2.0"},"images":[{"uri":"exact15.png"}]}"#;
+        let probe = QuotaProbeResolver {
+            seen_limits: std::cell::RefCell::new(Vec::new()),
+        };
+        let mut exact_import = parse(single_exact, ValidationProfile::Gltf20).unwrap();
+        assert_eq!(
+            exact_import
+                .embed_images_in_place(
+                    Some(&probe),
+                    &ResourceLimits {
+                        max_resource_bytes: None,
+                        max_total_buffer_bytes: Some(15),
+                        ..ResourceLimits::default()
+                    },
+                )
+                .unwrap(),
+            1
+        );
+        assert_eq!(*probe.seen_limits.borrow(), vec![Some(15)]);
+        assert_eq!(exact_import.resources.buffers[0].len(), 15);
+
+        // Two images: 15 bytes + 1 byte alignment padding + 8 bytes = 24 bytes.
+        let two_images =
+            br#"{"asset":{"version":"2.0"},"images":[{"uri":"exact15.png"},{"uri":"second8.png"}]}"#;
+        let probe_ok = QuotaProbeResolver {
+            seen_limits: std::cell::RefCell::new(Vec::new()),
+        };
+        let mut two_import = parse(two_images, ValidationProfile::Gltf20).unwrap();
+        assert_eq!(
+            two_import
+                .embed_images_in_place(
+                    Some(&probe_ok),
+                    &ResourceLimits {
+                        max_resource_bytes: Some(20),
+                        max_total_buffer_bytes: Some(24),
+                        ..ResourceLimits::default()
+                    },
+                )
+                .unwrap(),
+            2
+        );
+        // First image sees min(20, 24) = 20; second sees min(20, 24 - (15 + 1)) = 8.
+        assert_eq!(*probe_ok.seen_limits.borrow(), vec![Some(20), Some(8)]);
+        assert_eq!(two_import.resources.buffers[0].len(), 24);
+
+        // With total limit 23, the second image receives `Some(7)` and fails inside
+        // `resolve_with_limit` before being accepted, leaving `Import` unchanged.
+        let probe_fail = QuotaProbeResolver {
+            seen_limits: std::cell::RefCell::new(Vec::new()),
+        };
+        let mut fail_import = parse(two_images, ValidationProfile::Gltf20).unwrap();
+        assert!(fail_import
+            .embed_images_in_place(
+                Some(&probe_fail),
+                &ResourceLimits {
+                    max_resource_bytes: Some(20),
+                    max_total_buffer_bytes: Some(23),
+                    ..ResourceLimits::default()
+                },
+            )
+            .is_err());
+        assert_eq!(*probe_fail.seen_limits.borrow(), vec![Some(20), Some(7)]);
+        assert!(fail_import.resources.buffers.is_empty());
+    }
+
+    #[test]
+    fn glb_export_merges_buffers_with_non_buffer_extensions_and_rejects_buffer_refs() {
+        let harmless = br#"{"asset":{"version":"2.0"},
+            "extensionsUsed":["KHR_materials_unlit","VENDOR_metadata"],
+            "extensions":{"VENDOR_metadata":{"tag":7}},
+            "materials":[{"extensions":{"KHR_materials_unlit":{}}}],
+            "buffers":[
+                {"byteLength":4,"uri":"data:application/octet-stream;base64,AQIDBA=="},
+                {"byteLength":4,"uri":"data:application/octet-stream;base64,BQYHCA=="}
+            ],
+            "bufferViews":[
+                {"buffer":0,"byteLength":4},
+                {"buffer":1,"byteLength":4}
+            ]}"#;
+        let import = parse(harmless, ValidationProfile::Gltf20).unwrap();
+        let glb = import.to_bytes(crate::OutputFormat::GlbV2).unwrap();
+        let reread = parse(&glb, ValidationProfile::Gltf20).unwrap();
+        assert_eq!(reread.resources.buffers, vec![vec![1, 2, 3, 4, 5, 6, 7, 8]]);
+        assert_eq!(
+            reread.document().as_value()["extensions"]["VENDOR_metadata"]["tag"].as_u64(),
+            Some(7)
+        );
+
+        let buffer_ref = br#"{"asset":{"version":"2.0"},
+            "extensionsUsed":["VENDOR_blob"],
+            "extensions":{"VENDOR_blob":{"nested":{"buffer":1}}},
+            "buffers":[
+                {"byteLength":4,"uri":"data:application/octet-stream;base64,AQIDBA=="},
+                {"byteLength":4,"uri":"data:application/octet-stream;base64,BQYHCA=="}
+            ],
+            "bufferViews":[{"buffer":0,"byteLength":4}]}"#;
+        let import = parse(buffer_ref, ValidationProfile::Gltf20).unwrap();
+        assert!(matches!(
+            import.to_bytes(crate::OutputFormat::GlbV2),
+            Err(Error::Extension(message)) if message.contains("cannot merge buffers safely")
+        ));
+
+        let on_buffer = br#"{"asset":{"version":"2.0"},
+            "extensionsUsed":["VENDOR_buffer_tag"],
+            "buffers":[
+                {"byteLength":4,"uri":"data:application/octet-stream;base64,AQIDBA==","extensions":{"VENDOR_buffer_tag":{"flag":true}}},
+                {"byteLength":4,"uri":"data:application/octet-stream;base64,BQYHCA=="}
+            ],
+            "bufferViews":[{"buffer":0,"byteLength":4}]}"#;
+        let import = parse(on_buffer, ValidationProfile::Gltf20).unwrap();
+        assert!(matches!(
+            import.to_bytes(crate::OutputFormat::GlbV2),
+            Err(Error::Extension(message)) if message.contains("cannot merge buffers safely")
+        ));
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn embed_images_in_place_exports_glb_with_non_buffer_vendor_extension() {
+        let json = br#"{"asset":{"version":"2.0"},
+            "extensionsUsed":["VENDOR_metadata"],
+            "extensions":{"VENDOR_metadata":{"author":"test"}},
+            "buffers":[{"byteLength":4,"uri":"data:application/octet-stream;base64,AQIDBA=="}],
+            "bufferViews":[{"buffer":0,"byteLength":4}],
+            "images":[{"uri":"data:image/jpeg;base64,/9j/AA=="}]}"#;
+        let mut import = parse(json, ValidationProfile::Gltf20).unwrap();
+        assert_eq!(
+            import
+                .embed_images_in_place(None, &ResourceLimits::default())
+                .unwrap(),
+            1
+        );
+        let glb = import.to_bytes(crate::OutputFormat::GlbV2).unwrap();
+        let reread = parse(&glb, ValidationProfile::Gltf20).unwrap();
+        assert_eq!(
+            reread.document().as_value()["extensions"]["VENDOR_metadata"]["author"].as_str(),
+            Some("test")
+        );
     }
 }

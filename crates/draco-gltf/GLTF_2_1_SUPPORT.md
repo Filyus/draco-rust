@@ -66,11 +66,15 @@ inside JSON nobody has read produces a broken file rather than an honest error
 - **Binary-free** (`BINARY_FREE_EXTENSIONS`): the layered `KHR_materials_*`
   set, `KHR_texture_transform`, `KHR_lights_punctual`,
   `KHR_materials_variants`, `KHR_mesh_quantization`, `EXT_texture_webp`,
-  `KHR_texture_basisu`, `CESIUM_RTC` and `EXT_mesh_features`. Each names no
+  `KHR_texture_basisu`, `CESIUM_RTC`, `EXT_mesh_features` and
+  `EXT_instance_features`. Each names no
   accessor and no buffer view, so there is nothing to keep alive and nothing
-  to rewrite. `EXT_mesh_features` belongs here despite appearances: its
-  `featureIds[].attribute: N` selects the attribute *named* `_FEATURE_ID_N`,
-  and the encoder was measured to return those attributes unchanged.
+  to rewrite. `EXT_mesh_features` and `EXT_instance_features` belong here
+  despite appearances: their `featureIds[].attribute: N` selects the attribute
+  *named* `_FEATURE_ID_N` (on the primitive or inside
+  `EXT_mesh_gpu_instancing.attributes`, whose accessors
+  `MeshGpuInstancingExtension` tracks and remaps), and the encoder leaves
+  `_FEATURE_ID_N` / `_BATCHID` unquantized.
 - **Reference-owning**: `EXT_mesh_gpu_instancing` marks and rewrites the
   accessors its instance transforms name — no primitive names them, so
   compaction would otherwise drop them — and `EXT_structural_metadata` does
@@ -83,13 +87,15 @@ geometry around it. Whether its pixels can be *seen* is a separate crate:
 lets the web converter show a `KHR_texture_basisu` texture rather than carry
 it blind. Nothing in this crate decodes an image.
 
-`EXT_meshopt_compression` is registered for none of these and still refuses.
-Its compressed ranges are live rather than stale — import decodes them into the
-fallback buffers, but the document keeps them and the writer rebases them, so a
-re-export comes out compressed again — and what they address is a range inside
-a *buffer*, while the maps a handler receives cover accessors and buffer views.
-Making it compressible means decompressing meshopt on the way in instead of
-carrying it through.
+`EXT_meshopt_compression` is registered for none of these and still refuses
+during direct transforms. Its compressed ranges are live rather than stale —
+import decodes them into the fallback buffers, while the document keeps them
+and the writer rebases them, so a re-export comes out compressed again — and
+what they address is a range inside a *buffer*, while the maps a handler
+receives cover accessors and buffer views. Call
+`Import::materialize_meshopt_in_place` to drop the meshopt metadata and
+orphaned compressed buffers in place, after which the scene exports as plain
+uncompressed glTF/GLB or can be recompressed with Draco.
 
 ## API profiles
 
