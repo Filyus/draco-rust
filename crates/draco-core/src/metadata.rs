@@ -11,7 +11,10 @@ use std::str;
 pub const METADATA_FLAG_MASK: u16 = 0x8000;
 
 #[cfg(feature = "decoder")]
-const MAX_METADATA_NESTING_DEPTH: usize = 1000;
+// Metadata decoding recurses once per nesting level under stream control;
+// capping at 64 keeps stack usage bounded on constrained thread stacks (e.g.
+// wasm or 1 MiB stacks).
+const MAX_METADATA_NESTING_DEPTH: usize = 64;
 const MAX_METADATA_NAME_LEN: usize = u8::MAX as usize;
 
 /// Raw Draco metadata map.
