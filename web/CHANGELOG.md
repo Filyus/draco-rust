@@ -8,6 +8,20 @@ has changed in them; each package version has a section of its own.
 
 ## Unreleased
 
+- `@draco-rust/gltf/writer` `compressPrimitive` accepts `compress_splats`, which
+  compresses a `POINTS` primitive declaring `KHR_gaussian_splatting` under the
+  experimental nested `TEST_gaussian_splatting_compression_draco` extension
+  instead of `KHR_draco_mesh_compression`. It requires `fallback: false`. The
+  writer build and converter decode the extension, and the converter opens and
+  previews such files. `allow_points` remains for existing callers.
+- The converter's Gaussian splat preview applies each placement's linear
+  transform to local covariance and its inverse rotation to view-dependent
+  spherical harmonics, draws every `EXT_mesh_gpu_instancing` splat placement,
+  and accepts static glTF node matrices without warning.
+- `ktx2-wasm` ignores the KTX2 supercompression global-data range outside
+  Basis LZ, refusing malformed ETC1S files that pair another supercompression
+  scheme with an out-of-bounds global-data range instead of panicking.
+
 ## [0.4.3] - 2026-11-26
 
 - `@draco-rust/gltf/writer` and `GeometryWriteOptions.useDraco` accept

@@ -9,6 +9,20 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### API
+
+- **Experimental Draco compression for Gaussian splats.**
+  `CompressionOptions::compress_splats` compresses a `POINTS` primitive that
+  declares `KHR_gaussian_splatting` as a Draco point cloud under the nested
+  `TEST_gaussian_splatting_compression_draco` extension, rather than under
+  `KHR_draco_mesh_compression`, whose specification covers triangles only. It
+  requires `CompressionMode::DracoOnly` and expands indexed input into one
+  splat per index. With `draco-point-cloud-decode`, reading decodes the
+  extension and checks it against the base extension: attribute names, shapes
+  and component types, and the declared POSITION bounds. The extension is a
+  draft and its name is provisional. `allow_points` remains for existing
+  callers.
+
 ## [0.11.1](https://github.com/Filyus/draco-rust/compare/draco-gltf-v0.11.0...draco-gltf-v0.11.1) - 2026-11-26
 
 ### API

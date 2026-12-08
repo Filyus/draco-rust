@@ -133,6 +133,8 @@ accepts the other settings above; its positional `fallback` argument selects
 the storage mode, so do not pass `fallback` in that options object.
 `position_quantization_grid` takes a three-number
 `origin` and finite positive `range`, and requires position bits.
+`spatial_point_order` and `point_order_search` can change the decoded point
+order. Point-cloud search options have no effect on triangle meshes.
 
 ### Gaussian splat compression
 
@@ -141,8 +143,6 @@ set `compress_splats: true` to write the nested
 `TEST_gaussian_splatting_compression_draco` extension. This mode requires
 `fallback: false`. Indexed input expands into one splat per index,
 including repeated indices.
-`spatial_point_order` and `point_order_search` can change the decoded point
-order. Point-cloud search options have no effect on triangle meshes.
 
 Pass the options object to `compressPrimitive` on the existing document:
 

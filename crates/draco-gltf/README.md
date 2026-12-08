@@ -82,17 +82,30 @@ by the caller and resource limits.
 - `draco-encode`: Draco writing; depends on `write` and `draco-decode`.
 - `full`: the default complete profile.
 
-With `draco-encode`, `CompressionOptions::allow_points` opts into compressing
-`POINTS` primitives through Draco's point-cloud coder. The point-cloud ordering
-and prediction options apply on that path; primitives with morph targets are
-not supported. `KHR_gaussian_splatting` attributes are read as generic geometry
-attributes with the extension's component types and shapes checked.
+With `draco-encode`, `POINTS` primitives can be compressed through Draco's
+point-cloud coder, in one of two opt-in ways:
+
+- `CompressionOptions::compress_splats`, for a primitive declaring
+  `KHR_gaussian_splatting`, writes the experimental nested
+  `TEST_gaussian_splatting_compression_draco` extension. It requires
+  `CompressionMode::DracoOnly`, the default, and expands indexed input into one
+  splat per index. The extension is a draft and its name is provisional.
+  Reading it back requires `draco-point-cloud-decode`.
+- `CompressionOptions::allow_points` writes any `POINTS` primitive under
+  `KHR_draco_mesh_compression`, kept for existing callers. That extension's
+  specification covers triangle primitives, and readers enforcing it reject
+  the result.
+
+The point-cloud ordering and prediction options apply to both; primitives with
+morph targets are not supported. `KHR_gaussian_splatting` attributes are read as
+generic geometry attributes with the extension's component types and shapes
+checked.
 
 Set `CompressionOptions::position_quantization_grid` together with
 `QuantizationBits::position` to encode separate primitives with the same 3D
 POSITION origin and range.
 
-For an explicitly opted-in splat point cloud, set
+For a splat point cloud compressed either way, set
 `CompressionOptions::gaussian_splat_quantization` to override the shared
 `generic` bit count for Float32 scale, opacity and spherical harmonics (SH).
 Set SH rules by degree and override individual coefficients when needed.
@@ -101,7 +114,7 @@ Set SH rules by degree and override individual coefficients when needed.
 use draco_gltf::{CompressionOptions, ShCoefficientQuantization, ShQuantization};
 
 let mut options = CompressionOptions::default();
-options.allow_points = true; // POINTS under KHR_draco_mesh_compression is opt-in.
+options.compress_splats = true; // Experimental; splat compression is opt-in.
 options.quantization.position = Some(14);
 let splat = &mut options.gaussian_splat_quantization;
 splat.rotation_bits = Some(10); // Optional: None preserves Float32 rotation.
@@ -130,9 +143,8 @@ Float32 rotation returns an error unless `rotation_bits` is set. Quantized
 Float32 opacity uses the source range when possible and falls back to a
 `[0, 1]` grid when needed to keep decoded opacity within that interval.
 
-These settings do not enable point-cloud compression by themselves. The
-`allow_points` opt-in remains required because the Draco glTF extension
-specifies triangle primitives, not `POINTS`.
+These settings do not enable point-cloud compression by themselves:
+`compress_splats` or `allow_points` is still required.
 
 Use `default-features = false, features = ["read", "draco-decode"]` for a
 small Draco-capable reader. Add `strict-validation` when opening untrusted
