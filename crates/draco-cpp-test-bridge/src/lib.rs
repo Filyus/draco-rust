@@ -107,6 +107,7 @@ mod ffi {
             normal_bits: c_int,
             uv_bits: c_int,
             color_bits: c_int,
+            encoding_method: c_int,
         ) -> *mut DracoBytes;
 
         /// Mesh whose attributes carry explicit point maps, so one vertex can
@@ -552,6 +553,7 @@ pub struct CppMeshAttributes<'a> {
 /// Attributes are added in the order normal, texture coordinate, colour. Draco
 /// numbers attributes by insertion and encodes them in that order, so a caller
 /// comparing against another encoder has to add them the same way.
+/// A missing encoding method lets C++ select it from the speed options.
 #[cfg(not(cpp_test_bridge_disabled))]
 pub fn encode_cpp_mesh_attributed(
     positions: &[f32],
@@ -560,6 +562,7 @@ pub fn encode_cpp_mesh_attributed(
     encoding_speed: i32,
     decoding_speed: i32,
     position_bits: i32,
+    encoding_method: Option<i32>,
 ) -> Option<Vec<u8>> {
     let bytes = unsafe {
         ffi::draco_encode_mesh_attributed(
@@ -582,6 +585,7 @@ pub fn encode_cpp_mesh_attributed(
             attributes.normal_bits,
             attributes.uv_bits,
             attributes.color_bits,
+            encoding_method.unwrap_or(-1),
         )
     };
     CppBytes::take(bytes).map(CppBytes::into_vec)
@@ -595,6 +599,7 @@ pub fn encode_cpp_mesh_attributed(
     _encoding_speed: i32,
     _decoding_speed: i32,
     _position_bits: i32,
+    _encoding_method: Option<i32>,
 ) -> Option<Vec<u8>> {
     None
 }

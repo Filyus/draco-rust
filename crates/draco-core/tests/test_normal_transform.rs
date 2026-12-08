@@ -233,3 +233,149 @@ fn transform_3_encodes_center_in_every_version() {
     assert_octahedral_transform_data_round_trip((0, 0), (2, 2), true, &MAX_AND_CENTER);
     assert_octahedral_transform_data_round_trip((1, 1), (1, 1), true, &MAX_AND_CENTER);
 }
+
+#[test]
+fn sequential_mesh_normals_keep_octahedral_transform_below_speed_4() {
+    use draco_core::decoder_buffer::DecoderBuffer;
+    use draco_core::draco_types::DataType;
+    use draco_core::encoder_buffer::EncoderBuffer;
+    use draco_core::encoder_options::EncoderOptions;
+    use draco_core::geometry_attribute::{GeometryAttributeType, PointAttribute};
+    use draco_core::geometry_indices::{FaceIndex, PointIndex};
+    use draco_core::mesh::Mesh;
+    use draco_core::mesh_decoder::MeshDecoder;
+    use draco_core::mesh_encoder::MeshEncoder;
+    use draco_core::prediction_scheme::{PredictionSchemeMethod, PredictionSchemeTransformType};
+
+    // Build a 49-vertex grid (above the 40-point threshold where speed < 2 also
+    // tries constrained multi-parallelogram for positions) with positions + normals.
+    let build_mesh = || {
+        const SIDE: usize = 7;
+        let num_points = SIDE * SIDE;
+        let mut mesh = Mesh::new();
+        mesh.set_num_points(num_points);
+
+        let mut pos_bytes = Vec::with_capacity(num_points * 12);
+        let mut norm_bytes = Vec::with_capacity(num_points * 12);
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                let fx = x as f32;
+                let fy = y as f32;
+                let fz = ((x * 3 + y * 5) % 7) as f32 * 0.25;
+                for v in [fx, fy, fz] {
+                    pos_bytes.extend_from_slice(&v.to_le_bytes());
+                }
+                let nx = (x as f32 - 3.0) * 0.3;
+                let ny = (y as f32 - 3.0) * 0.3;
+                let nz = 1.0f32;
+                let len = (nx * nx + ny * ny + nz * nz).sqrt();
+                for v in [nx / len, ny / len, nz / len] {
+                    norm_bytes.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+        }
+
+        let mut pos = PointAttribute::new();
+        pos.init(
+            GeometryAttributeType::Position,
+            3,
+            DataType::Float32,
+            false,
+            num_points,
+        );
+        pos.buffer_mut().write(0, &pos_bytes);
+        mesh.add_attribute(pos);
+
+        let mut norm = PointAttribute::new();
+        norm.init(
+            GeometryAttributeType::Normal,
+            3,
+            DataType::Float32,
+            false,
+            num_points,
+        );
+        norm.buffer_mut().write(0, &norm_bytes);
+        mesh.add_attribute(norm);
+
+        let mut faces = Vec::new();
+        for y in 0..SIDE - 1 {
+            for x in 0..SIDE - 1 {
+                let a = (y * SIDE + x) as u32;
+                let b = a + 1;
+                let c = a + SIDE as u32;
+                let d = c + 1;
+                faces.push([a, b, c]);
+                faces.push([b, d, c]);
+            }
+        }
+        mesh.set_num_faces(faces.len());
+        for (i, f) in faces.into_iter().enumerate() {
+            mesh.set_face(FaceIndex(i as u32), f.map(PointIndex));
+        }
+        mesh
+    };
+
+    for speed in 0..=10 {
+        let mut auto_opts = EncoderOptions::new();
+        auto_opts.set_encoding_method(0); // MESH_SEQUENTIAL_ENCODING
+        auto_opts.set_global_int("encoding_speed", speed);
+        auto_opts.set_global_int("decoding_speed", speed);
+        auto_opts.set_attribute_int(0, "quantization_bits", 14);
+        auto_opts.set_attribute_int(1, "quantization_bits", 10);
+
+        let mut explicit_opts = auto_opts.clone();
+        explicit_opts.set_attribute_int(0, "prediction_scheme", 0);
+        explicit_opts.set_attribute_int(1, "prediction_scheme", 0);
+
+        let mut auto_buf = EncoderBuffer::new();
+        let mut auto_enc = MeshEncoder::new();
+        auto_enc.set_mesh(build_mesh());
+        let info = auto_enc
+            .encode_with_info(&auto_opts, &mut auto_buf)
+            .expect("sequential encode should succeed");
+
+        let normal_info = info
+            .attributes
+            .iter()
+            .find(|a| a.attribute_type == GeometryAttributeType::Normal)
+            .expect("normal attribute info");
+        assert_eq!(
+            normal_info.prediction,
+            Some((
+                PredictionSchemeMethod::Difference,
+                PredictionSchemeTransformType::NormalOctahedronCanonicalized,
+            )),
+            "speed={speed}: sequential mesh normal fallback must keep NormalOctahedronCanonicalized",
+        );
+
+        let mut explicit_buf = EncoderBuffer::new();
+        let mut explicit_enc = MeshEncoder::new();
+        explicit_enc.set_mesh(build_mesh());
+        explicit_enc
+            .encode(&explicit_opts, &mut explicit_buf)
+            .expect("explicit Difference encode should succeed");
+        assert_eq!(
+            auto_buf.data(),
+            explicit_buf.data(),
+            "speed={speed}: auto sequential fallback must match explicit Difference byte for byte",
+        );
+
+        let mut decoded = Mesh::new();
+        MeshDecoder::new()
+            .decode(&mut DecoderBuffer::new(auto_buf.data()), &mut decoded)
+            .expect("sequential mesh should decode cleanly");
+        assert_eq!(decoded.num_points(), 49);
+        assert_eq!(decoded.num_faces(), 72);
+        let decoded_normals = decoded
+            .named_attribute(GeometryAttributeType::Normal)
+            .expect("decoded normal attribute")
+            .read_f32s(decoded.num_points(), 3);
+        for chunk in decoded_normals.as_chunks::<3>().0 {
+            let len = (chunk[0] * chunk[0] + chunk[1] * chunk[1] + chunk[2] * chunk[2]).sqrt();
+            assert!(
+                (len - 1.0).abs() < 1e-2,
+                "speed={speed}: non-unit decoded normal {chunk:?}"
+            );
+        }
+    }
+}

@@ -505,7 +505,8 @@ DracoBytes* draco_encode_mesh_attributed(
     int position_bits,
     int normal_bits,
     int uv_bits,
-    int color_bits
+    int color_bits,
+    int encoding_method
 ) {
     draco::Mesh mesh;
     mesh.set_num_points(num_points);
@@ -563,6 +564,9 @@ DracoBytes* draco_encode_mesh_attributed(
 
     draco::Encoder encoder;
     encoder.SetSpeedOptions(encoding_speed, decoding_speed);
+    if (encoding_method >= 0) {
+        encoder.SetEncodingMethod(encoding_method);
+    }
     encoder.SetAttributeQuantization(draco::GeometryAttribute::POSITION, position_bits);
     if (normals != nullptr) {
         encoder.SetAttributeQuantization(draco::GeometryAttribute::NORMAL, normal_bits);

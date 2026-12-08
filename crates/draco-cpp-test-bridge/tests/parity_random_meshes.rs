@@ -352,6 +352,7 @@ fn encode_cpp(case: &Case) -> Option<Vec<u8>> {
         case.speed,
         case.speed,
         case.position_bits,
+        None,
     )
 }
 

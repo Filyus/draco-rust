@@ -431,6 +431,32 @@ impl SequentialIntegerAttributeEncoder {
             options,
         );
 
+        // Mesh-only prediction schemes need both a mesh and a corner table,
+        // which `MeshSequentialEncoder` does not build. Downgrading here
+        // rather than inside each match arm sends every attribute through the
+        // `Difference` arm with its own `self.transform_family` intact -- in
+        // particular, octahedron-folded normals keep `NormalOctahedron*`
+        // instead of falling back to `Wrap`. Legacy mesh schemes remain
+        // untouched when `legacy_bitstream_encode` is off so explicit requests
+        // for them still report `unsupported_feature`.
+        if encoder.mesh().is_none() || encoder.corner_table().is_none() {
+            let is_supported_mesh_scheme = matches!(
+                selected_method,
+                PredictionSchemeMethod::MeshPredictionParallelogram
+                    | PredictionSchemeMethod::MeshPredictionConstrainedMultiParallelogram
+                    | PredictionSchemeMethod::MeshPredictionTexCoordsPortable
+                    | PredictionSchemeMethod::MeshPredictionGeometricNormal
+            ) || (cfg!(feature = "legacy_bitstream_encode")
+                && matches!(
+                    selected_method,
+                    PredictionSchemeMethod::MeshPredictionMultiParallelogram
+                        | PredictionSchemeMethod::MeshPredictionTexCoordsDeprecated
+                ));
+            if is_supported_mesh_scheme {
+                selected_method = PredictionSchemeMethod::Difference;
+            }
+        }
+
         // An octahedron-folded normal can only be predicted by a scheme that
         // carries the octahedron transform, which is the geometric-normal and
         // difference pair -- upstream's

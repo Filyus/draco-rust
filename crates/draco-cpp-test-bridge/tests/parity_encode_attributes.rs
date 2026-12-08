@@ -195,14 +195,22 @@ fn build_rust_mesh(sample: &Sample) -> Mesh {
 }
 
 fn encode_rust(sample: &Sample, speed: i32) -> Vec<u8> {
-    encode_rust_at(sample, speed, speed)
+    encode_rust_at(sample, speed, speed, None)
 }
 
-fn encode_rust_at(sample: &Sample, encoding_speed: i32, decoding_speed: i32) -> Vec<u8> {
+fn encode_rust_at(
+    sample: &Sample,
+    encoding_speed: i32,
+    decoding_speed: i32,
+    method: Option<i32>,
+) -> Vec<u8> {
     let mesh = build_rust_mesh(sample);
     let mut options = EncoderOptions::new();
     options.set_global_int("encoding_speed", encoding_speed);
     options.set_global_int("decoding_speed", decoding_speed);
+    if let Some(method) = method {
+        options.set_encoding_method(method);
+    }
 
     let mut attribute_id = 0;
     options.set_attribute_int(attribute_id, "quantization_bits", POSITION_BITS);
@@ -227,6 +235,15 @@ fn encode_rust_at(sample: &Sample, encoding_speed: i32, decoding_speed: i32) -> 
 }
 
 fn encode_cpp(sample: &Sample, speed: i32) -> Option<Vec<u8>> {
+    encode_cpp_at(sample, speed, speed, None)
+}
+
+fn encode_cpp_at(
+    sample: &Sample,
+    encoding_speed: i32,
+    decoding_speed: i32,
+    method: Option<i32>,
+) -> Option<Vec<u8>> {
     draco_cpp_test_bridge::encode_cpp_mesh_attributed(
         &sample.positions,
         &sample.faces,
@@ -238,10 +255,29 @@ fn encode_cpp(sample: &Sample, speed: i32) -> Option<Vec<u8>> {
             uv_bits: UV_BITS,
             color_bits: COLOR_BITS,
         },
-        speed,
-        speed,
+        encoding_speed,
+        decoding_speed,
         POSITION_BITS,
+        method,
     )
+}
+
+#[test]
+fn sequential_mesh_normals_match_cpp_below_speed_4() {
+    if !draco_cpp_test_bridge::is_available() {
+        println!("SKIP sequential normal parity: no C++ bridge");
+        return;
+    }
+
+    let sample = grid(7, (true, false, false));
+    const MESH_SEQUENTIAL: i32 = 0;
+    for speed in 0..4 {
+        let rust = encode_rust_at(&sample, speed, speed, Some(MESH_SEQUENTIAL));
+        let cpp = encode_cpp_at(&sample, speed, speed, Some(MESH_SEQUENTIAL))
+            .expect("C++ sequential mesh encode");
+        assert_eq!(cpp[8], MESH_SEQUENTIAL as u8);
+        assert_eq!(rust, cpp, "sequential normal parity at speed {speed}");
+    }
 }
 
 fn first_difference(left: &[u8], right: &[u8]) -> Option<usize> {
@@ -702,22 +738,8 @@ fn asymmetric_speeds_match_cpp() {
 
     for sample in &samples {
         for (encoding_speed, decoding_speed) in pairs {
-            let rust = encode_rust_at(sample, encoding_speed, decoding_speed);
-            let Some(cpp) = draco_cpp_test_bridge::encode_cpp_mesh_attributed(
-                &sample.positions,
-                &sample.faces,
-                CppMeshAttributes {
-                    normals: sample.normals.as_deref(),
-                    uvs: sample.uvs.as_deref(),
-                    colors: sample.colors.as_deref(),
-                    normal_bits: NORMAL_BITS,
-                    uv_bits: UV_BITS,
-                    color_bits: COLOR_BITS,
-                },
-                encoding_speed,
-                decoding_speed,
-                POSITION_BITS,
-            ) else {
+            let rust = encode_rust_at(sample, encoding_speed, decoding_speed, None);
+            let Some(cpp) = encode_cpp_at(sample, encoding_speed, decoding_speed, None) else {
                 mismatches.push(format!(
                     "{} enc {encoding_speed} dec {decoding_speed}: C++ encode failed",
                     label(sample)
