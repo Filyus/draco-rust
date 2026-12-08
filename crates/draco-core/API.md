@@ -539,8 +539,21 @@ Generic options: `set_global_int`, `get_global_int`, `set_attribute_int`, and
 `get_attribute_int`.
 
 Common knobs: `get_encoding_speed`, `get_decoding_speed`, `get_speed`,
-`set_encoding_method`, `get_encoding_method`, `set_prediction_scheme`,
-`get_prediction_scheme`, `set_version`, and `get_version`.
+`set_encoding_method`, `get_encoding_method`, `set_compress_connectivity`,
+`compress_connectivity`, `set_edgebreaker_method`, `get_edgebreaker_method`,
+`set_prediction_scheme`, `get_prediction_scheme`, `set_version`, and
+`get_version`.
+
+- `set_compress_connectivity(true)` (key `"compress_connectivity"`) writes
+  compressed sequential connectivity (method `0`, delta-zigzag + symbol coding)
+  instead of raw indices (method `1`) when `encoding_method == 0`, falling back
+  to raw indices if the full stream after `(num_faces, num_points)` would be
+  shorter than `3 * num_faces` bytes (which C++ Draco's `MeshSequentialDecoder`
+  refuses).
+- `set_edgebreaker_method(method)` (key `"edgebreaker_method"`) forces
+  EdgeBreaker traversal `0` (Standard) or `2` (Valence) instead of the default
+  `-1` (automatic selection by speed and face count). Selecting `2` requires
+  the `edgebreaker_valence_encode` feature.
 
 CLI-equivalent convenience: `set_compression_level`, `get_compression_level`,
 `set_attribute_quantization`, and `get_attribute_quantization`.

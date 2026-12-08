@@ -15,7 +15,7 @@ use crate::geometry_indices::{
 };
 use crate::mesh::Mesh;
 use crate::mesh_edgebreaker_encoder::{
-    select_edgebreaker_traversal, EdgebreakerAttributeConnectivity, EdgebreakerTraversal,
+    resolve_edgebreaker_traversal, EdgebreakerAttributeConnectivity, EdgebreakerTraversal,
     MeshEdgebreakerEncoder,
 };
 use crate::metadata::METADATA_FLAG_MASK;
@@ -137,6 +137,10 @@ pub struct MeshEncoder {
     /// Used when position-based deduplication is enabled.
     /// Whether we're using single connectivity (all attributes share same corner table).
     use_single_connectivity: bool,
+    /// Byte offset right after `num_faces` and `num_points` in sequential
+    /// connectivity, used to verify the compressed stream fits Draco's
+    /// sequential decoder budget and fall back to raw indices if not.
+    sequential_post_counts_offset: Option<usize>,
     /// Prediction choices made by the attribute encoders, keyed by attribute
     /// id. Collected as encoding runs because the encoders are built at their
     /// use site and dropped there, and only they know what they settled on.
@@ -460,6 +464,7 @@ impl MeshEncoder {
             edgebreaker_encoder: None,
             method: 0,
             use_single_connectivity: false,
+            sequential_post_counts_offset: None,
             attribute_predictions: Vec::new(),
             attribute_quantization: Vec::new(),
             encode_stats: EncodedSizeStats::default(),
@@ -501,6 +506,7 @@ impl MeshEncoder {
         self.attribute_traversal = None;
         self.method = 0;
         self.use_single_connectivity = false;
+        self.sequential_post_counts_offset = None;
         self.attribute_predictions.clear();
         self.attribute_quantization.clear();
     }
@@ -562,6 +568,7 @@ impl MeshEncoder {
             crate::version::validate_encodable_version(major, minor, target)?;
             Self::validate_face_indices(mesh)?;
             self.validate_predictive_traversal()?;
+            self.validate_edgebreaker_method(mesh)?;
             self.validate_prediction_schemes(mesh)?;
             self.validate_attribute_versions(mesh)?;
 
@@ -769,6 +776,21 @@ impl MeshEncoder {
         Ok(())
     }
 
+    /// Rejects an unsupported or conflicting `edgebreaker_method` before the
+    /// header is written.
+    fn validate_edgebreaker_method(&self, mesh: &Mesh) -> Status {
+        if select_mesh_encoding_method(&self.options) != 1 {
+            return Ok(());
+        }
+        resolve_edgebreaker_traversal(
+            self.options.get_speed() as usize,
+            mesh.num_faces(),
+            self.options.get_global_int("force_predictive_traversal", 0) == 1,
+            self.options.get_edgebreaker_method(),
+        )?;
+        Ok(())
+    }
+
     /// Rejects a face that references a point the mesh does not have.
     ///
     /// The index buffer is the other half of caller-supplied geometry, and
@@ -863,7 +885,8 @@ impl MeshEncoder {
         // First encode connectivity
         let connectivity_start = out_buffer.data().len();
         self.encode_connectivity(out_buffer)?;
-        self.encode_stats.connectivity_bytes += out_buffer.data().len() - connectivity_start;
+        let attributes_start = out_buffer.data().len();
+        self.encode_stats.connectivity_bytes += attributes_start - connectivity_start;
 
         // Check if we should store the number of encoded faces
         if self
@@ -876,6 +899,42 @@ impl MeshEncoder {
 
         // Then encode attributes
         self.encode_attributes(out_buffer)?;
+
+        // C++ Draco's `MeshSequentialDecoder::DecodeConnectivity` rejects any
+        // stream whose remaining size after `(num_faces, num_points)` is less
+        // than `num_faces * 3` bytes, even for compressed connectivity (method
+        // 0), and Rust's decoder rejects symbol counts past 1 bit per symbol.
+        // Fall back to raw sequential indices (method 1, which always writes at
+        // least `3 * num_faces + 1` bytes) whenever compressed connectivity
+        // would leave the stream below that threshold.
+        if self.method == 0 && self.options.compress_connectivity() {
+            if let Some(post_counts_pos) = self.sequential_post_counts_offset {
+                let num_faces = self
+                    .mesh
+                    .as_ref()
+                    .expect("mesh must be set before encoding")
+                    .num_faces();
+                let remaining_after_counts =
+                    out_buffer.data().len().saturating_sub(post_counts_pos);
+                if num_faces > remaining_after_counts / 3 {
+                    let counts_are_varint = crate::version::version_at_least(
+                        out_buffer.version_major(),
+                        out_buffer.version_minor(),
+                        (2, 2),
+                    );
+                    let attributes_bytes = out_buffer.data()[attributes_start..].to_vec();
+                    out_buffer.resize(post_counts_pos);
+                    let mesh = self
+                        .mesh
+                        .as_ref()
+                        .expect("mesh must be set before encoding");
+                    Self::encode_sequential_connectivity_raw(mesh, counts_are_varint, out_buffer);
+                    self.encode_stats.connectivity_bytes =
+                        out_buffer.data().len() - connectivity_start;
+                    out_buffer.encode_data(&attributes_bytes);
+                }
+            }
+        }
 
         Ok(())
     }
@@ -1000,6 +1059,7 @@ impl MeshEncoder {
         encoder.set_force_predictive(
             self.options.get_global_int("force_predictive_traversal", 0) == 1,
         );
+        encoder.set_edgebreaker_method(self.options.get_edgebreaker_method());
         let (point_ids, data_to_corner_map, vertex_to_data_map) = encoder.encode_connectivity(
             mesh,
             corner_table,
@@ -1156,7 +1216,51 @@ impl MeshEncoder {
             out_buffer.encode_varint(mesh.num_faces() as u64);
             out_buffer.encode_varint(mesh.num_points() as u64);
         }
+        self.sequential_post_counts_offset = Some(out_buffer.data().len());
 
+        if self.options.compress_connectivity() {
+            // 0 = compressed indices (delta + sign-in-LSB zigzag + symbol coding),
+            // matching C++ MeshSequentialEncoder::CompressAndEncodeIndices.
+            out_buffer.encode_u8(0);
+            let mut indices_buffer = Vec::with_capacity(mesh.num_faces() * 3);
+            let mut last_index_value: i64 = 0;
+            for face_id in 0..mesh.num_faces() {
+                let face = mesh.face(FaceIndex(face_id as u32));
+                for corner in face {
+                    let index_value = i64::from(corner.0);
+                    let diff = index_value - last_index_value;
+                    let shifted = u32::try_from(diff.unsigned_abs() << 1).map_err(|_| {
+                        DracoError::general(
+                            "Sequential index delta exceeds 31-bit zigzag range".to_string(),
+                        )
+                    })?;
+                    indices_buffer.push(shifted | u32::from(diff < 0));
+                    last_index_value = index_value;
+                }
+            }
+            crate::symbol_encoding::encode_symbols(
+                &indices_buffer,
+                1,
+                &crate::symbol_encoding::SymbolEncodingOptions::default(),
+                out_buffer,
+            )?;
+        } else {
+            Self::encode_sequential_connectivity_raw(mesh, counts_are_varint, out_buffer);
+        }
+
+        // Identity permutation for sequential encoding
+        self.point_ids = (0..mesh.num_points())
+            .map(|i| PointIndex(i as u32))
+            .collect();
+
+        Ok(())
+    }
+
+    fn encode_sequential_connectivity_raw(
+        mesh: &Mesh,
+        counts_are_varint: bool,
+        out_buffer: &mut EncoderBuffer,
+    ) {
         // Raw connectivity. The method byte goes out even with no faces or no
         // points, as upstream writes it, since its decoder reads it regardless.
         out_buffer.encode_u8(1);
@@ -1196,13 +1300,6 @@ impl MeshEncoder {
                 }
             }
         }
-
-        // Identity permutation for sequential encoding
-        self.point_ids = (0..mesh.num_points())
-            .map(|i| PointIndex(i as u32))
-            .collect();
-
-        Ok(())
     }
 
     /// Whether the position attribute is walked by max prediction degree
@@ -2117,13 +2214,16 @@ impl MeshEncoder {
         if major == 0 && minor == 0 {
             (major, minor) = DEFAULT_MESH_VERSION;
         }
-        let traversal = (self.method == 1).then(|| {
-            select_edgebreaker_traversal(
+        let traversal = if self.method == 1 {
+            Some(resolve_edgebreaker_traversal(
                 self.options.get_speed() as usize,
                 num_faces,
                 self.options.get_global_int("force_predictive_traversal", 0) == 1,
-            )
-        });
+                self.options.get_edgebreaker_method(),
+            )?)
+        } else {
+            None
+        };
         Ok(EncodedMeshInfo {
             encoding_method: self.method,
             bitstream_version: (major, minor),
@@ -2379,5 +2479,68 @@ impl AttributeSeamCorners {
         self.words
             .get(c / 64)
             .is_some_and(|word| word & (1 << (c % 64)) != 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::status::ErrorKind;
+
+    fn tiny_triangle_mesh() -> Mesh {
+        let mut mesh = Mesh::new();
+        let mut pos = PointAttribute::new();
+        pos.init(
+            GeometryAttributeType::Position,
+            3,
+            DataType::Float32,
+            false,
+            3,
+        );
+        let coords: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        pos.buffer_mut().update_f32s_le(0, &coords);
+        pos.set_identity_mapping();
+        mesh.add_attribute(pos);
+        mesh.add_face([PointIndex(0), PointIndex(1), PointIndex(2)]);
+        mesh
+    }
+
+    #[test]
+    fn edgebreaker_method_rejects_unknown_value_before_writing_header() {
+        let mut encoder = MeshEncoder::new();
+        encoder.set_mesh(tiny_triangle_mesh());
+        let mut options = EncoderOptions::new();
+        options.set_edgebreaker_method(1);
+        let mut buffer = EncoderBuffer::new();
+        let err = encoder.encode(&options, &mut buffer).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidParameter);
+        assert!(buffer.data().is_empty());
+    }
+
+    #[test]
+    fn edgebreaker_method_ignored_for_sequential_mesh() {
+        let mut encoder = MeshEncoder::new();
+        encoder.set_mesh(tiny_triangle_mesh());
+        let mut options = EncoderOptions::new();
+        options.set_encoding_method(0);
+        options.set_edgebreaker_method(99);
+        let mut buffer = EncoderBuffer::new();
+        encoder
+            .encode(&options, &mut buffer)
+            .expect("sequential encode should ignore edgebreaker_method");
+        assert!(!buffer.data().is_empty());
+    }
+
+    #[cfg(not(feature = "edgebreaker_valence_encode"))]
+    #[test]
+    fn explicit_valence_edgebreaker_method_fails_without_valence_feature() {
+        let mut encoder = MeshEncoder::new();
+        encoder.set_mesh(tiny_triangle_mesh());
+        let mut options = EncoderOptions::new();
+        options.set_edgebreaker_method(2);
+        let mut buffer = EncoderBuffer::new();
+        let err = encoder.encode(&options, &mut buffer).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::UnsupportedFeature);
+        assert!(buffer.data().is_empty());
     }
 }

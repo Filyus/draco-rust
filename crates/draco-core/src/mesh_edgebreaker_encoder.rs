@@ -171,6 +171,47 @@ pub fn select_edgebreaker_traversal(
     EdgebreakerTraversal::Standard
 }
 
+/// Resolves the EdgeBreaker traversal for a mesh encode, honouring an explicit
+/// `edgebreaker_method` (`-1` = auto, `0` = Standard, `2` = Valence) as well as
+/// `force_predictive`.
+pub fn resolve_edgebreaker_traversal(
+    speed: usize,
+    num_faces: usize,
+    force_predictive: bool,
+    edgebreaker_method: i32,
+) -> Result<EdgebreakerTraversal, DracoError> {
+    if force_predictive {
+        if edgebreaker_method != -1 {
+            return Err(DracoError::invalid_parameter(
+                "force_predictive_traversal cannot be combined with edgebreaker_method".to_string(),
+            ));
+        }
+        return Ok(EdgebreakerTraversal::Predictive);
+    }
+    match edgebreaker_method {
+        -1 => Ok(select_edgebreaker_traversal(speed, num_faces, false)),
+        0 => Ok(EdgebreakerTraversal::Standard),
+        2 => {
+            #[cfg(feature = "edgebreaker_valence_encode")]
+            {
+                Ok(EdgebreakerTraversal::Valence)
+            }
+            #[cfg(not(feature = "edgebreaker_valence_encode"))]
+            {
+                Err(DracoError::unsupported_feature(
+                    "edgebreaker_method = 2 (valence) requires the edgebreaker_valence_encode \
+                     feature"
+                        .to_string(),
+                ))
+            }
+        }
+        other => Err(DracoError::invalid_parameter(format!(
+            "Unsupported edgebreaker_method {other}: expected -1 (auto), 0 (standard), or 2 \
+             (valence)"
+        ))),
+    }
+}
+
 pub struct MeshEdgebreakerEncoder {
     visited_faces: Vec<bool>,
     visited_vertices: Vec<bool>,
@@ -220,6 +261,8 @@ pub struct MeshEdgebreakerEncoder {
     /// standard/valence. Uses the standard traversal to collect symbols, then a
     /// post-pass replays them to build the prediction + main symbol streams.
     force_predictive: bool,
+    /// Explicit `edgebreaker_method` option (`-1` = auto, `0` = standard, `2` = valence).
+    edgebreaker_method: i32,
 }
 
 impl MeshEdgebreakerEncoder {
@@ -259,12 +302,18 @@ impl MeshEdgebreakerEncoder {
             #[cfg(feature = "edgebreaker_valence_encode")]
             valence_encoder: None,
             force_predictive: false,
+            edgebreaker_method: -1,
         }
     }
 
     /// Selects the legacy predictive (type-1) traversal for the next encode.
     pub fn set_force_predictive(&mut self, force: bool) {
         self.force_predictive = force;
+    }
+
+    /// Forces an EdgeBreaker traversal method (`-1` = auto, `0` = standard, `2` = valence).
+    pub fn set_edgebreaker_method(&mut self, method: i32) {
+        self.edgebreaker_method = method;
     }
 
     /// Find the starting corner for encoding a component.
@@ -359,8 +408,12 @@ impl MeshEdgebreakerEncoder {
         self.prediction_degree_is_expressible =
             bitstream_version == 0 || bitstream_version >= 0x0102;
 
-        self.traversal =
-            select_edgebreaker_traversal(speed, mesh.num_faces(), self.force_predictive);
+        self.traversal = resolve_edgebreaker_traversal(
+            speed,
+            mesh.num_faces(),
+            self.force_predictive,
+            self.edgebreaker_method,
+        )?;
 
         #[cfg(feature = "edgebreaker_valence_encode")]
         if self.traversal == EdgebreakerTraversal::Valence {

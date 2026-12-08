@@ -8,6 +8,18 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Support `compress_connectivity` (`EncoderOptions::set_compress_connectivity` /
+  `compress_connectivity`) for `MeshEncoder` sequential connectivity, writing
+  delta-zigzag entropy-coded indices (method `0`) matching Google Draco's
+  `MeshSequentialEncoder::CompressAndEncodeIndices`.
+- Support `edgebreaker_method` (`EncoderOptions::set_edgebreaker_method` /
+  `get_edgebreaker_method`) for `MeshEncoder` to force Standard (`0`) or
+  Valence (`2`) EdgeBreaker traversal instead of automatic speed/face-count
+  selection (`-1`), reflected in `EncodedMeshInfo::traversal` and validated
+  before writing the header.
+
 ### Safety and Hardening
 
 - **Cap decoded metadata nesting at 64 levels.** `Metadata::decode` now

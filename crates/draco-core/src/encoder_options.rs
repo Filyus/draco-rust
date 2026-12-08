@@ -378,6 +378,46 @@ impl EncoderOptions {
         self.set_global_int("encoding_method", value);
     }
 
+    /// Whether sequential mesh connectivity uses entropy-coded delta indices
+    /// (method 0) instead of raw indices (method 1).
+    ///
+    /// Mirrors C++ `DracoOptions::GetGlobalBool("compress_connectivity", false)`.
+    pub fn compress_connectivity(&self) -> bool {
+        self.get_global_int("compress_connectivity", 0) != 0
+    }
+
+    /// Enables or disables compressed sequential mesh connectivity (method 0).
+    ///
+    /// When enabled on a sequential mesh encode (`encoding_method = 0`),
+    /// triangle indices are delta-zigzag coded and entropy-coded with
+    /// `encode_symbols`, preserving input vertex and face order while shrinking
+    /// the index stream. If the resulting stream after the face/point counts
+    /// would be shorter than `3 * num_faces` bytes (which C++ Draco's
+    /// `MeshSequentialDecoder` rejects), the encoder automatically falls back
+    /// to raw indices (method 1) so the output stays decodable by both Rust
+    /// and Google Draco. Off by default, matching C++ Draco.
+    pub fn set_compress_connectivity(&mut self, enabled: bool) {
+        self.set_global_int("compress_connectivity", i32::from(enabled));
+    }
+
+    /// Returns the forced EdgeBreaker traversal method (`0` = Standard,
+    /// `2` = Valence), or `-1` for automatic selection by speed and face count.
+    ///
+    /// Mirrors C++ `DracoOptions::GetGlobalInt("edgebreaker_method", -1)`.
+    pub fn get_edgebreaker_method(&self) -> i32 {
+        self.get_global_int("edgebreaker_method", -1)
+    }
+
+    /// Forces an EdgeBreaker traversal method (`0` = Standard, `2` = Valence,
+    /// `-1` = automatic selection).
+    ///
+    /// Overrides the default speed / tiny-mesh heuristic when encoding a mesh
+    /// with EdgeBreaker. Selecting `2` requires the `edgebreaker_valence_encode`
+    /// feature.
+    pub fn set_edgebreaker_method(&mut self, value: i32) {
+        self.set_global_int("edgebreaker_method", value);
+    }
+
     /// Sets the target Draco bitstream version.
     pub fn set_version(&mut self, major: u8, minor: u8) {
         self.set_global_int("version_major", major as i32);
