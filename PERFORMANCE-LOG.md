@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-96 rounds: 59 landed, 16 diagnostic, 11 null, 8 retracted, 2 rejected.
+97 rounds: 60 landed, 16 diagnostic, 11 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -141,6 +141,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [`decode_draco` Against draco3d, And The Pool](#decode_draco-against-draco3d-and-the-pool) | diagnostic | `0.99-2.48x draco3d's speed; 8 streams 98 -> 42 ms on 4 workers` |
 | [`createDracoLoader` Against DRACOLoader, In The Browser](#createdracoloader-against-dracoloader-in-the-browser) | diagnostic | `1.33-2.01x warm, 1.03-1.10x cold` |
 | [Draco 1.5.7 vs 1.5.9 On The Same Rust Commit](#draco-157-vs-159-on-the-same-rust-commit) | diagnostic | `all output cells equal; Rust ahead in every 1.5.9 family and speed` |
+| [KD-Tree Encode: Fused Axis Scan And `dim == 3` Partition](#kd-tree-encode-fused-axis-scan-and-dim--3-partition) | landed | `-7.6% to -13.3% dim=3 encode, -2.7% dim=6 cl=6, byte-identical` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -5740,14 +5741,10 @@ The fan's `O(valence^2)` stage is fixed; what it touched on the way is not.
 - ~~**The kd-tree encoder still carries the six-copies-per-node pattern**~~ --
   measured, and the prediction was wrong. `pointcloud_drc` exists on both sides
   now; those rows cost under `2M` of `102M`, and the encode's cost was
-  `partition`. See "The KD-Tree Encode, Counted For The First Time". What is
-  still open is where it remains behind: **`9.1M` on a `50,000`-point cloud,
-  and `slice/index.rs` on our side is `9.34M` against a reference that pays
-  none.** Two attempts to shrink it further regressed; the untried one is a
-  `dimension == 3` specialization of `partition` and `swap_points`, where the
-  point becomes `[u32; 3]` and the axis index is checked against a constant the
-  loop can hoist. That doubles the code for a case that is almost every case,
-  which is why it was not taken blind.
+  `partition`. See "The KD-Tree Encode, Counted For The First Time". The
+  `dimension == 3` specialization of `partition`/`swap_points` (plus a fused
+  single-pass axis scan in `get_and_encode_axis`) has now landed — see
+  [KD-Tree Encode: Fused Axis Scan And `dim == 3` Partition](#kd-tree-encode-fused-axis-scan-and-dim--3-partition).
 - **The three parallel `Vec`s in
   `generate_point_ids_and_corners_dfs_for_table`.** Audited in round four and
   left deliberately; demoted further by the allocator round's decisive fact.
@@ -5891,4 +5888,40 @@ attempted.
   result is never observed" has the same blind spot as write-only state --
   neither the `dead_code` lint nor a profile can see it -- and no general
   detector for it exists here.
+
+## KD-Tree Encode: Fused Axis Scan And `dim == 3` Partition
+
+2026-12-09, AMD Ryzen AI 7 350, single-threaded `--release` (`draco-core` over
+`7f6064f0`), safe Rust (`unsafe_code = "forbid"`).
+
+Two changes in `crates/draco-core/src/dynamic_integer_points_kd_tree.rs`:
+
+1. **`PointDVector::partition` and `swap_points` `dimension == 3` fast path.**
+   Re-slices `self.data.as_chunks_mut::<3>().0[begin..end]` as `&mut [[u32; 3]]`
+   and dispatches `axis` (`0 | 1 | 2`) to a const-generic helper using
+   `iter().position` / `iter().rposition` + `pts.swap(0, back)`. Keeps the exact
+   two-ended scan permutation required for byte parity with Google Draco's
+   `std::partition`, while eliminating per-step stride multiplication and bounds
+   checks.
+2. **Fused single-pass axis scan in `DynamicIntegerPointsKdTreeEncoder::get_and_encode_axis`.**
+   At `compression_level == 6` (`size >= 64`), replaces `dimension` separate
+   passes over `begin..end` (each indexing via `points.point(p)[i]`) with a
+   single sequential pass: a register-unrolled `as_chunks::<3>().0` loop with
+   branchless `u32::from(coord < split)` counters for `dim == 3`, and a single
+   `chunks_exact(dim)` pass using a reusable `splits: Vec<u32>` buffer for other
+   dimensions.
+
+200,000-point synthetic clouds (`qp = 14`, median of 7 runs after 1 warm-up;
+FNV-1a hashes of the encoded bitstreams matched before and after on every row):
+
+| Case | Before (ms) | After (ms) | Change | Bytes | Bitstream identical |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `PointCloudEncoder` `dim=3`, `speed=0` (`cl=6`) | `25.79` | `22.42` | `-13.1%` | `611,223` | yes (`1b13a4ec952c9066`) |
+| `PointCloudEncoder` `dim=3`, `speed=5` (`cl=5`) | `22.61` | `20.49` | `-9.4%` | `609,134` | yes (`2f73b6a4b312c256`) |
+| `PointCloudEncoder` `dim=3`, `speed=8` (`cl=2`) | `22.10` | `20.43` | `-7.6%` | `611,002` | yes (`c5fb0b0069a914db`) |
+| `PointCloudEncoder` `dim=6`, `speed=0` (`cl=6`) | `40.09` | `38.99` | `-2.7%` | `1,211,138` | yes (`b373bd50e63be295`) |
+| `PointCloudEncoder` `dim=6`, `speed=5` (`cl=5`) | `29.06` | `29.57` | `+1.8%` (noise) | `1,265,874` | yes (`be72716ff0dc757a`) |
+| Raw `DynamicIntegerPointsKdTreeEncoder` `dim=3`, `cl=6` | `23.19` | `20.10` | `-13.3%` | -- | yes (`b8bd8f051ccd44bc`) |
+
+Verdict: **landed**.
 

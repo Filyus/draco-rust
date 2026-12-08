@@ -20,6 +20,13 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   constant-fold `decode_phase_probe::enabled()` to `false` without reading the
   environment or clock.
 
+### Performance
+
+- Speed up KD-tree point-cloud encoding with a `dimension == 3` specialization
+  in `PointDVector::partition`/`swap_points` and a fused single-pass axis scan
+  in `DynamicIntegerPointsKdTreeEncoder::get_and_encode_axis` (`-7.6%` to
+  `-13.3%` on 200k-point 3D clouds), keeping encoded bitstreams byte-identical.
+
 ### Fixed
 
 - Decode non-canonical octahedral transform id 2 using the bitstream-versioned
