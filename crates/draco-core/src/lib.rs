@@ -394,7 +394,9 @@ mod synthetic_cloud;
 // =============================================================================
 
 pub use draco_types::DataType;
-pub use geometry_attribute::{GeometryAttribute, GeometryAttributeType, PointAttribute};
+pub use geometry_attribute::{
+    AttributeScalar, GeometryAttribute, GeometryAttributeType, PointAttribute,
+};
 pub use geometry_indices::{AttributeValueIndex, FaceIndex, PointIndex};
 pub use keyframe_animation::KeyframeAnimation;
 pub use mesh::Mesh;

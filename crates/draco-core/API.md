@@ -145,12 +145,24 @@ Float channels: `read_f32s(num_points, components)` reads the attribute out as
 They are inverses and are meant to be used as a pair, each moving the whole
 slice in one pass instead of a bounds-checked read or write per point.
 `read_f32s` widens whatever component type is stored, follows the point-to-
-value mapping, and always returns `num_points * components` values, zero-
-filling what the attribute has nothing to give — the result is a channel
-addressed by vertex index, so a short row would shift every later vertex onto
-the wrong values. `update_f32s_le` is named for `update` rather than for
-`write` because it grows the buffer past its end, which `write` panics on and
-`try_write` refuses.
+value mapping, `byte_offset`, and `byte_stride`, and always returns
+`num_points * components` values, zero-filling what the attribute has nothing
+to give — the result is a channel addressed by vertex index, so a short row
+would shift every later vertex onto the wrong values. `update_f32s_le` is named
+for `update` rather than for `write` because it grows the buffer past its end,
+which `write` panics on and `try_write` refuses.
+
+Typed and packed reads: `read_values::<T>(num_points)` reads `num_points *
+num_components` scalars of any Draco numeric type (`T: AttributeScalar`:
+`i8`/`u8`/`i16`/`u16`/`i32`/`u32`/`i64`/`u64`/`f32`/`f64`) without widening or
+precision loss, returning `InvalidParameter` if `data_type()` does not match
+`T`. `read_packed_bytes(num_points)` returns `Result<Vec<u8>, DracoError>` of
+tightly packed little-endian bytes in point order with stride padding and
+leading `byte_offset` stripped (rejecting overflowing byte counts without
+panicking), and `value_bytes(point_index)` returns the raw byte slice for one
+point (or `None` if unmapped or out of bounds). All three follow `mapped_index`,
+`byte_offset`, and `byte_stride`, and zero-fill (or return `None`) on short
+buffers without panicking.
 
 Point-to-value mapping: `mapped_index`, `set_identity_mapping`,
 `set_explicit_mapping`, `set_point_map_entry`, and `try_set_point_map_entry`.

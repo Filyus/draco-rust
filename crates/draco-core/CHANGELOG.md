@@ -19,6 +19,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Valence (`2`) EdgeBreaker traversal instead of automatic speed/face-count
   selection (`-1`), reflected in `EncodedMeshInfo::traversal` and validated
   before writing the header.
+- Add safe non-`f32` and packed-byte readers on `PointAttribute`:
+  `read_values<T: AttributeScalar>`, `read_packed_bytes`, `value_bytes`, and
+  `byte_offset` (all honouring `mapped_index`, `byte_offset`, and
+  `byte_stride`, without panicking on short buffers; `read_f32s` now honours
+  `byte_offset` and `num_unique_entries` as well).
 
 ### Safety and Hardening
 

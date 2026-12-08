@@ -5,6 +5,50 @@ use crate::geometry_indices::{AttributeValueIndex, PointIndex, INVALID_ATTRIBUTE
 use crate::status::DracoError;
 use std::convert::TryFrom;
 
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// Scalar element type supported by [`PointAttribute::read_values`].
+///
+/// Sealed so implementations stay aligned with Draco's numeric [`DataType`]
+/// variants: `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32`, and
+/// `f64`.
+pub trait AttributeScalar: Copy + Default + sealed::Sealed {
+    /// Matching Draco scalar [`DataType`].
+    const DATA_TYPE: DataType;
+    /// Width of one scalar in bytes.
+    const BYTE_WIDTH: usize = std::mem::size_of::<Self>();
+
+    /// Decodes one little-endian scalar from a slice of length `BYTE_WIDTH`.
+    fn from_le_slice(bytes: &[u8]) -> Self;
+}
+
+macro_rules! impl_attribute_scalar {
+    ($ty:ty, $variant:ident) => {
+        impl sealed::Sealed for $ty {}
+        impl AttributeScalar for $ty {
+            const DATA_TYPE: DataType = DataType::$variant;
+
+            #[inline]
+            fn from_le_slice(bytes: &[u8]) -> Self {
+                Self::from_le_bytes(bytes.try_into().unwrap())
+            }
+        }
+    };
+}
+
+impl_attribute_scalar!(i8, Int8);
+impl_attribute_scalar!(u8, Uint8);
+impl_attribute_scalar!(i16, Int16);
+impl_attribute_scalar!(u16, Uint16);
+impl_attribute_scalar!(i32, Int32);
+impl_attribute_scalar!(u32, Uint32);
+impl_attribute_scalar!(i64, Int64);
+impl_attribute_scalar!(u64, Uint64);
+impl_attribute_scalar!(f32, Float32);
+impl_attribute_scalar!(f64, Float64);
+
 /// Widen one stored scalar to `f32`, whatever Draco declared its type to be.
 ///
 /// `bytes` must be exactly the declared type's width; callers slice it from the
@@ -337,17 +381,28 @@ impl PointAttribute {
     /// than one bounds-checked read per point.
     pub fn read_f32s(&self, num_points: usize, components: usize) -> Vec<f32> {
         let mut values = vec![0.0f32; num_points * components];
-        if components == 0 {
+        if components == 0 || num_points == 0 {
             return values;
         }
-        let stride = self.byte_stride() as usize;
+        let Ok(stride) = usize::try_from(self.byte_stride()) else {
+            return values;
+        };
+        let Ok(base_offset) = usize::try_from(self.byte_offset()) else {
+            return values;
+        };
+        let Some(data) = self.buffer.data().get(base_offset..) else {
+            return values;
+        };
         let width = self.data_type().byte_length();
-        let data = self.buffer.data();
+        if width == 0 {
+            return values;
+        }
 
         if self.identity_mapping
             && self.data_type() == DataType::Float32
             && components == self.num_components() as usize
             && stride == components * 4
+            && num_points <= self.num_unique_entries
             && data.len() >= num_points * stride
         {
             let packed = &data[..num_points * stride];
@@ -374,7 +429,10 @@ impl PointAttribute {
             // attribute, and one that does not falls back to that loop's
             // component-at-a-time reading.
             for (point, out) in values.chunks_exact_mut(components).enumerate() {
-                let value_index = self.mapped_index(PointIndex(point as u32)).0 as usize;
+                let Ok(point_u32) = u32::try_from(point) else {
+                    break;
+                };
+                let value_index = self.mapped_index(PointIndex(point_u32)).0 as usize;
                 if value_index >= readable {
                     continue;
                 }
@@ -400,7 +458,10 @@ impl PointAttribute {
             return values;
         }
         for point in 0..num_points {
-            let value_index = self.mapped_index(PointIndex(point as u32)).0 as usize;
+            let Ok(point_u32) = u32::try_from(point) else {
+                break;
+            };
+            let value_index = self.mapped_index(PointIndex(point_u32)).0 as usize;
             if value_index >= readable {
                 continue;
             }
@@ -415,6 +476,223 @@ impl PointAttribute {
             }
         }
         values
+    }
+
+    /// Returns the raw little-endian bytes for one point's attribute value,
+    /// following [`mapped_index`](Self::mapped_index),
+    /// [`byte_offset`](Self::byte_offset), and [`byte_stride`](Self::byte_stride).
+    ///
+    /// Returns `None` if the attribute has zero byte width, a negative stride
+    /// or offset, an invalid or out-of-range mapped value index, or a backing
+    /// buffer too short to hold the full value.
+    pub fn value_bytes(&self, point_index: PointIndex) -> Option<&[u8]> {
+        let value_size =
+            (self.num_components() as usize).checked_mul(self.data_type().byte_length())?;
+        if value_size == 0 {
+            return None;
+        }
+        let stride = usize::try_from(self.byte_stride()).ok()?;
+        let base_offset = usize::try_from(self.byte_offset()).ok()?;
+        let value_index = self.mapped_index(point_index);
+        if value_index == INVALID_ATTRIBUTE_VALUE_INDEX {
+            return None;
+        }
+        let value_index = value_index.0 as usize;
+        if value_index >= self.num_unique_entries {
+            return None;
+        }
+        let offset = value_index.checked_mul(stride)?.checked_add(base_offset)?;
+        self.buffer.data().get(offset..)?.get(..value_size)
+    }
+
+    /// Reads `num_points` values in point order as tightly packed raw bytes,
+    /// stripping any custom [`byte_stride`](Self::byte_stride) padding or
+    /// leading [`byte_offset`](Self::byte_offset) and following
+    /// [`mapped_index`](Self::mapped_index).
+    ///
+    /// The returned buffer is `num_points * num_components * data_type.byte_length()`
+    /// bytes long (empty when `num_points == 0` or the attribute's value width
+    /// is zero). Missing, out-of-range, or truncated components are zero-filled
+    /// without panicking.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::InvalidParameter`](crate::ErrorKind::InvalidParameter)
+    /// if the output byte length exceeds `isize::MAX`, or an error if the
+    /// backing allocation fails.
+    pub fn read_packed_bytes(&self, num_points: usize) -> Result<Vec<u8>, DracoError> {
+        let width = self.data_type().byte_length();
+        let components = self.num_components() as usize;
+        let value_size = components * width;
+        if num_points == 0 || value_size == 0 {
+            return Ok(Vec::new());
+        }
+        let total_bytes = num_points
+            .checked_mul(value_size)
+            .filter(|&bytes| bytes <= isize::MAX as usize)
+            .ok_or_else(|| {
+                DracoError::invalid_parameter(
+                    "PointAttribute read_packed_bytes length overflow".to_string(),
+                )
+            })?;
+        let alloc_zeroed = || -> Result<Vec<u8>, DracoError> {
+            let mut out = Vec::new();
+            out.try_reserve_exact(total_bytes).map_err(|_| {
+                DracoError::general(
+                    "Failed to allocate PointAttribute read_packed_bytes buffer".to_string(),
+                )
+            })?;
+            out.resize(total_bytes, 0);
+            Ok(out)
+        };
+        let Ok(stride) = usize::try_from(self.byte_stride()) else {
+            return alloc_zeroed();
+        };
+        let Ok(base_offset) = usize::try_from(self.byte_offset()) else {
+            return alloc_zeroed();
+        };
+        let Some(data) = self.buffer.data().get(base_offset..) else {
+            return alloc_zeroed();
+        };
+
+        if self.identity_mapping
+            && stride == value_size
+            && num_points <= self.num_unique_entries
+            && data.len() >= total_bytes
+        {
+            let mut out = Vec::new();
+            out.try_reserve_exact(total_bytes).map_err(|_| {
+                DracoError::general(
+                    "Failed to allocate PointAttribute read_packed_bytes buffer".to_string(),
+                )
+            })?;
+            out.extend_from_slice(&data[..total_bytes]);
+            return Ok(out);
+        }
+
+        let mut out = alloc_zeroed()?;
+        let readable = match stride {
+            0 => self.num_unique_entries,
+            stride => self.num_unique_entries.min(usize::MAX / stride),
+        };
+        for (point, slot) in out.chunks_exact_mut(value_size).enumerate() {
+            let Ok(point_u32) = u32::try_from(point) else {
+                break;
+            };
+            let value_index = self.mapped_index(PointIndex(point_u32)).0 as usize;
+            if value_index >= readable {
+                continue;
+            }
+            let Some(rest) = data.get(value_index * stride..) else {
+                continue;
+            };
+            if let Some(src) = rest.get(..value_size) {
+                slot.copy_from_slice(src);
+            } else {
+                let complete_bytes = (rest.len() / width) * width;
+                slot[..complete_bytes].copy_from_slice(&rest[..complete_bytes]);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Reads `num_points` attribute values in point order as exact little-endian
+    /// scalars of type `T`, following [`mapped_index`](Self::mapped_index),
+    /// [`byte_offset`](Self::byte_offset), and [`byte_stride`](Self::byte_stride).
+    ///
+    /// Unlike [`read_f32s`](Self::read_f32s), this preserves the attribute's
+    /// native scalar type without widening or loss of precision — useful for
+    /// integer colors, bone indices, feature IDs, `f64` coordinates, and
+    /// quantized integer streams decoded with `set_skip_attribute_transform`.
+    ///
+    /// The returned vector has length `num_points * num_components`, zero-filled
+    /// where the attribute has an unmapped, out-of-range, or truncated entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::InvalidParameter`](crate::ErrorKind::InvalidParameter)
+    /// if `self.data_type()` does not match `T::DATA_TYPE` or if the output
+    /// byte length exceeds `isize::MAX`, or an error if the backing allocation
+    /// fails.
+    pub fn read_values<T: AttributeScalar>(&self, num_points: usize) -> Result<Vec<T>, DracoError> {
+        if self.data_type() != T::DATA_TYPE {
+            return Err(DracoError::invalid_parameter(format!(
+                "PointAttribute has data type {:?}, cannot read as {:?}",
+                self.data_type(),
+                T::DATA_TYPE
+            )));
+        }
+        let components = self.num_components() as usize;
+        let width = T::BYTE_WIDTH;
+        let total_scalars = num_points.checked_mul(components).ok_or_else(|| {
+            DracoError::invalid_parameter("PointAttribute read_values length overflow".to_string())
+        })?;
+        let total_bytes = total_scalars
+            .checked_mul(width)
+            .filter(|&bytes| bytes <= isize::MAX as usize)
+            .ok_or_else(|| {
+                DracoError::invalid_parameter(
+                    "PointAttribute read_values byte size overflow".to_string(),
+                )
+            })?;
+        if total_scalars == 0 {
+            return Ok(Vec::new());
+        }
+        let mut values = Vec::new();
+        values.try_reserve_exact(total_scalars).map_err(|_| {
+            DracoError::general("Failed to allocate PointAttribute read_values buffer".to_string())
+        })?;
+        values.resize(total_scalars, T::default());
+
+        let Ok(stride) = usize::try_from(self.byte_stride()) else {
+            return Ok(values);
+        };
+        let Ok(base_offset) = usize::try_from(self.byte_offset()) else {
+            return Ok(values);
+        };
+        let Some(data) = self.buffer.data().get(base_offset..) else {
+            return Ok(values);
+        };
+
+        let value_size = components * width;
+        if self.identity_mapping
+            && stride == value_size
+            && num_points <= self.num_unique_entries
+            && data.len() >= total_bytes
+        {
+            let packed = &data[..total_bytes];
+            for (out, chunk) in values.iter_mut().zip(packed.chunks_exact(width)) {
+                *out = T::from_le_slice(chunk);
+            }
+            return Ok(values);
+        }
+
+        let readable = match stride {
+            0 => self.num_unique_entries,
+            stride => self.num_unique_entries.min(usize::MAX / stride),
+        };
+        for (point, out) in values.chunks_exact_mut(components).enumerate() {
+            let Ok(point_u32) = u32::try_from(point) else {
+                break;
+            };
+            let value_index = self.mapped_index(PointIndex(point_u32)).0 as usize;
+            if value_index >= readable {
+                continue;
+            }
+            let Some(rest) = data.get(value_index * stride..) else {
+                continue;
+            };
+            if let Some(run) = rest.get(..value_size) {
+                for (slot, chunk) in out.iter_mut().zip(run.chunks_exact(width)) {
+                    *slot = T::from_le_slice(chunk);
+                }
+            } else {
+                for (slot, chunk) in out.iter_mut().zip(rest.chunks_exact(width)) {
+                    *slot = T::from_le_slice(chunk);
+                }
+            }
+        }
+        Ok(values)
     }
 
     /// Resizes the unique attribute value storage.
@@ -781,6 +1059,11 @@ impl PointAttribute {
     pub fn byte_stride(&self) -> i64 {
         self.base.byte_stride()
     }
+
+    /// Returns the byte offset of the first value in the backing buffer.
+    pub fn byte_offset(&self) -> i64 {
+        self.base.byte_offset()
+    }
 }
 
 /// Merges bit-identical values of `stride` bytes among the first `count` in
@@ -924,5 +1207,161 @@ mod tests {
         assert!(attribute
             .try_set_point_map_entry(PointIndex(1), AttributeValueIndex(0))
             .is_err());
+    }
+
+    #[test]
+    fn read_values_supports_all_numeric_types_with_identity_mapping() {
+        macro_rules! check_type {
+            ($ty:ty, $variant:ident, $vals:expr) => {{
+                let expected: Vec<$ty> = $vals.to_vec();
+                let mut attr = PointAttribute::new();
+                attr.init(
+                    GeometryAttributeType::Generic,
+                    2,
+                    DataType::$variant,
+                    false,
+                    expected.len() / 2,
+                );
+                let raw: Vec<u8> = expected.iter().flat_map(|v| v.to_le_bytes()).collect();
+                attr.buffer_mut().update(&raw, Some(0));
+                assert_eq!(
+                    attr.read_values::<$ty>(expected.len() / 2).unwrap(),
+                    expected
+                );
+                assert_eq!(attr.read_packed_bytes(expected.len() / 2).unwrap(), raw);
+            }};
+        }
+
+        check_type!(i8, Int8, [-128i8, -1, 0, 127]);
+        check_type!(u8, Uint8, [0u8, 1, 128, 255]);
+        check_type!(i16, Int16, [i16::MIN, -42, 42, i16::MAX]);
+        check_type!(u16, Uint16, [0u16, 257, 1024, u16::MAX]);
+        check_type!(i32, Int32, [i32::MIN, -100_000, 100_000, i32::MAX]);
+        check_type!(u32, Uint32, [0u32, 1_000_000, 0xDEAD_BEEF, u32::MAX]);
+        check_type!(i64, Int64, [i64::MIN, -1, 1, i64::MAX]);
+        check_type!(u64, Uint64, [0u64, 42, 1 << 50, u64::MAX]);
+        check_type!(f32, Float32, [-1.5f32, 0.0, 3.25, 1e12]);
+        check_type!(f64, Float64, [-1.5f64, 0.0, 1234.567890123456, 1e100]);
+    }
+
+    #[test]
+    fn read_values_rejects_mismatched_data_type() {
+        let mut attr = PointAttribute::new();
+        attr.init(GeometryAttributeType::Color, 3, DataType::Uint8, true, 2);
+        let err = attr.read_values::<u16>(2).unwrap_err();
+        assert_eq!(err.kind(), crate::ErrorKind::InvalidParameter);
+    }
+
+    #[test]
+    fn value_bytes_and_readers_follow_explicit_mapping_stride_and_offset() {
+        // Interleaved buffer: 4 leading pad bytes, then two entries with stride 8:
+        // entry 0: [10u16, 20u16] + 4 pad bytes
+        // entry 1: [30u16, 40u16] + 4 pad bytes
+        let mut attr = PointAttribute::new();
+        attr.base.init(
+            GeometryAttributeType::Generic,
+            None,
+            2,
+            DataType::Uint16,
+            false,
+            8,
+            4,
+        );
+        attr.num_unique_entries = 2;
+        let mut buf = vec![0xAAu8; 4 + 2 * 8];
+        buf[4..6].copy_from_slice(&10u16.to_le_bytes());
+        buf[6..8].copy_from_slice(&20u16.to_le_bytes());
+        buf[12..14].copy_from_slice(&30u16.to_le_bytes());
+        buf[14..16].copy_from_slice(&40u16.to_le_bytes());
+        attr.buffer_mut().update(&buf, Some(0));
+
+        // Explicit mapping: point 0 -> entry 1, point 1 -> entry 0, point 2 -> invalid.
+        attr.set_explicit_mapping_from(&[
+            AttributeValueIndex(1),
+            AttributeValueIndex(0),
+            INVALID_ATTRIBUTE_VALUE_INDEX,
+        ]);
+
+        assert_eq!(attr.byte_offset(), 4);
+        assert_eq!(attr.value_bytes(PointIndex(0)), Some(&[30, 0, 40, 0][..]));
+        assert_eq!(attr.value_bytes(PointIndex(1)), Some(&[10, 0, 20, 0][..]));
+        assert_eq!(attr.value_bytes(PointIndex(2)), None);
+        assert_eq!(attr.value_bytes(PointIndex(99)), None);
+
+        assert_eq!(
+            attr.read_values::<u16>(3).unwrap(),
+            vec![30, 40, 10, 20, 0, 0]
+        );
+        assert_eq!(
+            attr.read_packed_bytes(3).unwrap(),
+            vec![30, 0, 40, 0, 10, 0, 20, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(attr.read_f32s(3, 2), vec![30.0, 40.0, 10.0, 20.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn readers_handle_short_and_cut_buffers_without_panicking() {
+        let mut attr = PointAttribute::new();
+        attr.init(GeometryAttributeType::Generic, 3, DataType::Int16, false, 2);
+        let vals: [i16; 6] = [1, -2, 3, 4, -5, 6];
+        let raw: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+        attr.buffer_mut().update(&raw, Some(0));
+        // Cut inside entry 1: keep component 0 (2 bytes) + 1 half-byte of component 1.
+        attr.buffer_mut().resize(3 * 2 + 3);
+
+        assert_eq!(attr.value_bytes(PointIndex(0)), Some(&raw[0..6]));
+        assert_eq!(attr.value_bytes(PointIndex(1)), None);
+        assert_eq!(attr.read_values::<i16>(2).unwrap(), vec![1, -2, 3, 4, 0, 0]);
+        let mut expected_packed = vec![0u8; 12];
+        expected_packed[0..8].copy_from_slice(&raw[0..8]);
+        assert_eq!(attr.read_packed_bytes(2).unwrap(), expected_packed);
+    }
+
+    #[test]
+    fn readers_do_not_read_past_num_unique_entries_on_oversized_buffer() {
+        let mut attr = PointAttribute::new();
+        attr.init(
+            GeometryAttributeType::Generic,
+            2,
+            DataType::Uint16,
+            false,
+            1,
+        );
+        attr.buffer_mut().update(&[1, 0, 2, 0, 9, 0, 9, 0], Some(0));
+        assert_eq!(attr.read_values::<u16>(2).unwrap(), vec![1, 2, 0, 0]);
+        assert_eq!(
+            attr.read_packed_bytes(2).unwrap(),
+            vec![1, 0, 2, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(attr.read_f32s(2, 2), vec![1.0, 2.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn readers_reject_overflowing_allocation_sizes_without_panicking() {
+        let mut attr = PointAttribute::new();
+        attr.init(
+            GeometryAttributeType::Generic,
+            1,
+            DataType::Uint16,
+            false,
+            1,
+        );
+        let huge = isize::MAX as usize / 2 + 1;
+        assert_eq!(
+            attr.read_values::<u16>(huge).unwrap_err().kind(),
+            crate::ErrorKind::InvalidParameter
+        );
+        assert_eq!(
+            attr.read_packed_bytes(huge).unwrap_err().kind(),
+            crate::ErrorKind::InvalidParameter
+        );
+        assert_eq!(
+            attr.read_values::<u16>(usize::MAX).unwrap_err().kind(),
+            crate::ErrorKind::InvalidParameter
+        );
+        assert_eq!(
+            attr.read_packed_bytes(usize::MAX).unwrap_err().kind(),
+            crate::ErrorKind::InvalidParameter
+        );
     }
 }
