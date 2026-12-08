@@ -466,7 +466,8 @@ fn sequential_mesh_identity_mapping_does_not_materialize_huge_point_count() {
     stream.push(0); // no attribute decoders
     stream.resize(4096, 0); // 4 GiB / 2^20: inclusive budget boundary
 
-    let mut buffer = DecoderBuffer::new(&stream);
+    let mut buffer =
+        DecoderBuffer::new(&stream).with_limits(draco_core::DecodeLimits::permissive());
     let mut mesh = Mesh::new();
     MeshDecoder::new()
         .decode(&mut buffer, &mut mesh)

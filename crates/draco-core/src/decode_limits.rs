@@ -29,6 +29,11 @@ use crate::status::{DracoError, ErrorKind, Status};
 /// [`ErrorKind::AllocationExceedsInput`] -- its own policy refusing a large
 /// file, rather than the decoder refusing a malformed one.
 ///
+/// The decoder can enforce a ceiling before validating the rest of the
+/// stream. For compressed sequential mesh connectivity, it checks
+/// [`Self::max_faces`] after verifying that the remaining input could carry
+/// the declared number of indices and before decoding or validating them.
+///
 /// The counts are the *decoded* ones, not the ones a source file was authored
 /// with. Draco splits a point wherever an attribute seam runs through it, and
 /// the growth is real: a primitive an exporter kept under 65,536 points can
@@ -102,9 +107,8 @@ impl DecodeLimits {
         }
     }
 
-    // Only the point-cloud header carries a point count, and that path is
-    // gated: a `decoder` build without `point_cloud_decode` never asks.
-    #[cfg(feature = "point_cloud_decode")]
+    // Checked by both point-cloud and mesh decoders.
+    #[cfg(feature = "decoder")]
     pub(crate) fn check_points(self, points: u64) -> Status {
         Self::check("points", points, self.max_points)
     }
@@ -346,6 +350,126 @@ mod wiring {
             .expect_err("over the ceiling");
         assert_eq!(error.kind(), ErrorKind::LimitExceeded, "{error}");
         assert!(error.message().contains("faces"), "{error}");
+
+        let error = decode(DecodeLimits::default().with_max_points(points as u64 - 1))
+            .expect_err("edgebreaker mesh over max_points");
+        assert_eq!(error.kind(), ErrorKind::LimitExceeded, "{error}");
+        assert!(error.message().contains("points"), "{error}");
+        assert_eq!(
+            decode(DecodeLimits::default().with_max_points(points as u64))
+                .expect("edgebreaker mesh at exact max_points"),
+            num_faces
+        );
+    }
+
+    #[test]
+    fn sequential_mesh_enforces_max_points_and_compressed_max_faces() {
+        use crate::mesh::Mesh;
+        use crate::mesh_decoder::MeshDecoder;
+        use crate::mesh_encoder::MeshEncoder;
+
+        // 1. Sequential raw mesh with a normal face grid: `max_points` applies.
+        const SIDE: u32 = 16;
+        let points = (SIDE * SIDE) as usize;
+        let mut mesh = Mesh::new();
+        mesh.set_num_points(points);
+        let mut position = PointAttribute::new();
+        position.init(
+            GeometryAttributeType::Position,
+            3,
+            DataType::Float32,
+            false,
+            points,
+        );
+        mesh.add_attribute(position);
+        let mut faces = Vec::new();
+        for y in 0..SIDE - 1 {
+            for x in 0..SIDE - 1 {
+                let a = y * SIDE + x;
+                faces.push([a, a + 1, a + SIDE]);
+                faces.push([a + 1, a + SIDE + 1, a + SIDE]);
+            }
+        }
+        let num_faces = faces.len();
+        mesh.try_set_num_faces(num_faces).expect("faces");
+        for (i, face) in faces.iter().enumerate() {
+            mesh.set_face_from_indices(i, *face);
+        }
+
+        let mut opts = EncoderOptions::new();
+        opts.set_encoding_method(0); // MESH_SEQUENTIAL_ENCODING
+        let mut encoded = EncoderBuffer::new();
+        let mut encoder = MeshEncoder::new();
+        encoder.set_mesh(mesh);
+        encoder.encode(&opts, &mut encoded).expect("encode");
+        let seq_stream = encoded.data().to_vec();
+
+        let decode_seq = |stream: &[u8], limits: DecodeLimits| {
+            let mut buffer = DecoderBuffer::new(stream).with_limits(limits);
+            let mut decoded = Mesh::new();
+            MeshDecoder::new()
+                .decode(&mut buffer, &mut decoded)
+                .map(|()| (decoded.num_points(), decoded.num_faces()))
+        };
+
+        assert_eq!(
+            decode_seq(
+                &seq_stream,
+                DecodeLimits::default().with_max_points(points as u64)
+            )
+            .expect("sequential mesh at exact max_points"),
+            (points, num_faces)
+        );
+        let err = decode_seq(
+            &seq_stream,
+            DecodeLimits::default().with_max_points(points as u64 - 1),
+        )
+        .expect_err("sequential mesh over max_points");
+        assert_eq!(err.kind(), ErrorKind::LimitExceeded, "{err}");
+        assert!(err.message().contains("points"), "{err}");
+
+        // 2. Faceless sequential mesh declaring huge point count: `max_points`
+        // refuses it even when `num_faces == 0` bypasses `max_faces`.
+        let mut faceless = EncoderBuffer::new();
+        faceless.encode(*b"DRACO");
+        faceless.encode_u8(2);
+        faceless.encode_u8(2);
+        faceless.encode_u8(1); // TriangularMesh
+        faceless.encode_u8(0); // Sequential
+        faceless.encode_u16(0); // flags
+        faceless.encode_varint(0u64); // 0 faces
+        faceless.encode_varint(50_000u64); // 50k points
+        faceless.encode_u8(1); // raw connectivity
+        faceless.encode_u8(0); // 0 attribute decoders
+        let err = decode_seq(
+            faceless.data(),
+            DecodeLimits::default().with_max_points(1_000),
+        )
+        .expect_err("faceless sequential mesh over max_points");
+        assert_eq!(err.kind(), ErrorKind::LimitExceeded, "{err}");
+        assert!(err.message().contains("points"), "{err}");
+
+        // 3. Compressed sequential connectivity (`connectivity_method == 0`):
+        // `max_faces` rejects before symbol decoding (even if the symbol body
+        // is just padding large enough to pass `ensure_symbols_are_backed`).
+        let mut compressed = EncoderBuffer::new();
+        compressed.encode(*b"DRACO");
+        compressed.encode_u8(2);
+        compressed.encode_u8(2);
+        compressed.encode_u8(1); // TriangularMesh
+        compressed.encode_u8(0); // Sequential
+        compressed.encode_u16(0); // flags
+        compressed.encode_varint(100u64); // 100 faces => 300 indices
+        compressed.encode_varint(100u64); // 100 points
+        compressed.encode_u8(0); // compressed connectivity
+                                 // Back 300 symbols with at least 38 bytes. The body would fail symbol
+                                 // decoding if `decode_symbols` were reached.
+        let mut bytes = compressed.data().to_vec();
+        bytes.resize(bytes.len() + 64, 0xFF);
+        let err = decode_seq(&bytes, DecodeLimits::default().with_max_faces(10))
+            .expect_err("compressed sequential mesh over max_faces");
+        assert_eq!(err.kind(), ErrorKind::LimitExceeded, "{err}");
+        assert!(err.message().contains("faces"), "{err}");
     }
 
     #[test]

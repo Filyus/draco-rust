@@ -28,6 +28,14 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The octahedral encoding transform writes the same versioned layout, through a
   new `set_bitstream_version`; id 2 is still selected only for the pre-1.2
   bitstreams of `legacy_bitstream_encode`, which keep the center.
+- Preserve the octahedral normal prediction transform when sequential mesh
+  encoding (`MESH_SEQUENTIAL_ENCODING`) downgrades mesh-only prediction schemes
+  to `Difference` below speed 4, matching Google Draco instead of falling back
+  to `Wrap`.
+- Enforce `DecodeLimits::max_points` in `MeshDecoder` (for both sequential and
+  EdgeBreaker meshes, including post-seam point expansion) and check
+  `DecodeLimits::max_faces` in compressed sequential connectivity before
+  decoding and allocating index buffers.
 
 ## [2.5.1](https://github.com/Filyus/draco-rust/compare/draco-core-v2.5.0...draco-core-v2.5.1) - 2026-11-26
 

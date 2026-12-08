@@ -136,6 +136,32 @@ fn edgebreaker_emits_attribute_seam_data_when_position_dedup_splits_uvs() {
     assert_pairings_are_from_the_input(&decoded);
 }
 
+#[test]
+fn edgebreaker_point_limit_counts_points_created_by_attribute_seams() {
+    use draco_core::{DecodeLimits, ErrorKind};
+
+    let bytes = encode_uv_seam_mesh();
+    let decode = |max_points, mesh: &mut Mesh| {
+        let limits = DecodeLimits::default().with_max_points(max_points);
+        let mut buffer = DecoderBuffer::new(&bytes).with_limits(limits);
+        MeshDecoder::new().decode(&mut buffer, mesh)
+    };
+
+    // Four encoded position vertices become six points after UV seam splitting.
+    let mut decoded = Mesh::new();
+    let error = decode(5, &mut decoded).expect_err("six points exceed the ceiling");
+    assert_eq!(error.kind(), ErrorKind::LimitExceeded);
+    assert_eq!(
+        decoded.num_points(),
+        6,
+        "the limit applies after seam splitting"
+    );
+
+    let mut decoded = Mesh::new();
+    decode(6, &mut decoded).expect("six points fit the ceiling exactly");
+    assert_eq!(decoded.num_points(), 6);
+}
+
 /// The input this mesh was built from, as (position, uv) pairs per point.
 const SEAM_PAIRINGS: [([f32; 3], [f32; 2]); 6] = [
     ([0.0, 0.0, 0.0], [0.0, 0.0]),

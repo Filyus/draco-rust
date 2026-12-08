@@ -385,6 +385,10 @@ impl MeshDecoder {
             }
             self.rebuild_edgebreaker_attribute_corner_tables()?;
             self.assign_edgebreaker_points_to_corners(mesh)?;
+            // EdgeBreaker split vertices and attribute seams can expand the
+            // final point count past `num_encoded_vertices`. Check the resolved
+            // point count here before attribute decoding allocates for it.
+            buffer.check_points(mesh.num_points())?;
         } else {
             // Sequential connectivity encoding
             // C++ MeshSequentialDecoder uses raw u32 for v < 2.2, varint for v >= 2.2
@@ -426,29 +430,32 @@ impl MeshDecoder {
                 // because a ratio scales with the input an attacker
                 // supplies. See `decode_budget::ensure_symbols_are_backed`.
                 crate::decode_budget::ensure_symbols_are_backed(num_indices, buffer.size())?;
+                // Check the caller's face ceiling before decoding symbols or
+                // allocating the index buffer: `ensure_symbols_are_backed` has
+                // already filtered out unbacked counts as structural errors.
+                buffer.check_faces(num_faces)?;
                 // Empty on purpose: `decode_symbols` grows it as symbols
                 // arrive, so a count the stream cannot deliver costs one
                 // small reservation instead of the whole array.
-                let mut encoded_indices = Vec::new();
+                let mut indices = Vec::new();
                 let options = crate::symbol_encoding::SymbolEncodingOptions::default();
                 crate::symbol_encoding::decode_symbols(
                     num_indices,
                     1,
                     &options,
                     buffer,
-                    &mut encoded_indices,
+                    &mut indices,
                 )
                 .map_err(|err| {
                     DracoError::general(format!(
                         "Failed to decode compressed sequential connectivity: {err}"
                     ))
                 })?;
-                // Sized from what the decode produced rather than from what
-                // the header claimed: on success the two are equal, and on
-                // failure this line is not reached.
-                let mut indices = make_zeroed_indices(encoded_indices.len())?;
+                // Decode delta+zigzag in place so compressed connectivity holds
+                // one index buffer rather than two.
                 let mut last_index_value = 0i32;
-                for (dst, encoded_val) in indices.iter_mut().zip(encoded_indices) {
+                for slot in &mut indices {
+                    let encoded_val = *slot;
                     let mut index_diff = (encoded_val >> 1) as i32;
                     if (encoded_val & 1) != 0 {
                         if index_diff > last_index_value {
@@ -466,7 +473,7 @@ impl MeshDecoder {
                     // Not negative: the underflow check above keeps it at zero
                     // or more.
                     ensure_index_names_a_point(index_value as u64, num_points)?;
-                    *dst = index_value as u32;
+                    *slot = index_value as u32;
                     last_index_value = index_value;
                 }
                 set_num_faces_within_limits(mesh, buffer, num_faces)?;
@@ -554,6 +561,9 @@ impl MeshDecoder {
                     connectivity_method
                 )));
             }
+            // Enforce the point ceiling once connectivity has been validated
+            // and before attribute decoding allocates for `num_points`.
+            buffer.check_points(num_points)?;
             // If sequential mode uses compressed connectivity, we may need
             // to remap indices for deduplication. For raw mode above,
             // face indices match the flat array.
@@ -1880,33 +1890,11 @@ fn ensure_index_names_a_point(index: u64, num_points: usize) -> Status {
     Ok(())
 }
 
-/// The index array, sized from a count that already has an array behind it.
+/// Checks the caller's face ceiling before sizing the face array.
 ///
-/// Uncharged, and the caller is why: the length handed in is the length of the
-/// symbols the decode actually produced, so this reservation is backed by one
-/// that already exists in memory. The count that *did* come from the header
-/// was bounded before a symbol was read, at one bit each, by
-/// `decode_budget::ensure_symbols_are_backed`. Billing the budget a second
-/// time here would put a ceiling on legitimate meshes -- 256 MiB is 22 million
-/// faces -- for a reservation nothing about it is unbacked.
-fn make_zeroed_indices(num_indices: usize) -> Result<Vec<u32>, DracoError> {
-    let mut indices = Vec::new();
-    indices
-        .try_reserve_exact(num_indices)
-        .map_err(|_| DracoError::general("Failed to allocate mesh indices".to_string()))?;
-    indices.resize(num_indices, 0);
-    Ok(indices)
-}
-
-/// Sizes the face array, after the caller's ceiling has had its say.
-///
-/// The ceiling is checked here rather than where the count is read, and the
-/// order is the point: every structural refusal on the way to this call --
-/// a count no stream that size can carry, an index that overflows, bytes that
-/// are not there -- says the *file* is wrong, and must be what a caller sees.
-/// [`ErrorKind::LimitExceeded`](crate::ErrorKind::LimitExceeded) says the file
-/// may be fine and the caller declined to decode something this large, which
-/// is only a truthful answer once the file has been found coherent.
+/// The compressed sequential path also checks the ceiling before allocating
+/// the entropy-decoded indices, after checking that the input can back their
+/// count. That earlier check can take precedence over errors in the indices.
 #[cfg(feature = "decoder")]
 fn set_num_faces_within_limits(
     mesh: &mut Mesh,
