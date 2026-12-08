@@ -1,10 +1,10 @@
 //! Coarse wall-clock decomposition of a mesh decode, for the performance
 //! harness.
 //!
-//! Enabled by `DECODE_PHASES=1` in the environment, read once per process.
-//! Disabled -- the default -- every probe point is one predictable branch, so
-//! the instrument can stay committed instead of being re-inserted by hand
-//! (this is its third use; the first two were written and reverted).
+//! Enabled by `DECODE_PHASES=1` in the environment when the `decode_phases`
+//! feature is enabled, read once per process. In default library builds
+//! `enabled()` constant-folds to `false`, so probe points compile out without
+//! reading the process environment or clock.
 //!
 //! Phase accounting is hierarchical: `Setup`, `Values` and `MapFix` run
 //! inside `Attributes`, so their times are subsets of it, not siblings.
@@ -35,6 +35,9 @@ static NANOS: [AtomicU64; 5] = [
 ];
 
 pub fn enabled() -> bool {
+    if !cfg!(feature = "decode_phases") {
+        return false;
+    }
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var("DECODE_PHASES").is_ok_and(|v| v == "1"))
 }
