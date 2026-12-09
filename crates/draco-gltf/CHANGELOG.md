@@ -21,6 +21,19 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `remap_binary_references`) and can be queried through
   `ExtensionRegistry::allows_glb_buffer_consolidation`, or callers can register
   `BinaryFreeExtension` / export `.gltf` via `Import::to_gltf_output`.
+  `Import::to_bytes_with_options` with `ExportOptions::allow_unverified_extensions`
+  merges past such extensions instead and names them in
+  `ExportOutput::unverified_extensions`; an extension on a buffer object, or an
+  animation pointer into `/buffers`, still refuses, since the merge would
+  certainly lose it.
+- **GLB v3 keeps a glTF 2.1 document's buffers apart.** Written as `GlbV3`, a
+  2.1 document with several buffers gets one BIN chunk per buffer, each buffer
+  naming its own through `chunk`, so no buffer index or offset moves and no
+  extension is checked. A 2.0 document has no `buffer.chunk` and still merges.
+- **`EXT_lights_image_based`, `KHR_xmp_json_ld`, `MSFT_lod` and
+  `MSFT_texture_dds` join `BINARY_FREE_EXTENSIONS`**, each checked against its
+  published specification; `CESIUM_primitive_outline`, which names an accessor,
+  is accepted by buffer merging and compaction only.
 - **`Import::materialize_meshopt_in_place` and `Import::embed_images_in_place`.**
   `materialize_meshopt_in_place` strips `EXT_meshopt_compression` and
   `KHR_meshopt_compression` metadata and drops orphaned compressed source
@@ -28,7 +41,13 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   export or Draco recompression without manual JSON post-processing.
   `embed_images_in_place` resolves URI-backed `images[]` entries (both external
   files via `ResourceResolver` and `data:` URIs) into a binary buffer view with
-  `mimeType` for self-contained GLB export.
+  `mimeType` for self-contained GLB export. The bytes are appended to
+  `buffers[0]` unless that buffer carries an extension, so a one-buffer
+  document stays one buffer; that buffer then loses its URI, which no longer
+  names its bytes, so `.gltf` output goes through `to_gltf_output`. A missing
+  `mimeType` is taken from the image's
+  signature before a `data:` media type, which counts only when it is
+  `image/*`.
 - **3D Tiles Next `EXT_instance_features` and feature-ID quantization guard.**
   `EXT_instance_features` is now registered in `BINARY_FREE_EXTENSIONS` (its
   instance attribute accessors are already tracked and remapped by

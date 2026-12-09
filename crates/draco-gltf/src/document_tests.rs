@@ -1769,17 +1769,22 @@ mod compression_tests {
         assert!(err.contains("finite and positive"), "{err}");
     }
 
-    /// Extensions Khronos ratified or released after the list was first
-    /// written, checked against their published schemas: factors, booleans and
-    /// texture bindings, no accessor or buffer view.
+    /// Extensions added after the list was first written, checked against
+    /// their published schemas: factors, booleans, texture bindings and
+    /// indices into images, nodes, materials or their own root arrays, no
+    /// accessor or buffer view.
     #[test]
-    fn the_binary_free_list_covers_the_newer_khronos_extensions() {
+    fn the_binary_free_list_covers_the_later_additions() {
         for extension in [
             "KHR_materials_diffuse_transmission",
             "KHR_materials_retroreflection",
             "KHR_node_visibility",
             "KHR_node_hoverability",
             "KHR_node_selectability",
+            "EXT_lights_image_based",
+            "KHR_xmp_json_ld",
+            "MSFT_lod",
+            "MSFT_texture_dds",
         ] {
             assert!(
                 crate::BINARY_FREE_EXTENSIONS.contains(&extension),

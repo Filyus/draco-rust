@@ -623,9 +623,13 @@ impl Import {
     /// [`crate::OutputFormat::GltfJson`] is valid only when every materialized
     /// buffer already has an embedded or external URI. For transformed scenes
     /// that need newly generated companion buffers, use
-    /// [`Import::to_gltf_output`] instead. GLB output embeds all resolved
-    /// buffers in one binary chunk. If an extension may depend on the
-    /// original buffer layout, merging multiple buffers returns an error.
+    /// [`Import::to_gltf_output`] instead.
+    ///
+    /// GLB output embeds every resolved buffer. A glTF 2.1 document written as
+    /// [`crate::OutputFormat::GlbV3`] gives each buffer a BIN chunk of its own
+    /// and keeps every buffer index. Otherwise the buffers are merged into the
+    /// one BIN chunk, which refuses when an extension may depend on the
+    /// original buffer layout; see [`Import::to_bytes_with_options`].
     ///
     /// ```
     /// # use draco_gltf::{import_slice, OutputFormat};
@@ -636,6 +640,43 @@ impl Import {
     /// # Ok::<(), draco_gltf::Error>(())
     /// ```
     pub fn to_bytes(&self, output: crate::OutputFormat) -> Result<Vec<u8>> {
+        self.to_bytes_with_options(output, &crate::ExportOptions::default())
+            .map(|export| export.bytes)
+    }
+
+    /// Serializes like [`Import::to_bytes`] under `options`, and reports what
+    /// the output carried without this crate vouching for it.
+    ///
+    /// Merging several buffers into one GLB BIN chunk changes buffer indices
+    /// and offsets. By default an extension this crate does not know refuses
+    /// that merge, since it could hold a raw buffer index. With
+    /// [`crate::ExportOptions::allow_unverified_extensions`] the merge goes
+    /// ahead and names such extensions in
+    /// [`crate::ExportOutput::unverified_extensions`]. An extension on a buffer
+    /// object, or an animation pointer into `/buffers`, still refuses: the
+    /// merge would certainly lose what it says.
+    ///
+    /// ```
+    /// # use draco_gltf::{import_slice, ExportOptions, OutputFormat};
+    /// let input = br#"{"asset":{"version":"2.0"},
+    ///     "extensionsUsed":["VENDOR_tag"],"extensions":{"VENDOR_tag":{}},
+    ///     "buffers":[
+    ///         {"byteLength":1,"uri":"data:application/octet-stream;base64,AQ=="},
+    ///         {"byteLength":1,"uri":"data:application/octet-stream;base64,Ag=="}]}"#;
+    /// let scene = import_slice(input, None)?;
+    /// assert!(scene.to_bytes(OutputFormat::GlbV2).is_err());
+    ///
+    /// let mut options = ExportOptions::default();
+    /// options.allow_unverified_extensions = true;
+    /// let export = scene.to_bytes_with_options(OutputFormat::GlbV2, &options)?;
+    /// assert_eq!(export.unverified_extensions, ["VENDOR_tag"]);
+    /// # Ok::<(), draco_gltf::Error>(())
+    /// ```
+    pub fn to_bytes_with_options(
+        &self,
+        output: crate::OutputFormat,
+        options: &crate::ExportOptions,
+    ) -> Result<crate::ExportOutput> {
         let format = match output {
             crate::OutputFormat::GltfJson => crate::GltfContainerFormat::Gltf,
             crate::OutputFormat::SameAsInput => self.input_format,
@@ -643,8 +684,7 @@ impl Import {
             crate::OutputFormat::GlbV3 => crate::GltfContainerFormat::GlbV3,
         };
         if format.is_glb() {
-            let (json, bin) = self.consolidated_glb_payload(format)?;
-            return Ok(crate::container::build_glb_from_json(&json, &bin, format)?);
+            return self.glb_bytes(format, options);
         }
         if self.document().buffers().into_iter().any(|buffer| {
             buffer
@@ -662,7 +702,10 @@ impl Import {
                 "GltfJson cannot carry materialized companion buffers; use to_gltf_output()".into(),
             ));
         }
-        self.document().to_json_bytes()
+        Ok(crate::ExportOutput {
+            bytes: self.document().to_json_bytes()?,
+            unverified_extensions: Vec::new(),
+        })
     }
 
     /// Serializes a self-contained `.gltf` output bundle.
@@ -747,9 +790,16 @@ impl Import {
         })
     }
 
-    /// Creates a GLB payload by consolidating resolved buffers while retaining
-    /// every bufferView index and all non-resource JSON verbatim.
-    fn consolidated_glb_payload(&self, format: GltfContainerFormat) -> Result<(Vec<u8>, Vec<u8>)> {
+    /// Writes a GLB container holding every resolved buffer.
+    ///
+    /// A glTF 2.1 document bound for version 3 keeps its buffers apart, one
+    /// BIN chunk each, so no index moves and nothing needs checking. Any other
+    /// GLB with more than one buffer goes through the merge below.
+    fn glb_bytes(
+        &self,
+        format: GltfContainerFormat,
+        options: &crate::ExportOptions,
+    ) -> Result<crate::ExportOutput> {
         let declared = self.document().buffers().len();
         if declared != self.resources.buffers.len() {
             return Err(Error::ResourceLimit(format!(
@@ -757,9 +807,46 @@ impl Import {
                 self.resources.buffers.len()
             )));
         }
-        if declared > 1 {
-            ensure_glb_buffers_consolidatable(self.document().as_json(), &self.extensions)?;
+        let glb_2_1 = format == GltfContainerFormat::GlbV3
+            && self
+                .document()
+                .as_json()
+                .get("asset")
+                .and_then(|asset| asset.get("version"))
+                .and_then(JsonRef::as_str)
+                == Some("2.1");
+        if glb_2_1 && declared > 1 {
+            let json = chunked_glb_json(self.document(), &self.resources.buffers)?;
+            let chunks: Vec<&[u8]> = self.resources.buffers.iter().map(Vec::as_slice).collect();
+            return Ok(crate::ExportOutput {
+                bytes: crate::container::build_glb_v3_from_chunks(&json, &chunks)?,
+                unverified_extensions: Vec::new(),
+            });
         }
+        let unverified_extensions = if declared > 1 {
+            check_glb_buffer_merge(
+                self.document().as_json(),
+                &self.extensions,
+                options.allow_unverified_extensions,
+            )?
+        } else {
+            Vec::new()
+        };
+        let (json, bin) = self.consolidated_glb_payload(format, glb_2_1)?;
+        Ok(crate::ExportOutput {
+            bytes: crate::container::build_glb_from_json(&json, &bin, format)?,
+            unverified_extensions,
+        })
+    }
+
+    /// Creates a GLB payload by consolidating resolved buffers while retaining
+    /// every bufferView index and all non-resource JSON verbatim.
+    fn consolidated_glb_payload(
+        &self,
+        format: GltfContainerFormat,
+        glb_2_1: bool,
+    ) -> Result<(Vec<u8>, Vec<u8>)> {
+        let declared = self.document().buffers().len();
         let mut offsets = Vec::with_capacity(declared);
         let mut bin = Vec::new();
         for resource in &self.resources.buffers {
@@ -771,14 +858,8 @@ impl Import {
                 .map_err(|_| Error::ResourceLimit("GLB consolidation allocation failed".into()))?;
             bin.extend_from_slice(resource);
         }
-        let version = self
-            .document()
-            .as_json()
-            .get("asset")
-            .and_then(|asset| asset.get("version"))
-            .and_then(JsonRef::as_str);
-        let explicit_chunk =
-            format == GltfContainerFormat::GlbV3 && version == Some("2.1") && !bin.is_empty();
+        debug_assert!(!glb_2_1 || format == GltfContainerFormat::GlbV3);
+        let explicit_chunk = glb_2_1 && !bin.is_empty();
         Ok((
             consolidated_glb_json(self.document(), &offsets, bin.len(), explicit_chunk)?,
             bin,
@@ -992,6 +1073,17 @@ impl Import {
     /// subsequent [`Import::to_bytes`] with [`crate::OutputFormat::GlbV2`] or
     /// [`crate::OutputFormat::GlbV3`] produces a self-contained GLB.
     ///
+    /// The bytes are appended to `buffers[0]` when that buffer carries no
+    /// extension and no animation pointer targets `/buffers`; otherwise they go
+    /// into one new buffer. Appending drops the URI of `buffers[0]`, `data:` or
+    /// external, since neither holds the grown buffer: afterwards
+    /// [`crate::OutputFormat::GltfJson`] refuses and [`Import::to_gltf_output`]
+    /// writes the buffer under a companion name.
+    ///
+    /// The `mimeType` an image declares is kept. Without one it is taken from
+    /// the bytes' signature, then from an `image/*` media type of a `data:`
+    /// URI, then from the file extension.
+    ///
     /// Existing `bufferView` and `accessor` indices are unchanged. Returns the
     /// number of images embedded (`0` when every image already used a
     /// `bufferView` or the document has no `images`).
@@ -1052,11 +1144,30 @@ impl Import {
             )));
         }
 
+        // Appending to a buffer the document already has keeps the buffer
+        // count, so a one-buffer document still exports as a GLB with nothing
+        // to merge. Only `buffers[0]` is used, and only while its object means
+        // nothing past its bytes: an extension on it (a meshopt fallback
+        // marker, a vendor tag) or an animation pointer into `/buffers` could
+        // depend on its length or its contents.
+        let append_to_first = self
+            .document()
+            .as_json()
+            .get("buffers")
+            .and_then(JsonRef::as_array)
+            .and_then(|buffers| buffers.get(0))
+            .is_some_and(|buffer| buffer.get("extensions").is_none())
+            && !has_buffer_animation_pointer(self.document().as_json());
+        let lead_padding = if append_to_first {
+            (4 - self.resources.buffers[0].len() % 4) % 4
+        } else {
+            0
+        };
         let existing_bytes = self
             .resources
             .buffers
             .iter()
-            .try_fold(0usize, |acc, buf| acc.checked_add(buf.len()))
+            .try_fold(lead_padding, |acc, buf| acc.checked_add(buf.len()))
             .ok_or_else(|| Error::ResourceLimit("existing buffer size overflow".into()))?;
         if let Some(limit) = limits.max_total_buffer_bytes {
             if existing_bytes > limit {
@@ -1116,16 +1227,39 @@ impl Import {
             new_views.push((image_index, byte_offset, byte_length, mime));
         }
 
-        let target_buffer = self.resources.buffers.len();
-        let image_buffer_len = image_buffer.len();
-        self.resources.buffers.push(image_buffer);
         let embedded_count = new_views.len();
+        let (target_buffer, base_offset) = if append_to_first {
+            let first = &mut self.resources.buffers[0];
+            first
+                .try_reserve(lead_padding + image_buffer.len())
+                .map_err(|_| {
+                    Error::ResourceLimit("unable to reserve embedded image buffer".into())
+                })?;
+            first.resize(first.len() + lead_padding, 0);
+            let base_offset = first.len();
+            first.extend_from_slice(&image_buffer);
+            (0, base_offset)
+        } else {
+            self.resources.buffers.push(image_buffer);
+            (self.resources.buffers.len() - 1, 0)
+        };
+        let target_length = self.resources.buffers[target_buffer].len();
         {
             let root = self.document_mut().as_value_mut();
-            let buffer_entry = Value::object([("byteLength", Value::from(image_buffer_len))]);
-            match root.get_mut("buffers").and_then(Value::as_array_mut) {
-                Some(buffers) => buffers.push(buffer_entry),
-                None => root["buffers"] = Value::Array(vec![buffer_entry]),
+            if append_to_first {
+                let first = &mut root["buffers"][0];
+                first["byteLength"] = Value::from(target_length);
+                // Neither a `data:` URI nor an external file holds the grown
+                // buffer, so the URI goes: JSON-only output then refuses
+                // instead of declaring bytes no file has, and `.gltf` output
+                // writes the buffer to a companion file of its own.
+                remove_json_key(first, "uri");
+            } else {
+                let buffer_entry = Value::object([("byteLength", Value::from(target_length))]);
+                match root.get_mut("buffers").and_then(Value::as_array_mut) {
+                    Some(buffers) => buffers.push(buffer_entry),
+                    None => root["buffers"] = Value::Array(vec![buffer_entry]),
+                }
             }
             if root.get("bufferViews").and_then(Value::as_array).is_none() {
                 root["bufferViews"] = Value::Array(Vec::new());
@@ -1138,7 +1272,7 @@ impl Import {
                 for &(_, byte_offset, byte_length, _) in &new_views {
                     views.push(Value::object([
                         ("buffer", Value::from(target_buffer)),
-                        ("byteOffset", Value::from(byte_offset)),
+                        ("byteOffset", Value::from(base_offset + byte_offset)),
                         ("byteLength", Value::from(byte_length)),
                     ]));
                 }
@@ -1373,6 +1507,36 @@ fn consolidated_glb_json(
     Ok(json)
 }
 
+/// The JSON of a glTF 2.1 GLB whose buffers each keep a BIN chunk of their
+/// own: buffer `i` names chunk `i + 1`, the JSON chunk being chunk 0.
+///
+/// Only the buffer objects change. Each loses its `uri`, since the bytes now
+/// ride in the container, and its `byteLength` becomes the length it is
+/// written at; its name, extras and extensions stay. No index moves, so
+/// buffer views, meshopt ranges and any extension keep addressing what they
+/// addressed.
+fn chunked_glb_json(document: &Document, buffers: &[Vec<u8>]) -> Result<Vec<u8>> {
+    let root = document.as_json();
+    let declared = root
+        .get("buffers")
+        .and_then(JsonRef::as_array)
+        .ok_or_else(|| Error::Validation(vec!["buffers is not an array".into()]))?;
+    let mut patches = Patches::default();
+    for (index, (buffer, bytes)) in declared.iter().zip(buffers).enumerate() {
+        let mut output = buffer.to_value();
+        let members = output
+            .as_object_mut()
+            .ok_or_else(|| Error::Validation(vec![format!("buffers[{index}] is not an object")]))?;
+        members.retain(|(name, _)| !matches!(name.as_str(), "uri" | "chunk" | "byteLength"));
+        output["byteLength"] = Value::from(bytes.len());
+        output["chunk"] = Value::from(index + 1);
+        patches.replace(buffer, output.to_vec());
+    }
+    let mut json = Vec::new();
+    root.write_patched(&mut json, &patches);
+    Ok(json)
+}
+
 /// Rebases one `{buffer, byteOffset}` pair onto the consolidated GLB buffer,
 /// as patches to the document's JSON.
 ///
@@ -1517,6 +1681,8 @@ fn document_uses_meshopt(root: JsonRef<'_>) -> bool {
     false
 }
 
+const CESIUM_PRIMITIVE_OUTLINE: &str = "CESIUM_primitive_outline";
+
 fn extension_supports_buffer_reindexing(name: &str, registry: &ExtensionRegistry) -> bool {
     matches!(
         name,
@@ -1527,6 +1693,9 @@ fn extension_supports_buffer_reindexing(name: &str, registry: &ExtensionRegistry
             | crate::EXT_MESH_GPU_INSTANCING
             | crate::EXT_STRUCTURAL_METADATA
             | crate::KHR_ANIMATION_POINTER
+            // Names an accessor of outline indices, and accessor indices are
+            // what buffer reindexing leaves alone.
+            | CESIUM_PRIMITIVE_OUTLINE
     ) || crate::BINARY_FREE_EXTENSIONS.contains(&name)
         || registry.allows_glb_buffer_consolidation(name)
 }
@@ -1597,10 +1766,19 @@ fn can_compact_buffers_safely(root: JsonRef<'_>, registry: &ExtensionRegistry) -
 /// Extensions attached to a buffer object would lose that object during the
 /// merge. The meshopt fallback marker can be dropped because the BIN chunk
 /// stores both the compressed and the fallback data.
-fn ensure_glb_buffers_consolidatable(
+///
+/// Those two refusals, and an animation pointer into `/buffers`, stand in
+/// every mode: each is a loss the merge would certainly cause. An extension
+/// this crate does not know elsewhere in the document is only a possible one
+/// -- it could hold a raw buffer index or offset, though none in the Khronos
+/// registry besides meshopt does -- so with `allow_unverified` it is merged
+/// and returned by name, in first-seen order, instead of refused.
+fn check_glb_buffer_merge(
     root: JsonRef<'_>,
     registry: &ExtensionRegistry,
-) -> Result<()> {
+    allow_unverified: bool,
+) -> Result<Vec<String>> {
+    let mut unverified: Vec<String> = Vec::new();
     if has_buffer_animation_pointer(root) {
         return Err(Error::Extension(
             "GLB export cannot merge buffers safely when KHR_animation_pointer targets /buffers; use to_gltf_output()"
@@ -1642,10 +1820,16 @@ fn ensure_glb_buffers_consolidatable(
                         ));
                     };
                     for (extension, _) in extensions {
-                        if !extension_supports_buffer_reindexing(extension, registry) {
+                        if extension_supports_buffer_reindexing(extension, registry) {
+                            continue;
+                        }
+                        if !allow_unverified {
                             return Err(Error::Extension(format!(
-                                "GLB export cannot merge buffers safely with extension {extension:?}: its buffer-reference semantics are not registered; register BinaryFreeExtension / ExtensionHandler::allows_glb_buffer_consolidation or use to_gltf_output()"
+                                "GLB export cannot merge buffers safely with extension {extension:?}: its buffer-reference semantics are not registered; register BinaryFreeExtension / ExtensionHandler::allows_glb_buffer_consolidation, set ExportOptions::allow_unverified_extensions, or use to_gltf_output()"
                             )));
+                        }
+                        if !unverified.iter().any(|seen| seen == extension) {
+                            unverified.push(extension.to_owned());
                         }
                     }
                 }
@@ -1653,7 +1837,7 @@ fn ensure_glb_buffers_consolidatable(
             }
         }
     }
-    Ok(())
+    Ok(unverified)
 }
 
 fn has_buffer_animation_pointer(root: JsonRef<'_>) -> bool {
@@ -1676,13 +1860,8 @@ fn has_buffer_animation_pointer(root: JsonRef<'_>) -> bool {
 
 #[cfg(feature = "write")]
 fn infer_image_mime_type<'a>(uri: &'a str, bytes: &[u8]) -> Option<&'a str> {
-    if let Some(rest) = uri.strip_prefix("data:") {
-        let header = rest.split_once(',')?.0;
-        let media = header.split(';').next()?.trim();
-        if !media.is_empty() {
-            return Some(media);
-        }
-    }
+    // The signature goes first: a `data:` URI is often labelled
+    // `application/octet-stream`, which no `images[].mimeType` may be.
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Some("image/png");
     }
@@ -1700,6 +1879,11 @@ fn infer_image_mime_type<'a>(uri: &'a str, bytes: &[u8]) -> Option<&'a str> {
         && (&bytes[8..12] == b"avif" || &bytes[8..12] == b"avis")
     {
         return Some("image/avif");
+    }
+    if let Some(rest) = uri.strip_prefix("data:") {
+        let header = rest.split_once(',')?.0;
+        let media = header.split(';').next()?.trim();
+        return media.starts_with("image/").then_some(media);
     }
     let path = uri.split(['?', '#']).next().unwrap_or(uri);
     let ext = path.rsplit('.').next()?;
@@ -2106,8 +2290,9 @@ mod tests {
         );
     }
 
-    /// Consolidation rewrites explicit chunk references to the new BIN chunk.
-    /// Companion files replace chunk references with URIs.
+    /// A version 3 rewrite renumbers explicit chunk references onto the chunks
+    /// it writes, one per buffer. Companion files replace chunk references
+    /// with URIs.
     #[test]
     fn buffers_that_name_glb_chunks_survive_a_rewrite() {
         let json = br#"{"asset":{"version":"2.1"},
@@ -2139,12 +2324,13 @@ mod tests {
 
         let rewritten = import.to_bytes(crate::OutputFormat::GlbV3).unwrap();
         let reread = parse(&rewritten, ValidationProfile::Gltf21Draft).unwrap();
+        let buffers = &reread.document().as_value()["buffers"];
+        assert_eq!(buffers[0]["chunk"].as_u64(), Some(1));
+        assert_eq!(buffers[1]["chunk"].as_u64(), Some(2));
         assert_eq!(
-            reread.document().as_value()["buffers"][0]["chunk"].as_u64(),
-            Some(1)
+            reread.resources.buffers,
+            [vec![1, 2, 3, 4], vec![5, 6, 7, 8]]
         );
-        assert_eq!(reread.resources.buffers.len(), 1);
-        assert_eq!(reread.resources.buffers[0][..8], [1, 2, 3, 4, 5, 6, 7, 8]);
 
         let output = import.to_gltf_output().unwrap();
         let text = String::from_utf8(output.json).unwrap();
@@ -2430,6 +2616,54 @@ mod tests {
         assert_eq!(import.resources.buffers[1], vec![1, 2, 3, 4]);
     }
 
+    /// A `.bin` file on disk does not hold what was appended to its buffer, so
+    /// JSON-only output must not keep pointing at it.
+    #[cfg(feature = "write")]
+    #[test]
+    fn embed_images_in_place_detaches_a_grown_external_buffer() {
+        struct FileResolver;
+        impl ResourceResolver for FileResolver {
+            fn resolve(&self, uri: &str) -> crate::gltf_error::Result<Vec<u8>> {
+                match uri {
+                    "scene.bin" => Ok(vec![1, 2, 3, 4]),
+                    "albedo.png" => Ok(b"\x89PNG\r\n\x1a\nPNGDATA".to_vec()),
+                    other => Err(crate::GltfError::ExternalResourceDenied(other.to_owned())),
+                }
+            }
+        }
+
+        let json = br#"{"asset":{"version":"2.0"},
+            "buffers":[{"byteLength":4,"uri":"scene.bin"}],
+            "bufferViews":[{"buffer":0,"byteLength":4}],
+            "images":[{"uri":"albedo.png"}]}"#;
+        let mut import = parse_with_options(
+            json,
+            None,
+            Some(&FileResolver),
+            &ResourceLimits::default(),
+            &crate::DracoDecodeOptions::default(),
+            ValidationProfile::Gltf20,
+            &ExtensionRegistry::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            import
+                .embed_images_in_place(Some(&FileResolver), &ResourceLimits::default())
+                .unwrap(),
+            1
+        );
+        assert!(import.document().as_value()["buffers"][0]
+            .get("uri")
+            .is_none());
+        assert!(import.to_bytes(crate::OutputFormat::GltfJson).is_err());
+
+        let gltf = import.to_gltf_output().unwrap();
+        assert_eq!(gltf.resources.len(), 1);
+        assert_eq!(gltf.resources[0].uri, "buffer-0.bin");
+        assert_eq!(&gltf.resources[0].bytes[..4], &[1, 2, 3, 4]);
+        assert_eq!(&gltf.resources[0].bytes[4..], b"\x89PNG\r\n\x1a\nPNGDATA");
+    }
+
     #[cfg(feature = "write")]
     #[test]
     fn embed_images_in_place_packs_external_and_data_uri_images_into_glb() {
@@ -2470,6 +2704,16 @@ mod tests {
         assert!(root["images"][1].get("uri").is_none());
         assert_eq!(root["images"][1]["mimeType"].as_str(), Some("image/jpeg"));
         assert_eq!(root["images"][1]["bufferView"].as_u64(), Some(2));
+        // Appended to the one buffer there was, whose `data:` URI no longer
+        // holds it.
+        assert_eq!(import.resources.buffers.len(), 1);
+        assert_eq!(root["buffers"].as_array().map(<[Value]>::len), Some(1));
+        assert!(root["buffers"][0].get("uri").is_none());
+        assert_eq!(
+            root["buffers"][0]["byteLength"].as_u64(),
+            Some(import.resources.buffers[0].len() as u64)
+        );
+        assert_eq!(root["bufferViews"][1]["byteOffset"].as_u64(), Some(4));
 
         let glb = import.to_bytes(crate::OutputFormat::GlbV2).unwrap();
         let reread = parse(&glb, ValidationProfile::Gltf20).unwrap();
@@ -2739,6 +2983,132 @@ mod tests {
         ));
     }
 
+    /// The caller's opt-in covers an extension that only *might* address a
+    /// buffer, and names it; it does not cover a loss the merge would
+    /// certainly cause.
+    #[test]
+    fn glb_export_merges_unverified_extensions_on_request_and_names_them() {
+        let allow = crate::ExportOptions {
+            allow_unverified_extensions: true,
+        };
+        let two_buffers = |extensions: &str, used: &str, first_buffer_extensions: &str| {
+            format!(
+                r#"{{"asset":{{"version":"2.0"}},"extensionsUsed":[{used}],{extensions}
+                "materials":[{{"extensions":{{"VENDOR_b":{{}},"VENDOR_a":{{}}}}}}],
+                "buffers":[
+                    {{"byteLength":4,"uri":"data:application/octet-stream;base64,AQIDBA=="{first_buffer_extensions}}},
+                    {{"byteLength":4,"uri":"data:application/octet-stream;base64,BQYHCA=="}}
+                ],
+                "bufferViews":[{{"buffer":0,"byteLength":4}},{{"buffer":1,"byteLength":4}}]}}"#
+            )
+        };
+
+        let json = two_buffers(
+            r#""extensions":{"VENDOR_a":{"buffer":1}},"#,
+            r#""VENDOR_a","VENDOR_b""#,
+            "",
+        );
+        let import = parse(json.as_bytes(), ValidationProfile::Gltf20).unwrap();
+        assert!(import.to_bytes(crate::OutputFormat::GlbV2).is_err());
+        let export = import
+            .to_bytes_with_options(crate::OutputFormat::GlbV2, &allow)
+            .unwrap();
+        // Each name once, in the order the walk meets it.
+        assert_eq!(export.unverified_extensions.len(), 2);
+        assert!(export
+            .unverified_extensions
+            .contains(&"VENDOR_a".to_owned()));
+        assert!(export
+            .unverified_extensions
+            .contains(&"VENDOR_b".to_owned()));
+        let reread = parse(&export.bytes, ValidationProfile::Gltf20).unwrap();
+        assert_eq!(reread.resources.buffers, [vec![1, 2, 3, 4, 5, 6, 7, 8]]);
+
+        // A single buffer merges nothing, so there is nothing to vouch for.
+        let single = br#"{"asset":{"version":"2.0"},"extensionsUsed":["VENDOR_a"],
+            "extensions":{"VENDOR_a":{}},
+            "buffers":[{"byteLength":4,"uri":"data:application/octet-stream;base64,AQIDBA=="}]}"#;
+        let import = parse(single, ValidationProfile::Gltf20).unwrap();
+        let export = import
+            .to_bytes_with_options(crate::OutputFormat::GlbV2, &allow)
+            .unwrap();
+        assert!(export.unverified_extensions.is_empty());
+
+        // An extension on a buffer object would be dropped with it.
+        let json = two_buffers(
+            "",
+            r#""VENDOR_a","VENDOR_b","VENDOR_buffer_tag""#,
+            r#","extensions":{"VENDOR_buffer_tag":{}}"#,
+        );
+        let import = parse(json.as_bytes(), ValidationProfile::Gltf20).unwrap();
+        assert!(matches!(
+            import.to_bytes_with_options(crate::OutputFormat::GlbV2, &allow),
+            Err(Error::Extension(message)) if message.contains("VENDOR_buffer_tag")
+        ));
+    }
+
+    /// glTF 2.1 lets each buffer name its own GLB chunk, so a version 3
+    /// container needs no merge: indices, offsets and every buffer object's
+    /// members stay as they were, whatever extensions the document carries.
+    #[test]
+    fn glb_v3_keeps_each_buffer_of_a_2_1_document_in_its_own_chunk() {
+        let json = br#"{"asset":{"version":"2.1"},
+            "extensionsUsed":["VENDOR_a","VENDOR_buffer_tag"],
+            "extensions":{"VENDOR_a":{"buffer":1}},
+            "buffers":[
+                {"byteLength":3,"uri":"data:application/octet-stream;base64,AQID","name":"first"},
+                {"byteLength":5,"uri":"data:application/octet-stream;base64,BAUGBwg=",
+                    "extensions":{"VENDOR_buffer_tag":{"flag":true}}},
+                {"byteLength":2,"uri":"data:application/octet-stream;base64,CQo="}
+            ],
+            "bufferViews":[
+                {"buffer":0,"byteLength":3},
+                {"buffer":1,"byteOffset":1,"byteLength":4},
+                {"buffer":2,"byteLength":2}
+            ]}"#;
+        let import = parse(json, ValidationProfile::Gltf21Draft).unwrap();
+        assert!(import.to_bytes(crate::OutputFormat::GlbV2).is_err());
+        let glb = import.to_bytes(crate::OutputFormat::GlbV3).unwrap();
+
+        let reader = crate::container::GlbRangeReader::open(std::io::Cursor::new(&glb)).unwrap();
+        let chunks = &reader.layout().chunks;
+        assert_eq!(chunks.len(), 4);
+        assert!(chunks.iter().all(|chunk| chunk.offset % 8 == 0));
+
+        let reread = parse(&glb, ValidationProfile::Gltf21Draft).unwrap();
+        assert_eq!(
+            reread.resources.buffers,
+            [vec![1, 2, 3], vec![4, 5, 6, 7, 8], vec![9, 10]]
+        );
+        let root = reread.document().as_value();
+        for index in 0..3 {
+            assert_eq!(
+                root["buffers"][index]["chunk"].as_u64(),
+                Some(index as u64 + 1)
+            );
+            assert!(root["buffers"][index].get("uri").is_none());
+        }
+        assert_eq!(root["buffers"][0]["name"].as_str(), Some("first"));
+        assert_eq!(
+            root["buffers"][1]["extensions"]["VENDOR_buffer_tag"]["flag"],
+            Value::Bool(true)
+        );
+        assert_eq!(root["bufferViews"][1]["buffer"].as_u64(), Some(1));
+        assert_eq!(root["bufferViews"][1]["byteOffset"].as_u64(), Some(1));
+        assert_eq!(root["extensions"]["VENDOR_a"]["buffer"].as_u64(), Some(1));
+
+        // A 2.0 document has no `buffer.chunk`, so version 3 merges as before.
+        let json_2_0 = br#"{"asset":{"version":"2.0"},
+            "buffers":[
+                {"byteLength":3,"uri":"data:application/octet-stream;base64,AQID"},
+                {"byteLength":2,"uri":"data:application/octet-stream;base64,CQo="}
+            ]}"#;
+        let import = parse(json_2_0, ValidationProfile::Gltf20).unwrap();
+        let glb = import.to_bytes(crate::OutputFormat::GlbV3).unwrap();
+        let reread = parse(&glb, ValidationProfile::Gltf20).unwrap();
+        assert_eq!(reread.resources.buffers, [vec![1, 2, 3, 0, 9, 10]]);
+    }
+
     #[test]
     fn glb_export_preserves_metadata_on_a_single_buffer() {
         let json = br#"{"asset":{"version":"2.1"},
@@ -2770,10 +3140,12 @@ mod tests {
 
     #[cfg(feature = "write")]
     #[test]
-    fn embed_images_in_place_exports_glb_with_known_non_buffer_extension() {
+    fn embed_images_in_place_exports_glb_with_unregistered_extension() {
+        // Embedding into the existing buffer leaves nothing to merge, so an
+        // extension GLB export cannot vouch for does not block it.
         let json = br#"{"asset":{"version":"2.0"},
-            "extensionsUsed":["KHR_materials_unlit"],
-            "materials":[{"extensions":{"KHR_materials_unlit":{}}}],
+            "extensionsUsed":["VENDOR_metadata"],
+            "extensions":{"VENDOR_metadata":{"author":"test"}},
             "buffers":[{"byteLength":4,"uri":"data:application/octet-stream;base64,AQIDBA=="}],
             "bufferViews":[{"buffer":0,"byteLength":4}],
             "images":[{"uri":"data:image/jpeg;base64,/9j/AA=="}]}"#;
@@ -2786,8 +3158,63 @@ mod tests {
         );
         let glb = import.to_bytes(crate::OutputFormat::GlbV2).unwrap();
         let reread = parse(&glb, ValidationProfile::Gltf20).unwrap();
-        assert!(reread.document().as_value()["materials"][0]["extensions"]
-            .get("KHR_materials_unlit")
-            .is_some());
+        assert_eq!(
+            reread.document().as_value()["extensions"]["VENDOR_metadata"]["author"].as_str(),
+            Some("test")
+        );
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn embed_images_in_place_adds_a_buffer_when_the_first_one_has_an_extension() {
+        let json = br#"{"asset":{"version":"2.0"},
+            "extensionsUsed":["VENDOR_buffer_tag"],
+            "buffers":[{"byteLength":4,"uri":"data:application/octet-stream;base64,AQIDBA==",
+                "extensions":{"VENDOR_buffer_tag":{"flag":true}}}],
+            "bufferViews":[{"buffer":0,"byteLength":4}],
+            "images":[{"uri":"data:image/jpeg;base64,/9j/AA=="}]}"#;
+        let mut import = parse(json, ValidationProfile::Gltf20).unwrap();
+        import
+            .embed_images_in_place(None, &ResourceLimits::default())
+            .unwrap();
+        let root = import.document().as_value();
+        assert_eq!(
+            import.resources.buffers,
+            [vec![1, 2, 3, 4], vec![0xFF, 0xD8, 0xFF, 0]]
+        );
+        assert!(root["buffers"][0]["uri"].as_str().is_some());
+        assert_eq!(root["bufferViews"][1]["buffer"].as_u64(), Some(1));
+        assert_eq!(root["bufferViews"][1]["byteOffset"].as_u64(), Some(0));
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn embed_images_in_place_takes_mime_type_from_the_signature() {
+        // A `data:` URI labelled `application/octet-stream` holding a PNG: the
+        // label is no image media type, the bytes say what the image is.
+        let json = br#"{"asset":{"version":"2.0"},
+            "images":[
+                {"uri":"data:application/octet-stream;base64,iVBORw0KGgo="},
+                {"uri":"data:image/webp;base64,AAAA"},
+                {"uri":"data:application/octet-stream;base64,AAAA"}
+            ]}"#;
+        let mut import = parse(json, ValidationProfile::Gltf20).unwrap();
+        // The third is neither signed nor labelled as an image.
+        assert!(matches!(
+            import.embed_images_in_place(None, &ResourceLimits::default()),
+            Err(Error::Extension(message)) if message.contains("images[2]")
+        ));
+        let json = br#"{"asset":{"version":"2.0"},
+            "images":[
+                {"uri":"data:application/octet-stream;base64,iVBORw0KGgo="},
+                {"uri":"data:image/webp;base64,AAAA"}
+            ]}"#;
+        let mut import = parse(json, ValidationProfile::Gltf20).unwrap();
+        import
+            .embed_images_in_place(None, &ResourceLimits::default())
+            .unwrap();
+        let images = &import.document().as_value()["images"];
+        assert_eq!(images[0]["mimeType"].as_str(), Some("image/png"));
+        assert_eq!(images[1]["mimeType"].as_str(), Some("image/webp"));
     }
 }

@@ -107,6 +107,19 @@ pub const BINARY_FREE_EXTENSIONS: &[&str] = &[
     // variants[] are root arrays this crate never compacts.
     "KHR_lights_punctual",
     "KHR_materials_variants",
+    // Image-based lights: a root `lights[]` of rotations, intensities, inline
+    // irradiance coefficients and `specularImages` indices into `images[]`;
+    // a scene names one light by index.
+    "EXT_lights_image_based",
+    // Metadata packets: a root `packets[]` of JSON-LD, and a `packet` index
+    // into it on whichever object the packet describes.
+    "KHR_xmp_json_ld",
+    // Level-of-detail chains: `ids` on a node name other nodes, on a material
+    // other materials.
+    "MSFT_lod",
+    // An alternate DDS `source` on a texture, an `images[]` index like the
+    // other texture-source extensions above.
+    "MSFT_texture_dds",
     // A permission rather than a payload: it widens the component types an
     // accessor may use, and names none of them.
     "KHR_mesh_quantization",

@@ -16,7 +16,7 @@ dependency update.
 | glTF 2.0 core | Supported | Lossless JSON document, typed root views, resources, accessors, scenes, animations, skins and materials. Complete cross-reference validation is available with `strict-validation`. |
 | Unknown JSON and extensions | Supported | Unknown properties, `extras`, number lexemes and unregistered extension payloads survive parse/edit/write. Untouched JSON is returned byte-for-byte. |
 | GLB v2 | Supported | Read, write and validation. |
-| GLB v3 draft | Supported | Chunk headers carry `type`, `encoding`, and a 63-bit length in a `u64` field. Chunk starts are aligned to eight bytes; inter-chunk padding is outside the payload length. Import resolves `buffer.chunk` to any plain chunk type and reads the declared buffer prefix. Inspection exposes encoded chunks, while loading their payload requires a known encoding. Writing consolidates buffers into one BIN chunk, explicitly referenced by glTF 2.1 output. |
+| GLB v3 draft | Supported | Chunk headers carry `type`, `encoding`, and a 63-bit length in a `u64` field. Chunk starts are aligned to eight bytes; inter-chunk padding is outside the payload length. Import resolves `buffer.chunk` to any plain chunk type and reads the declared buffer prefix. Inspection exposes encoded chunks, while loading their payload requires a known encoding. Writing a glTF 2.1 document gives each buffer a BIN chunk of its own, named by its `chunk`, so no buffer index moves; a 2.0 document has no `buffer.chunk`, and its buffers are consolidated into one BIN chunk. |
 | Unified `files` references | Supported | URI and buffer-view payloads, `aliases` that redirect the URIs of a nested file, explicit loading, quotas, provenance, chain-depth limits and cycle rejection. |
 | External assets | Supported | Typed references and explicit loading, with glTF MIME types checked under `strict-validation`. The caller composes scenes. |
 | Shapes | Partial validation | Typed views and root references. Strict checks cover primitive shape parameters and the mesh index, single triangle primitive, and POSITION requirements of `mesh` and `convexMesh`. Geometric convexity, non-zero volume, outward winding, and morphed shape evaluation are caller responsibilities. |
@@ -66,7 +66,8 @@ inside JSON nobody has read produces a broken file rather than an honest error
 - **Binary-free** (`BINARY_FREE_EXTENSIONS`): the layered `KHR_materials_*`
   set, `KHR_texture_transform`, `KHR_lights_punctual`,
   `KHR_materials_variants`, `KHR_mesh_quantization`, `EXT_texture_webp`,
-  `KHR_texture_basisu`, `CESIUM_RTC`, `EXT_mesh_features` and
+  `KHR_texture_basisu`, `EXT_lights_image_based`, `KHR_xmp_json_ld`,
+  `MSFT_lod`, `MSFT_texture_dds`, `CESIUM_RTC`, `EXT_mesh_features` and
   `EXT_instance_features`. Each names no
   accessor and no buffer view, so there is nothing to keep alive and nothing
   to rewrite. `EXT_mesh_features` and `EXT_instance_features` belong here

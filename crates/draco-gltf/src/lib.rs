@@ -116,6 +116,34 @@ pub enum OutputFormat {
     GlbV3,
 }
 
+/// Choices for [`Import::to_bytes_with_options`].
+///
+/// Built from [`Default`] and then assigned field by field, so a field added
+/// later does not break the caller.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExportOptions {
+    /// Merge several buffers into one GLB BIN chunk even when the document
+    /// carries an extension this crate does not know, which could hold a raw
+    /// buffer index or offset the merge invalidates. Each such extension is
+    /// named in [`ExportOutput::unverified_extensions`]. Off by default: the
+    /// merge then refuses by name.
+    pub allow_unverified_extensions: bool,
+}
+
+/// What [`Import::to_bytes_with_options`] wrote.
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExportOutput {
+    /// The serialized container.
+    pub bytes: Vec<u8>,
+    /// Extensions a GLB buffer merge carried without knowing whether they
+    /// address buffers directly, in first-seen order. Empty unless
+    /// [`ExportOptions::allow_unverified_extensions`] was set and a merge
+    /// happened.
+    pub unverified_extensions: Vec<String>,
+}
+
 /// Errors returned by glTF parsing and Draco operations.
 #[derive(Debug, Error)]
 pub enum Error {

@@ -42,6 +42,18 @@ pub fn build_glb_from_json(
     bin: &[u8],
     format: GltfContainerFormat,
 ) -> Result<Vec<u8>> {
+    let bins: &[&[u8]] = if bin.is_empty() { &[] } else { &[bin] };
+    build_glb(json, bins, format)
+}
+
+/// Builds a draft GLB v3 container whose BIN chunks follow the JSON chunk in
+/// order, so `bins[i]` is chunk `i + 1`. An empty entry still takes its chunk
+/// index, as a zero-length chunk.
+pub(crate) fn build_glb_v3_from_chunks(json: &[u8], bins: &[&[u8]]) -> Result<Vec<u8>> {
+    build_glb(json, bins, GltfContainerFormat::GlbV3)
+}
+
+fn build_glb(json: &[u8], bins: &[&[u8]], format: GltfContainerFormat) -> Result<Vec<u8>> {
     if !matches!(
         format,
         GltfContainerFormat::GlbV2 | GltfContainerFormat::GlbV3
@@ -51,30 +63,40 @@ pub fn build_glb_from_json(
         ));
     }
     let v3 = format == GltfContainerFormat::GlbV3;
-    let json_length = if v3 {
-        json.len()
-    } else {
-        json.len().next_multiple_of(4)
-    };
-    let bin_length = if v3 {
-        bin.len()
-    } else {
-        bin.len().next_multiple_of(4)
-    };
-    // The first v3 payload starts aligned. Only the gap before a following
-    // chunk is padded, outside of the JSON payload's declared length.
-    let gap = if v3 && !bin.is_empty() {
-        (8 - json.len() % 8) % 8
-    } else {
-        0
+    if !v3 && bins.len() > 1 {
+        return Err(GltfError::InvalidGlb(
+            "GLB v2 holds at most one BIN chunk".into(),
+        ));
+    }
+    let chunks: Vec<(u32, &[u8])> = std::iter::once((GLB_CHUNK_JSON, json))
+        .chain(bins.iter().map(|bin| (GLB_CHUNK_BIN, *bin)))
+        .collect();
+    // Version 2 pads every chunk to four bytes inside its declared length,
+    // JSON with spaces and BIN with zeros. Version 3 declares the payload's
+    // own length: the first payload starts aligned, and only the gap before a
+    // following chunk is padded, outside the declared length, so that chunk
+    // starts on the next eight-byte boundary too.
+    let layout = |index: usize, bytes: &[u8]| -> (usize, usize) {
+        if !v3 {
+            (bytes.len().next_multiple_of(4), 0)
+        } else if index + 1 < chunks.len() {
+            (bytes.len(), (8 - bytes.len() % 8) % 8)
+        } else {
+            (bytes.len(), 0)
+        }
     };
     let header: usize = if v3 { 16 } else { 12 };
-    let chunk_header = if v3 { 16 } else { 8 };
-    let headers = header + chunk_header * if bin.is_empty() { 1 } else { 2 };
-    let total = headers
-        .checked_add(json_length)
-        .and_then(|length| length.checked_add(gap))
-        .and_then(|length| length.checked_add(bin_length))
+    let chunk_header: usize = if v3 { 16 } else { 8 };
+    let total = chunks
+        .iter()
+        .enumerate()
+        .try_fold(header, |total, (index, (_, bytes))| {
+            let (length, gap) = layout(index, bytes);
+            total
+                .checked_add(chunk_header)?
+                .checked_add(length)?
+                .checked_add(gap)
+        })
         .ok_or_else(|| GltfError::ResourceLimitExceeded("GLB length overflow".into()))?;
     if v3 && (total as u64) >> 63 != 0 {
         return Err(GltfError::ResourceLimitExceeded(
@@ -95,13 +117,8 @@ pub fn build_glb_from_json(
                 .to_le_bytes(),
         );
     }
-    for (kind, bytes, length) in [
-        (GLB_CHUNK_JSON, json, json_length),
-        (GLB_CHUNK_BIN, bin, bin_length),
-    ] {
-        if kind == GLB_CHUNK_BIN && bytes.is_empty() {
-            continue;
-        }
+    for (index, &(kind, bytes)) in chunks.iter().enumerate() {
+        let (length, gap) = layout(index, bytes);
         if v3 {
             out.extend_from_slice(&kind.to_le_bytes());
             out.extend_from_slice(&0u32.to_le_bytes());
@@ -117,17 +134,14 @@ pub fn build_glb_from_json(
             out.extend_from_slice(&kind.to_le_bytes());
         }
         out.extend_from_slice(bytes);
-        let (padding, fill) = if kind == GLB_CHUNK_JSON {
-            if v3 {
-                (gap, 0)
-            } else {
-                (length - bytes.len(), b' ')
-            }
+        let fill = if kind == GLB_CHUNK_JSON && !v3 {
+            b' '
         } else {
-            (length - bytes.len(), 0)
+            0
         };
-        out.resize(out.len() + padding, fill);
+        out.resize(out.len() + (length - bytes.len()) + gap, fill);
     }
+    debug_assert_eq!(out.len(), total);
     Ok(out)
 }
 
