@@ -8,6 +8,12 @@ has changed in them; each package version has a section of its own.
 
 ## Unreleased
 
+- `GltfAsset.glbExport(version, allowUnverifiedExtensions)` returns a
+  `GlbExport` whose `bytes()` is the container and `unverifiedExtensions()`
+  names the extensions a buffer merge carried without verifying them. The
+  converter's glTF document route uses it, so a multi-buffer `.gltf` with a
+  vendor extension exports as GLB with a warning naming that extension
+  instead of failing. `glb(version)` still refuses such a merge.
 - `@draco-rust/gltf/writer` `compressPrimitive` accepts `compress_splats`, which
   compresses a `POINTS` primitive declaring `KHR_gaussian_splatting` under the
   experimental nested `TEST_gaussian_splatting_compression_draco` extension

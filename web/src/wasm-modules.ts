@@ -42,11 +42,24 @@ export interface PackedGeometry {
   indexSourceAccessor(): number;
 }
 
+export interface GlbExport {
+  free(): void;
+  bytes(): Uint8Array;
+  /** Extensions merged without knowing whether they address a buffer. */
+  unverifiedExtensions(): string[];
+}
+
 export interface GltfAsset {
   free(): void;
   validate(validationProfile: string): void;
   /** Serializes the document as a GLB container of the given version. */
   glb(version: number): Uint8Array;
+  /**
+   * Like `glb`, and with `allowUnverifiedExtensions` merges several buffers
+   * into one BIN chunk past extensions the build does not know, naming them
+   * in the result instead of refusing.
+   */
+  glbExport(version: number, allowUnverifiedExtensions: boolean): GlbExport;
   json(): Uint8Array;
   minifiedJson(): Uint8Array;
   meshCount(): number;

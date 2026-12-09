@@ -55,6 +55,27 @@ pub struct GltfBundle {
     inner: draco_gltf::GltfOutput,
 }
 
+/// A serialized container and the extensions it carried on trust.
+#[wasm_bindgen]
+pub struct GlbExport {
+    inner: draco_gltf::ExportOutput,
+}
+
+#[wasm_bindgen]
+impl GlbExport {
+    /// The GLB container.
+    pub fn bytes(&self) -> Vec<u8> {
+        self.inner.bytes.clone()
+    }
+
+    /// Extensions merged into one BIN chunk without knowing whether they
+    /// address a buffer directly, in first-seen order.
+    #[wasm_bindgen(js_name = unverifiedExtensions)]
+    pub fn unverified_extensions(&self) -> Vec<String> {
+        self.inner.unverified_extensions.clone()
+    }
+}
+
 #[derive(Clone, Default)]
 struct BrowserResourceResolver(BTreeMap<String, Vec<u8>>);
 
@@ -839,6 +860,29 @@ impl GltfAsset {
             _ => return Err(JsValue::from_str("GLB version must be 2 or 3")),
         };
         self.import.to_bytes(output).map_err(wasm_error)
+    }
+
+    /// Serializes a GLB version 2 or 3 container like `glb`, and with
+    /// `allowUnverifiedExtensions` merges several buffers into one BIN chunk
+    /// even past extensions this build does not know, naming them in the
+    /// result instead of refusing.
+    #[wasm_bindgen(js_name = glbExport)]
+    pub fn glb_export(
+        &self,
+        version: u32,
+        allow_unverified_extensions: bool,
+    ) -> Result<GlbExport, JsValue> {
+        let output = match version {
+            2 => OutputFormat::GlbV2,
+            3 => OutputFormat::GlbV3,
+            _ => return Err(JsValue::from_str("GLB version must be 2 or 3")),
+        };
+        let mut options = draco_gltf::ExportOptions::default();
+        options.allow_unverified_extensions = allow_unverified_extensions;
+        self.import
+            .to_bytes_with_options(output, &options)
+            .map(|inner| GlbExport { inner })
+            .map_err(wasm_error)
     }
 
     /// Strictly validates the asset with the selected glTF profile.

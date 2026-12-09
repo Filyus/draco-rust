@@ -234,4 +234,36 @@ const bundle = document.gltfBundle();
 if (bundle.resourceCount() !== 1 || bundle.resourceBytes(0).length === 0) {
   throw new Error('glTF JSON bundle is incomplete');
 }
+
+// Two buffers and an extension the library does not know: `glb` refuses the
+// merge, `glbExport` with the opt-in merges and names what it took on trust.
+const twoBuffers = new TextEncoder().encode(JSON.stringify({
+  asset: { version: '2.0' },
+  extensionsUsed: ['VENDOR_tag'],
+  extensions: { VENDOR_tag: {} },
+  buffers: [
+    { byteLength: 4, uri: 'data:application/octet-stream;base64,AQIDBA==' },
+    { byteLength: 4, uri: 'data:application/octet-stream;base64,BQYHCA==' },
+  ],
+  bufferViews: [{ buffer: 0, byteLength: 4 }, { buffer: 1, byteLength: 4 }],
+}));
+const vendorAsset = new api.GltfAsset(twoBuffers, '2.0');
+let refused = false;
+try {
+  vendorAsset.glb(2);
+} catch (error) {
+  refused = String(error).includes('VENDOR_tag');
+}
+if (!refused) throw new Error('glb(2) must refuse an unverified merge by name');
+const merged = vendorAsset.glbExport(2, true);
+const unverified = merged.unverifiedExtensions();
+if (unverified.length !== 1 || unverified[0] !== 'VENDOR_tag') {
+  throw new Error(`glbExport must name VENDOR_tag, got ${JSON.stringify(unverified)}`);
+}
+const mergedValidation = await validateBytes(merged.bytes(), { uri: 'merged.glb' });
+if (mergedValidation.issues.numErrors !== 0) {
+  throw new Error(`merged GLB is invalid: ${JSON.stringify(mergedValidation.issues.messages)}`);
+}
+merged.free();
+vendorAsset.free();
 console.log(`glTF ${draco ? 'Draco' : 'raw'} writer smoke passed`);

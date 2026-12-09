@@ -9,6 +9,7 @@ import { glbToEmbeddedGltf, serializeSceneDocumentToGlb } from '../scene-documen
 import type { FbxSceneData, LoadedFile } from './state.ts';
 import { modules, state } from './state.ts';
 import { SPLAT_BUDGET, isSplatPly, splatBitsFor } from '../splat.ts';
+import type { GltfAsset } from '../wasm-modules.ts';
 
 /**
  * Which route a loaded file takes to a downloadable one, and what that route
@@ -343,7 +344,8 @@ function compressGlb(glb: Uint8Array, settings: DracoPassSettings, warnings: str
  * compressed, so routing this through it would silently decompress the asset
  * and drop everything above with it.
  *
- * It reports no warnings for the same reason: it loses nothing.
+ * It reports a warning only when a GLB merges several buffers past an
+ * extension the library cannot vouch for; see `mergedGlb`.
  */
 export function exportGltfDocument(settings: ExportSettings): ExportOutcome {
   const { format, useDraco, encodingSpeed, encodingMethod } = settings;
@@ -375,16 +377,17 @@ export function exportGltfDocument(settings: ExportSettings): ExportOutcome {
       : null;
 
     if (format === 'glb') {
+      const warnings: string[] = [];
       return {
         result: {
           success: true,
-          bytes: asset.glb(2),
+          bytes: mergedGlb(asset, warnings),
           draco_stats: dracoStats,
           message: useDraco
             ? 'Document compressed with Draco and exported as GLB'
             : 'Document packaged and exported as GLB',
         },
-        warnings: [],
+        warnings,
       };
     }
     if (format === 'gltf' && state.currentFileType === 'gltf' && !useDraco) {
@@ -403,19 +406,47 @@ export function exportGltfDocument(settings: ExportSettings): ExportOutcome {
     if (format === 'gltf') {
       // A GLB source, or a compressed one: the buffer is a chunk rather than a
       // file beside the JSON, so it is embedded rather than refused.
+      const warnings: string[] = [];
       return {
         result: {
           success: true,
-          ...gltfText(glbToEmbeddedGltf(asset.glb(2))),
+          ...gltfText(glbToEmbeddedGltf(mergedGlb(asset, warnings))),
           draco_stats: dracoStats,
           message: 'Exported as JSON glTF with its binary embedded',
         },
-        warnings: [],
+        warnings,
       };
     }
     throw new Error(`Document export to ${format.toUpperCase()} is not supported`);
   } finally {
     asset.free();
+  }
+}
+
+/**
+ * The asset as a GLB v2, its buffers merged into the one BIN chunk.
+ *
+ * The library refuses that merge when the document carries an extension it
+ * does not know, since one could address a buffer by raw index; none in the
+ * Khronos registry besides meshopt does, which the library rebases itself. A
+ * converter that refused every vendor extension would refuse files every
+ * other tool converts, so this one merges and says which extensions it took
+ * on trust. An extension on a buffer object still refuses: the merge would
+ * certainly drop it.
+ */
+function mergedGlb(asset: GltfAsset, warnings: string[]): Uint8Array {
+  const exported = asset.glbExport(2, true);
+  try {
+    const unverified = exported.unverifiedExtensions();
+    if (unverified.length > 0) {
+      warnings.push(
+        `Merged the buffers into one GLB without verifying ${unverified.join(', ')}: ` +
+          'an extension this converter does not know could refer to a buffer by index',
+      );
+    }
+    return exported.bytes();
+  } finally {
+    exported.free();
   }
 }
 
