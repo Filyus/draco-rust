@@ -666,6 +666,29 @@ fn import_materializes_uint64_sparse_indices() {
     );
 }
 
+/// An accessor may have a component type or a type an extension defines, in
+/// a document that declares one; the specification's own tables apply
+/// otherwise.
+#[cfg(feature = "strict-validation")]
+#[test]
+fn import_accepts_extension_accessor_types() {
+    let input = |extensions: &str, component: u32, kind: &str| {
+        format!(
+            r#"{{"asset":{{"version":"2.0"}}{extensions},
+            "buffers":[{{"byteLength":8,"uri":"data:application/octet-stream;base64,AAAAAAAAAAA="}}],
+            "bufferViews":[{{"buffer":0,"byteLength":8}}],
+            "accessors":[{{"bufferView":0,"componentType":{component},"type":"{kind}","count":1}}]}}"#
+        )
+    };
+    let used = r#","extensionsUsed":["VENDOR_types"]"#;
+    for profile in [ValidationProfile::Gltf20, ValidationProfile::Gltf21Draft] {
+        parse(input(used, 9999, "SCALAR").as_bytes(), profile).unwrap();
+        parse(input(used, 5126, "VENDOR_X").as_bytes(), profile).unwrap();
+        assert!(parse(input("", 9999, "SCALAR").as_bytes(), profile).is_err());
+        assert!(parse(input("", 5126, "VENDOR_X").as_bytes(), profile).is_err());
+    }
+}
+
 /// An animation sampler may name a custom interpolation, as both schemas
 /// allow, but not one that is no string.
 #[cfg(feature = "strict-validation")]

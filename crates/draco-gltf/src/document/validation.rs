@@ -58,6 +58,10 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
         }
         check(value, field, target)
     };
+    let custom_types = root
+        .get("extensionsUsed")
+        .and_then(JsonRef::as_array)
+        .is_some_and(|extensions| !extensions.is_empty());
     let views = root.get("bufferViews").and_then(JsonRef::as_array);
     for view in views.unwrap_or_default() {
         check(view, "buffer", "buffers")?;
@@ -72,109 +76,124 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
             .get("componentType")
             .and_then(JsonRef::as_u64)
             .ok_or_else(|| Error::Validation(vec!["accessor componentType is missing".into()]))?;
-        let component = ComponentType::from_gltf(component).ok_or_else(|| {
-            Error::Validation(vec![format!(
-                "unsupported accessor componentType {component}"
-            )])
-        })?;
-        if !crate::attribute_rules::accessor_component_type(component, version_2_1) {
-            return Err(Error::Validation(vec![format!(
-                "accessor componentType {component:?} is not permitted by {profile:?}"
-            )]));
-        }
-        if let Some(normalized) = accessor.get("normalized") {
-            let valid = match normalized.as_bool() {
-                Some(false) => true,
-                Some(true) => matches!(
-                    component,
-                    ComponentType::I8 | ComponentType::U8 | ComponentType::I16 | ComponentType::U16
-                ),
-                None => false,
-            };
-            if !valid {
+        // Component types and accessor types beyond the specification's
+        // tables "MAY be added by extensions", so a document that declares an
+        // extension may use one; the checks that need a known type are left
+        // to whatever reads it.
+        let component = match ComponentType::from_gltf(component) {
+            Some(component) => Some(component),
+            None if custom_types => None,
+            None => {
                 return Err(Error::Validation(vec![format!(
-                    "accessor normalized is invalid for {component:?}"
-                )]));
-            }
-        }
-        // An accessor's offset into its view, the view's offset into its
-        // buffer and the view's stride are multiples of the component size;
-        // it matters most for the 8-byte components of glTF 2.1, which a
-        // reader cannot load in place otherwise.
-        let width = component.byte_width() as u64;
-        let view = accessor
-            .get("bufferView")
-            .and_then(JsonRef::as_u64)
-            .and_then(|index| usize::try_from(index).ok())
-            .and_then(|index| views?.get(index));
-        for (owner, field) in [(Some(accessor), "byteOffset")].into_iter().chain(
-            [view]
-                .into_iter()
-                .flat_map(|view| [(view, "byteOffset"), (view, "byteStride")]),
-        ) {
-            if owner
-                .and_then(|owner| owner.get(field))
-                .and_then(JsonRef::as_u64)
-                .is_some_and(|value| value % width != 0)
-            {
-                return Err(Error::Validation(vec![format!(
-                    "accessor of {component:?} components has a {field} that is not a multiple \
-                     of {width}"
-                )]));
-            }
-        }
-        // Sparse values align to the component size, sparse indices to their
-        // own, both within their view and the view within its buffer.
-        // The indices are of an unsigned integer type, `uint64` among them in
-        // glTF 2.1.
-        let sparse = accessor.get("sparse");
-        let index_width = match sparse
-            .and_then(|sparse| sparse.get("indices")?.get("componentType"))
-            .map(|component| component.as_u64())
-        {
-            None => None,
-            Some(Some(5121)) => Some(1),
-            Some(Some(5123)) => Some(2),
-            Some(Some(5125)) => Some(4),
-            Some(Some(5135)) if version_2_1 => Some(8),
-            Some(component) => {
-                return Err(Error::Validation(vec![format!(
-                    "sparse indices componentType {} is not an unsigned integer type {profile:?} \
-                     permits",
-                    component.map_or_else(|| "of a non-integer".into(), |code| code.to_string())
+                    "unsupported accessor componentType {component}"
                 )]));
             }
         };
-        for (name, width) in [("indices", index_width), ("values", Some(width))] {
-            let (Some(part), Some(width)) = (sparse.and_then(|sparse| sparse.get(name)), width)
-            else {
-                continue;
-            };
-            let view = part
+        if let Some(component) = component {
+            if !crate::attribute_rules::accessor_component_type(component, version_2_1) {
+                return Err(Error::Validation(vec![format!(
+                    "accessor componentType {component:?} is not permitted by {profile:?}"
+                )]));
+            }
+            if let Some(normalized) = accessor.get("normalized") {
+                let valid = match normalized.as_bool() {
+                    Some(false) => true,
+                    Some(true) => matches!(
+                        component,
+                        ComponentType::I8
+                            | ComponentType::U8
+                            | ComponentType::I16
+                            | ComponentType::U16
+                    ),
+                    None => false,
+                };
+                if !valid {
+                    return Err(Error::Validation(vec![format!(
+                        "accessor normalized is invalid for {component:?}"
+                    )]));
+                }
+            }
+            // An accessor's offset into its view, the view's offset into its
+            // buffer and the view's stride are multiples of the component size;
+            // it matters most for the 8-byte components of glTF 2.1, which a
+            // reader cannot load in place otherwise.
+            let width = component.byte_width() as u64;
+            let view = accessor
                 .get("bufferView")
                 .and_then(JsonRef::as_u64)
                 .and_then(|index| usize::try_from(index).ok())
                 .and_then(|index| views?.get(index));
-            if [Some(part), view].into_iter().any(|owner| {
-                owner
-                    .and_then(|owner| owner.get("byteOffset"))
+            for (owner, field) in [(Some(accessor), "byteOffset")].into_iter().chain(
+                [view]
+                    .into_iter()
+                    .flat_map(|view| [(view, "byteOffset"), (view, "byteStride")]),
+            ) {
+                if owner
+                    .and_then(|owner| owner.get(field))
                     .and_then(JsonRef::as_u64)
                     .is_some_and(|value| value % width != 0)
-            }) {
-                return Err(Error::Validation(vec![format!(
-                    "sparse {name} of a {component:?} accessor have a byteOffset that is not \
-                     a multiple of {width}"
+                {
+                    return Err(Error::Validation(vec![format!(
+                    "accessor of {component:?} components has a {field} that is not a multiple \
+                     of {width}"
                 )]));
+                }
+            }
+            // Sparse values align to the component size, sparse indices to their
+            // own, both within their view and the view within its buffer.
+            // The indices are of an unsigned integer type, `uint64` among them in
+            // glTF 2.1.
+            let sparse = accessor.get("sparse");
+            let index_width = match sparse
+                .and_then(|sparse| sparse.get("indices")?.get("componentType"))
+                .map(|component| component.as_u64())
+            {
+                None => None,
+                Some(Some(5121)) => Some(1),
+                Some(Some(5123)) => Some(2),
+                Some(Some(5125)) => Some(4),
+                Some(Some(5135)) if version_2_1 => Some(8),
+                Some(component) => {
+                    return Err(Error::Validation(vec![format!(
+                    "sparse indices componentType {} is not an unsigned integer type {profile:?} \
+                     permits",
+                    component.map_or_else(|| "of a non-integer".into(), |code| code.to_string())
+                )]));
+                }
+            };
+            for (name, width) in [("indices", index_width), ("values", Some(width))] {
+                let (Some(part), Some(width)) = (sparse.and_then(|sparse| sparse.get(name)), width)
+                else {
+                    continue;
+                };
+                let view = part
+                    .get("bufferView")
+                    .and_then(JsonRef::as_u64)
+                    .and_then(|index| usize::try_from(index).ok())
+                    .and_then(|index| views?.get(index));
+                if [Some(part), view].into_iter().any(|owner| {
+                    owner
+                        .and_then(|owner| owner.get("byteOffset"))
+                        .and_then(JsonRef::as_u64)
+                        .is_some_and(|value| value % width != 0)
+                }) {
+                    return Err(Error::Validation(vec![format!(
+                        "sparse {name} of a {component:?} accessor have a byteOffset that is not \
+                     a multiple of {width}"
+                    )]));
+                }
             }
         }
         let kind = accessor
             .get("type")
             .and_then(JsonRef::as_str)
             .ok_or_else(|| Error::Validation(vec!["accessor type is missing".into()]))?;
-        if !matches!(
-            kind,
-            "SCALAR" | "VEC2" | "VEC3" | "VEC4" | "MAT2" | "MAT3" | "MAT4"
-        ) {
+        if !custom_types
+            && !matches!(
+                kind,
+                "SCALAR" | "VEC2" | "VEC3" | "VEC4" | "MAT2" | "MAT3" | "MAT4"
+            )
+        {
             return Err(Error::Validation(vec![format!(
                 "unsupported accessor type {kind:?}"
             )]));

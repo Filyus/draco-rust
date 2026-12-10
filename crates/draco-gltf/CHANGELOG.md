@@ -182,6 +182,10 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - The nine-digit limit on attribute indices applies under both profiles.
   - Scene nodes, node children, skin joints and the extension lists may not
     repeat an element, under either profile, as glTF 2.0.2 also requires.
+- **Extension accessor types are accepted.** Strict validation refused an
+  accessor `componentType` or `type` outside the specification's tables,
+  which glTF 2.0 and 2.1 let extensions add. A document that declares an
+  extension may now use one; reading such an accessor still refuses.
 - **Integers may be written as decimals.** An index, count, length or other
   integer property written with a zero fraction or in exponent notation, as
   `5126.0` or `3e0`, reads as the integer it is, as glTF 2.0 and 2.1 allow;
