@@ -7,6 +7,8 @@ use std::slice;
 
 mod tape;
 
+#[cfg(feature = "strict-validation")]
+pub(crate) use tape::PointerResolver;
 pub use tape::{JsonArray, JsonIndex, JsonItems, JsonMembers, JsonObject, JsonRef};
 pub(crate) use tape::{Patches, Tape};
 

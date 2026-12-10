@@ -1036,6 +1036,7 @@ fn validate_unique_ids(root: JsonRef<'_>) -> Result<()> {
         return Err(Error::Validation(vec!["uniqueIds is empty".into()]));
     }
     let mut seen = BTreeSet::new();
+    let mut resolver = crate::json::PointerResolver::new(root);
     for (uid, entry) in entries.iter() {
         if uid.is_empty() || uid.chars().any(reserved_in_unique_id) {
             return Err(Error::Validation(vec![format!(
@@ -1061,7 +1062,7 @@ fn validate_unique_ids(root: JsonRef<'_>) -> Result<()> {
                 "unique ID {uid:?} pointer {pointer:?} is not a JSON pointer outside uniqueIds"
             )]));
         }
-        if root.pointer(pointer).is_none() {
+        if resolver.resolve(pointer).is_none() {
             return Err(Error::Validation(vec![format!(
                 "unique ID {uid:?} pointer {pointer:?} names nothing in the document"
             )]));

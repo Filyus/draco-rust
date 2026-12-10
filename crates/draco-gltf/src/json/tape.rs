@@ -434,19 +434,25 @@ impl<'a> JsonRef<'a> {
         for token in pointer.strip_prefix('/')?.split('/') {
             let token = unescape_pointer_token(token)?;
             value = if value.is_array() {
-                let digits = token.as_bytes();
-                let canonical = !digits.is_empty()
-                    && digits.iter().all(u8::is_ascii_digit)
-                    && (digits.len() == 1 || digits[0] != b'0');
-                if !canonical {
-                    return None;
-                }
-                value.as_array()?.get(token.parse().ok()?)?
+                value.pointer_item(&token)?
             } else {
                 value.get(&token)?
             };
         }
         Some(value)
+    }
+
+    /// The array item a JSON pointer token names: a decimal position without
+    /// a leading zero.
+    fn pointer_item(self, token: &str) -> Option<JsonRef<'a>> {
+        let digits = token.as_bytes();
+        let canonical = !digits.is_empty()
+            && digits.iter().all(u8::is_ascii_digit)
+            && (digits.len() == 1 || digits[0] != b'0');
+        if !canonical {
+            return None;
+        }
+        self.as_array()?.get(token.parse().ok()?)
     }
     /// Copies this value out as an owned tree.
     pub fn to_value(self) -> Value {
@@ -726,6 +732,60 @@ impl Default for JsonObject<'_> {
             first: 0,
             len: 0,
         }
+    }
+}
+
+/// Resolves many JSON pointers against one document as
+/// [`JsonRef::pointer`] does, indexing the members of each large object it
+/// passes through the first time, so that `n` pointers into an object of `n`
+/// members cost `O(n)` rather than the `O(n²)` of a member scan per pointer.
+#[cfg(feature = "strict-validation")]
+pub(crate) struct PointerResolver<'a> {
+    root: JsonRef<'a>,
+    /// Members by key, first occurrence kept as [`JsonObject::get`] finds it,
+    /// for each object indexed so far, keyed by its position on the tape.
+    objects: std::collections::HashMap<u32, std::collections::HashMap<&'a str, JsonRef<'a>>>,
+}
+
+#[cfg(feature = "strict-validation")]
+impl<'a> PointerResolver<'a> {
+    /// Below this many members a scan is as cheap as building an index.
+    const INDEXED_MEMBERS: usize = 16;
+
+    pub(crate) fn new(root: JsonRef<'a>) -> Self {
+        Self {
+            root,
+            objects: std::collections::HashMap::new(),
+        }
+    }
+
+    /// What `pointer` names, as [`JsonRef::pointer`] on the root says.
+    pub(crate) fn resolve(&mut self, pointer: &str) -> Option<JsonRef<'a>> {
+        if pointer.is_empty() {
+            return Some(self.root);
+        }
+        let mut value = self.root;
+        for token in pointer.strip_prefix('/')?.split('/') {
+            let token = unescape_pointer_token(token)?;
+            value = if value.is_array() {
+                value.pointer_item(&token)?
+            } else {
+                let object = value.as_object()?;
+                if object.len() < Self::INDEXED_MEMBERS {
+                    object.get(&token)?
+                } else {
+                    let members = self.objects.entry(value.index).or_insert_with(|| {
+                        let mut members = std::collections::HashMap::with_capacity(object.len());
+                        for (key, member) in object.iter() {
+                            members.entry(key).or_insert(member);
+                        }
+                        members
+                    });
+                    *members.get(token.as_ref())?
+                }
+            };
+        }
+        Some(value)
     }
 }
 
@@ -1248,5 +1308,67 @@ impl Parser<'_> {
         }
         self.tape.push(Kind::Number, start, self.pos);
         Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "strict-validation"))]
+mod tests {
+    use super::*;
+
+    /// The resolver finds what `JsonRef::pointer` finds, for every kind of
+    /// pointer, in large objects and small ones alike, and indexes each large
+    /// object once instead of scanning it per pointer.
+    #[test]
+    fn pointer_resolver_agrees_with_pointer_and_indexes_large_objects() {
+        let keys: Vec<String> = (0..40).map(|index| format!("k{index}")).collect();
+        let members: Vec<String> = keys
+            .iter()
+            .map(|key| format!(r#""{key}":{{"a":[1,{{"b":2}}]}}"#))
+            .collect();
+        let json = format!(
+            r#"{{"big":{{{},"k3":"duplicate","a/b":1,"m~n":2,"":3}},"small":{{"x":[0,1,2]}}}}"#,
+            members.join(",")
+        );
+        let tape = Tape::parse(json.as_bytes()).unwrap();
+        let root = tape.root();
+        let mut pointers: Vec<String> = keys
+            .iter()
+            .flat_map(|key| {
+                [
+                    format!("/big/{key}"),
+                    format!("/big/{key}/a/1/b"),
+                    format!("/big/{key}/a/01"),
+                    format!("/big/{key}/missing"),
+                ]
+            })
+            .collect();
+        pointers.extend(
+            [
+                "",
+                "/",
+                "/big/",
+                "/big/a~1b",
+                "/big/m~0n",
+                "/big/m~2n",
+                "/big/k3",
+                "/small/x/2",
+                "/small/x/3",
+                "/small/x/-",
+                "big",
+                "/nothing",
+            ]
+            .map(String::from),
+        );
+        let mut resolver = PointerResolver::new(root);
+        for pointer in &pointers {
+            let expected = root.pointer(pointer).map(|value| value.index);
+            assert_eq!(
+                resolver.resolve(pointer).map(|value| value.index),
+                expected,
+                "{pointer:?}"
+            );
+        }
+        // Only `/big` is large enough to index, and it is indexed once.
+        assert_eq!(resolver.objects.len(), 1);
     }
 }

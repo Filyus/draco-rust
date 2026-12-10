@@ -143,7 +143,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     checked. **Breaking:** the per-object `uid()` accessors are removed in
     favour of `Document::unique_ids` and `Document::unique_id`, and the
     per-object `uid` property is no longer checked. The `Gltf20` profile
-    refuses `uniqueIds`, as it does the other 2.1 root fields.
+    refuses `uniqueIds`, as it does the other 2.1 root fields. Checking the
+    pointers indexes each large object once, so it takes time linear in the
+    document rather than quadratic.
     `materialize_meshopt_in_place` keeps a buffer a unique ID names and
     moves the ID's pointer with the buffers it renumbers; GLB output refuses
     when it would remove what an ID names, a buffer folded into the first or
