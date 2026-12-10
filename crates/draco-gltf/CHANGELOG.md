@@ -196,6 +196,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the web converter's `decompress` stalled on such a scene. The primitives
   are now read from the unchanged import, validated once, and the extension
   lists, unique IDs and validation are settled once at the end.
+- **The `meshopt` decoders refuse a destination of the wrong size.**
+  `decode_vertex_buffer`, `decode_index_buffer`, `decode_index_sequence` and
+  `apply_filter` panicked when called directly with a destination shorter
+  than `count` elements, or a `count` whose size overflows; they now return
+  an error, as `decode_buffer_view` already did.
 - **A meshopt view that decodes over a compressed range is refused.** Import
   decodes each view in place, and a target over its own compressed range or
   another view's overwrote the stream the document still names, so the file

@@ -111,6 +111,16 @@ fn invalid(message: &str) -> GltfError {
     GltfError::InvalidGltf(format!("EXT_meshopt_compression: {message}"))
 }
 
+/// Refuses a destination that is not `count` elements of `stride` bytes:
+/// every decoder below writes exactly that many and indexes it unchecked
+/// against `count`, so a public caller passing a shorter one would panic.
+fn check_destination(destination: &[u8], count: usize, stride: usize) -> Result<()> {
+    if count.checked_mul(stride) != Some(destination.len()) {
+        return Err(invalid("destination is not count times byteStride bytes"));
+    }
+    Ok(())
+}
+
 const VERTEX_HEADER: u8 = 0xa0;
 const MAX_VERTEX_VERSION: u8 = 1;
 const VERTEX_BLOCK_SIZE_BYTES: usize = 8192;
@@ -139,6 +149,7 @@ pub fn decode_vertex_buffer(
             "attribute byteStride must be 4..=256 and a multiple of 4",
         ));
     }
+    check_destination(destination, count, stride)?;
     let header = *source
         .first()
         .ok_or_else(|| invalid("empty vertex stream"))?;
@@ -428,6 +439,7 @@ pub fn decode_index_buffer(
     if size != 2 && size != 4 {
         return Err(invalid("index byteStride must be 2 or 4"));
     }
+    check_destination(destination, count, size)?;
     if source.len() < 1 + count / 3 + 16 {
         return Err(invalid("index stream is truncated"));
     }
@@ -586,6 +598,8 @@ pub fn decode_index_sequence(
     if size != 2 && size != 4 {
         return Err(invalid("index byteStride must be 2 or 4"));
     }
+    // The destination bounds `count`, so the sum below cannot overflow.
+    check_destination(destination, count, size)?;
     if source.len() < 1 + count + 4 {
         return Err(invalid("index sequence is truncated"));
     }
@@ -705,6 +719,7 @@ pub fn apply_filter(
     count: usize,
     stride: usize,
 ) -> Result<()> {
+    check_destination(data, count, stride)?;
     match filter {
         MeshoptFilter::None => Ok(()),
         MeshoptFilter::Octahedral => {
@@ -895,6 +910,20 @@ fn round_signed(value: f32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The public decoders refuse a destination that is not `count` elements,
+    /// short or long, and a count whose size overflows, instead of panicking.
+    #[test]
+    fn decoders_refuse_a_destination_of_the_wrong_size() {
+        let source = [0u8; 64];
+        for (length, count) in [(11, 3), (13, 3), (0, usize::MAX / 2)] {
+            let mut destination = vec![0u8; length];
+            assert!(decode_vertex_buffer(&mut destination, count, 4, &source).is_err());
+            assert!(decode_index_buffer(&mut destination, count - count % 3, 4, &source).is_err());
+            assert!(decode_index_sequence(&mut destination, count, 4, &source).is_err());
+            assert!(apply_filter(&mut destination, MeshoptFilter::Exponential, count, 4).is_err());
+        }
+    }
 
     /// Builds a version 0 vertex stream from raw per-byte delta planes.
     ///
