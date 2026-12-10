@@ -215,7 +215,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A meshopt view that decodes over a compressed range is refused.** Import
   decodes each view in place, and a target over its own compressed range or
   another view's overwrote the stream the document still names, so the file
-  it wrote back did not load.
+  it wrote back did not load. Two views decoding into overlapping ranges are
+  refused too: only the later one's bytes survived, and many over one region
+  multiplied the decoding a small file asked for.
 - **Draco extension validation is linear in a primitive's attributes.** Each
   attribute the extension maps was looked up by a scan of the primitive's
   attributes, so 40,000 of them took seconds; the lookup now goes through the

@@ -2479,15 +2479,16 @@ fn infer_image_mime_type<'a>(uri: &'a str, bytes: &[u8]) -> Option<&'a str> {
     }
 }
 
-/// The compressed ranges of a document's meshopt views, `(buffer, start,
-/// end)` sorted, with the furthest end reached by each prefix of a buffer's
-/// ranges, so an overlap is two searches rather than a scan per view.
-struct MeshoptSources {
+/// Byte ranges of a document's meshopt views -- the compressed sources or the
+/// decoded targets -- as `(buffer, start, end)` sorted, with the furthest end
+/// reached by each prefix of a buffer's ranges, so an overlap is two searches
+/// rather than a scan per view.
+struct MeshoptRanges {
     ranges: Vec<(usize, usize, usize)>,
     reach: Vec<usize>,
 }
 
-impl MeshoptSources {
+impl MeshoptRanges {
     fn new(ranges: impl Iterator<Item = (usize, usize, usize)>) -> Self {
         let mut ranges: Vec<_> = ranges.filter(|&(_, start, end)| start < end).collect();
         ranges.sort_unstable();
@@ -2500,6 +2501,13 @@ impl MeshoptSources {
             reach.push(end.max(before));
         }
         Self { ranges, reach }
+    }
+
+    /// Whether two of the ranges share a byte.
+    fn any_overlap(&self) -> bool {
+        (1..self.ranges.len()).any(|at| {
+            self.ranges[at - 1].0 == self.ranges[at].0 && self.ranges[at].1 < self.reach[at - 1]
+        })
     }
 
     /// Whether `start..end` of `buffer` shares a byte with any range.
@@ -2533,13 +2541,28 @@ fn decode_meshopt_buffer_views(document: &Document, buffers: &mut [Vec<u8>]) -> 
             .and_then(JsonRef::as_u64)
             .and_then(|value| usize::try_from(value).ok())
     };
-    let sources = MeshoptSources::new(views.iter().filter_map(|view| {
+    let sources = MeshoptRanges::new(views.iter().filter_map(|view| {
         let (_, extension) = meshopt_extension(view.get("extensions"))?;
         let buffer = number(extension.get("buffer"))?;
         let start = number(extension.get("byteOffset")).unwrap_or(0);
         let end = start.checked_add(number(extension.get("byteLength"))?)?;
         Some((buffer, start, end))
     }));
+    // Two views decoding into the same bytes leave only the later one's, and
+    // many of them over one region multiply the decoding the file asks for
+    // by their number.
+    let targets = MeshoptRanges::new(views.iter().filter_map(|view| {
+        meshopt_extension(view.get("extensions"))?;
+        let buffer = number(view.get("buffer"))?;
+        let start = number(view.get("byteOffset")).unwrap_or(0);
+        let end = start.checked_add(number(view.get("byteLength"))?)?;
+        Some((buffer, start, end))
+    }));
+    if targets.any_overlap() {
+        return Err(Error::Extension(
+            "meshopt buffer views decode into overlapping ranges".into(),
+        ));
+    }
     for (index, view) in views.iter().enumerate() {
         let Some((_, extension)) = meshopt_extension(view.get("extensions")) else {
             continue;
@@ -2963,6 +2986,7 @@ mod tests {
             (vec![view(0, 4)], true),
             (vec![view(1, 0), view(0, bin.len() - 2)], true),
             (vec![view(1, 0), view(0, bin.len())], false),
+            (vec![view(1, 0), view(1, 0)], true),
         ] {
             let json = format!(
                 r#"{{"asset":{{"version":"2.0"}},
@@ -2981,18 +3005,18 @@ mod tests {
             let result = parse(&glb, ValidationProfile::Gltf20);
             assert_eq!(result.is_err(), refused, "{views:?}");
             if let Err(error) = result {
-                assert!(error.to_string().contains("overlaps"), "{error}");
+                assert!(error.to_string().contains("overlap"), "{error}");
             }
         }
     }
 
-    /// The overlap search answers what a scan of every range answers.
+    /// The overlap searches answer what a scan of every range answers.
     #[test]
     fn meshopt_source_overlap_agrees_with_a_scan() {
         let ranges: Vec<(usize, usize, usize)> = (0..40)
             .map(|i: usize| (i % 3, (i * 7) % 23, (i * 7) % 23 + i % 5))
             .collect();
-        let sources = MeshoptSources::new(ranges.iter().copied());
+        let sources = MeshoptRanges::new(ranges.iter().copied());
         for buffer in 0..4 {
             for start in 0..30 {
                 for end in start..32 {
@@ -3003,6 +3027,18 @@ mod tests {
                     assert_eq!(sources.overlap(buffer, start, end), scan);
                 }
             }
+        }
+        for count in 0..ranges.len() {
+            let ranges = &ranges[..count];
+            let scan = ranges.iter().enumerate().any(|(at, &(b, s, e))| {
+                ranges[..at]
+                    .iter()
+                    .any(|&(ob, os, oe)| ob == b && s < e && os < oe && s < oe && os < e)
+            });
+            assert_eq!(
+                MeshoptRanges::new(ranges.iter().copied()).any_overlap(),
+                scan
+            );
         }
     }
 
