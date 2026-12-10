@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 #[cfg(feature = "write")]
@@ -777,7 +777,11 @@ impl Import {
             }
         }
         let mut document = self.document().clone();
-        let mut resources = Vec::new();
+        let mut resources: Vec<GltfResource> = Vec::new();
+        // The resource each written URI went to, by its case-folded spelling:
+        // two buffers naming one file must not become two files of one name,
+        // the second written over the first.
+        let mut written: HashMap<String, usize> = HashMap::new();
         let buffers = document
             .as_value_mut()
             .get_mut("buffers")
@@ -786,10 +790,26 @@ impl Import {
         for (index, (buffer, bytes)) in buffers.iter_mut().zip(&self.resources.buffers).enumerate()
         {
             let uri = buffer.get("uri").and_then(Value::as_str).map(str::to_owned);
-            let uri = match uri {
-                Some(uri) if uri.starts_with("data:") => continue,
-                Some(uri) => uri,
-                None => {
+            // A buffer reads a prefix of its file, so one file serves two
+            // buffers when the bytes of one begin the other's; it then holds
+            // the longer. Bytes that differ get a file of their own.
+            let shared = uri.as_ref().and_then(|uri| {
+                let slot = *written.get(&uri.to_ascii_lowercase())?;
+                let kept = &mut resources[slot].bytes;
+                if kept.starts_with(bytes) {
+                    Some(true)
+                } else if bytes.starts_with(kept) {
+                    kept.clone_from(bytes);
+                    Some(true)
+                } else {
+                    Some(false)
+                }
+            });
+            let uri = match (uri, shared) {
+                (Some(uri), _) if uri.starts_with("data:") => continue,
+                (Some(_), Some(true)) => continue,
+                (Some(uri), None) => uri,
+                (Some(_), Some(false)) | (None, _) => {
                     let mut uri = format!("buffer-{index}.bin");
                     let mut suffix = 1;
                     while used_uris.contains(uri.as_str()) {
@@ -801,9 +821,11 @@ impl Import {
                     if let Some(entries) = buffer.as_object_mut() {
                         entries.retain(|(key, _)| key != "chunk");
                     }
+                    used_uris.insert(uri.to_ascii_lowercase());
                     uri
                 }
             };
+            written.insert(uri.to_ascii_lowercase(), resources.len());
             resources.push(GltfResource {
                 uri,
                 bytes: bytes.clone(),
