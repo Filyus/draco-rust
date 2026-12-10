@@ -134,7 +134,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - Strict validation of a 2.1 document accepts the `sint32`, `float16`,
     `float64`, `sint64` and `uint64` accessor component types, never
     normalized. Merging buffers into one GLB BIN chunk starts each on eight
-    bytes when a 64-bit accessor needs it.
+    bytes when a 64-bit accessor needs it, and so does the buffer compaction
+    after Draco compression, which kept only four.
+  - Strict validation requires an accessor's `byteOffset`, its buffer view's
+    `byteOffset` and the view's `byteStride` to be multiples of the
+    component size, under either profile, as glTF 2.0 and 2.1 both require.
   - UIDs are the keys of the root `uniqueIds` object, whose pointers are
     checked. **Breaking:** the per-object `uid()` accessors are removed in
     favour of `Document::unique_ids` and `Document::unique_id`, and the

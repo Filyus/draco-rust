@@ -90,9 +90,18 @@ pub(super) fn compact_draco_only_resources(
             blocks.push(range);
         }
     }
+    // A block starts at the offset its source had modulo the widest component
+    // alignment, so every view inside it keeps its own: a block may begin with
+    // a byte-aligned view and go on to a float or, in glTF 2.1, a `float64`
+    // one, and padding to a fixed boundary would shift those.
+    let align = if document.has_8_byte_components() {
+        8
+    } else {
+        4
+    };
     let mut compacted = Vec::new();
     for block in &mut blocks {
-        let padding = (4 - compacted.len() % 4) % 4;
+        let padding = (block.start % align + align - compacted.len() % align) % align;
         reserve_output(&mut compacted, padding, max_output_bytes)?;
         compacted.resize(compacted.len() + padding, 0);
         block.output_offset = compacted.len();

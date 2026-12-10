@@ -379,6 +379,19 @@ impl Document {
         self.as_json().pointer(pointer)
     }
 
+    /// Whether an accessor has 8-byte components (`float64`, `sint64` or
+    /// `uint64`), whose offsets glTF 2.1 aligns to eight bytes: whatever
+    /// moves buffer bytes has to keep offsets modulo eight, not four.
+    pub(crate) fn has_8_byte_components(&self) -> bool {
+        self.accessors().into_iter().any(|accessor| {
+            matches!(
+                self.accessor(accessor.index())
+                    .and_then(|accessor| accessor.component_type()),
+                Some(ComponentType::F64 | ComponentType::I64 | ComponentType::U64)
+            )
+        })
+    }
+
     /// Iterates over accessor objects in document order.
     pub fn accessors(&self) -> Objects<'_, AccessorIndex> {
         self.objects("accessors")

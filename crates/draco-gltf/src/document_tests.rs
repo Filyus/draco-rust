@@ -567,6 +567,28 @@ fn validation_takes_the_accessor_types_of_the_asset_version() {
     }
 }
 
+/// An accessor's offset, its view's offset and its view's stride are
+/// multiples of the component size.
+#[cfg(feature = "strict-validation")]
+#[test]
+fn validation_requires_offsets_aligned_to_the_component_size() {
+    let validate = |component: u32, accessor_offset: u32, view: &str| {
+        let json = format!(
+            r#"{{"asset":{{"version":"2.1"}},"buffers":[{{"byteLength":64}}],"bufferViews":[{{"buffer":0,"byteLength":48{view}}}],"accessors":[{{"bufferView":0,"byteOffset":{accessor_offset},"componentType":{component},"count":1,"type":"SCALAR"}}]}}"#
+        );
+        Document::from_json_bytes(json.as_bytes())
+            .unwrap()
+            .validate(ValidationProfile::Gltf21Draft)
+    };
+    validate(5130, 8, r#","byteOffset":16,"byteStride":16"#).unwrap();
+    assert!(validate(5130, 4, "").is_err());
+    assert!(validate(5130, 0, r#","byteOffset":4"#).is_err());
+    assert!(validate(5130, 0, r#","byteStride":12"#).is_err());
+    validate(5126, 4, r#","byteOffset":4,"byteStride":12"#).unwrap();
+    assert!(validate(5126, 2, "").is_err());
+    validate(5121, 1, r#","byteOffset":1,"byteStride":5"#).unwrap();
+}
+
 #[cfg(feature = "strict-validation")]
 #[test]
 fn draft_validation_checks_unique_ids() {
@@ -1151,6 +1173,39 @@ mod compression_tests {
             import.decompress_in_place().unwrap();
             assert_eq!(import.read_primitive(location).unwrap(), geometry);
         }
+    }
+
+    /// Compacting the buffers around a Draco payload keeps a `float64` view
+    /// on eight bytes, as glTF 2.1 aligns it.
+    #[test]
+    fn compression_keeps_8_byte_components_aligned() {
+        let input = br#"{"asset":{"version":"2.1"},
+            "buffers":[{"byteLength":64,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD4Pw=="}],
+            "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":40,"byteLength":12},
+                           {"buffer":0,"byteOffset":56,"byteLength":8}],
+            "accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":3,"min":[0,0,0],"max":[1,1,0]},
+                         {"bufferView":1,"componentType":5126,"type":"VEC3","count":1,"min":[0,0,0],"max":[0,0,0]},
+                         {"bufferView":2,"componentType":5130,"type":"SCALAR","count":1}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]},
+                      {"primitives":[{"attributes":{"POSITION":1,"_D":2},"mode":0}]}]}"#;
+        let mut import = parse(input, ValidationProfile::Gltf21Draft).unwrap();
+        import
+            .compress_primitive(crate::MeshIndex(0), 0, crate::CompressionOptions::default())
+            .unwrap();
+        let root = import.document().as_value();
+        let accessor = root["accessors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|accessor| accessor["componentType"].as_u64() == Some(5130))
+            .unwrap();
+        let view = accessor["bufferView"].as_u64().unwrap() as usize;
+        let offset = root["bufferViews"][view]["byteOffset"]
+            .as_u64()
+            .unwrap_or(0);
+        assert_eq!(offset % 8, 0, "float64 view at {offset}");
+        let bytes = &import.resources.buffers[0][offset as usize..][..8];
+        assert_eq!(bytes, 1.5f64.to_le_bytes());
     }
 
     #[test]

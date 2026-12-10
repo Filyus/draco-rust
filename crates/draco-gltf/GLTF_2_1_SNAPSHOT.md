@@ -56,9 +56,12 @@ against `specification/2.1` before adopting it, not against the explainers.
 them, refuses `normalized: true` on any of them, and still refuses them in a
 2.0 document. No built-in attribute takes one, so primitive reads, raw writes
 and Draco keep refusing them. The draft aligns an accessor to its component
-size, eight bytes for the 64-bit types; consolidating buffers into one BIN
-chunk starts each buffer on eight bytes when the document has such an
-accessor.
+size, eight bytes for the 64-bit types. Strict validation checks it, under
+either profile and for every component type: an accessor's `byteOffset`, its
+buffer view's `byteOffset` and the view's `byteStride` are multiples of the
+component size. Consolidating buffers into one BIN chunk starts each buffer
+on eight bytes when the document has such an accessor, and Draco compression
+compacts the remaining views keeping each offset modulo eight.
 
 **Unique IDs.** The per-object `uid` property is gone; UIDs are the keys of a
 root `uniqueIds` object whose entries name an element by JSON pointer.

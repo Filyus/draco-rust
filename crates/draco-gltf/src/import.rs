@@ -1056,18 +1056,7 @@ impl Import {
     /// starts on four bytes, or on eight when an accessor has 8-byte
     /// components, which glTF 2.1 aligns to their size within the buffer.
     fn consolidated_glb_bin(&self) -> Result<(Vec<usize>, Vec<u8>)> {
-        let align = if self.document().accessors().into_iter().any(|accessor| {
-            matches!(
-                self.document()
-                    .accessor(accessor.index())
-                    .and_then(|accessor| accessor.component_type()),
-                Some(
-                    crate::ComponentType::F64
-                        | crate::ComponentType::I64
-                        | crate::ComponentType::U64
-                )
-            )
-        }) {
+        let align = if self.document().has_8_byte_components() {
             8
         } else {
             4

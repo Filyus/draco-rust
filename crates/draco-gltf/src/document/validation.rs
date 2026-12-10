@@ -58,11 +58,8 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
         }
         check(value, field, target)
     };
-    for view in root
-        .get("bufferViews")
-        .and_then(JsonRef::as_array)
-        .unwrap_or_default()
-    {
+    let views = root.get("bufferViews").and_then(JsonRef::as_array);
+    for view in views.unwrap_or_default() {
         check(view, "buffer", "buffers")?;
     }
     for accessor in root
@@ -97,6 +94,32 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
             if !valid {
                 return Err(Error::Validation(vec![format!(
                     "accessor normalized is invalid for {component:?}"
+                )]));
+            }
+        }
+        // An accessor's offset into its view, the view's offset into its
+        // buffer and the view's stride are multiples of the component size;
+        // it matters most for the 8-byte components of glTF 2.1, which a
+        // reader cannot load in place otherwise.
+        let width = component.byte_width() as u64;
+        let view = accessor
+            .get("bufferView")
+            .and_then(JsonRef::as_u64)
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| views?.get(index));
+        for (owner, field) in [(Some(accessor), "byteOffset")].into_iter().chain(
+            [view]
+                .into_iter()
+                .flat_map(|view| [(view, "byteOffset"), (view, "byteStride")]),
+        ) {
+            if owner
+                .and_then(|owner| owner.get(field))
+                .and_then(JsonRef::as_u64)
+                .is_some_and(|value| value % width != 0)
+            {
+                return Err(Error::Validation(vec![format!(
+                    "accessor of {component:?} components has a {field} that is not a multiple \
+                     of {width}"
                 )]));
             }
         }
