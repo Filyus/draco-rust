@@ -222,7 +222,10 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   another view's overwrote the stream the document still names, so the file
   it wrote back did not load. Two views decoding into overlapping ranges are
   refused too: only the later one's bytes survived, and many over one region
-  multiplied the decoding a small file asked for.
+  multiplied the decoding a small file asked for. A meshopt `byteOffset` or
+  `filter` present but not of its type -- `"101"`, `-1`, `null`, `1` -- is
+  refused: read as absent, it decoded other bytes, or unfiltered ones, and a
+  GLB written back kept them.
 - **Draco extension validation is linear in a primitive's attributes.** Each
   attribute the extension maps was looked up by a scan of the primitive's
   attributes, so 40,000 of them took seconds; the lookup now goes through the

@@ -2594,7 +2594,13 @@ fn decode_meshopt_buffer_views(document: &Document, buffers: &mut [Vec<u8>]) -> 
         let source_buffer = number(extension.get("buffer"))
             .filter(|buffer| *buffer < buffers.len())
             .ok_or_else(|| fail("meshopt buffer is invalid"))?;
-        let source_offset = number(extension.get("byteOffset")).unwrap_or(0);
+        // Absent, the offset is 0 and the filter NONE; present, each is what
+        // the extension's schema says, or the view would decode other bytes,
+        // or unfiltered ones, and a GLB written back would keep them.
+        let source_offset = match extension.get("byteOffset") {
+            None => 0,
+            offset => number(offset).ok_or_else(|| fail("meshopt byteOffset is invalid"))?,
+        };
         let source_length = number(extension.get("byteLength"))
             .ok_or_else(|| fail("meshopt byteLength is invalid"))?;
         let source = buffers[source_buffer]
@@ -2613,9 +2619,12 @@ fn decode_meshopt_buffer_views(document: &Document, buffers: &mut [Vec<u8>]) -> 
                 .and_then(JsonRef::as_str)
                 .ok_or_else(|| fail("meshopt mode is missing"))?,
         )?;
-        let filter = match extension.get("filter").and_then(JsonRef::as_str) {
-            Some(name) => MeshoptFilter::from_name(name)?,
+        let filter = match extension.get("filter") {
             None => MeshoptFilter::None,
+            Some(name) => MeshoptFilter::from_name(
+                name.as_str()
+                    .ok_or_else(|| fail("meshopt filter is not a string"))?,
+            )?,
         };
 
         let target_buffer = number(view.get("buffer"))
@@ -2992,6 +3001,44 @@ mod tests {
     /// A view that decodes over a compressed range, its own or another
     /// view's, is refused: the document keeps the extension, so the stream it
     /// overwrote would no longer decode once written back.
+    /// A meshopt `byteOffset` or `filter` that is present but not of its type
+    /// is refused rather than read as absent, which would decode other bytes,
+    /// or unfiltered ones, and write them back as if they were the data.
+    #[test]
+    fn meshopt_extension_fields_are_typed_when_present() {
+        let bin = meshopt_vertex_stream();
+        let parse_with = |field: &str| {
+            let json = format!(
+                r#"{{"asset":{{"version":"2.0"}},
+                "extensionsUsed":["EXT_meshopt_compression"],
+                "extensionsRequired":["EXT_meshopt_compression"],
+                "buffers":[{{"byteLength":{}}},
+                           {{"byteLength":4,"extensions":{{"EXT_meshopt_compression":{{"fallback":true}}}}}}],
+                "bufferViews":[{{"buffer":1,"byteLength":4,"byteStride":4,
+                    "extensions":{{"EXT_meshopt_compression":{{"buffer":0,"byteLength":{},
+                    "byteStride":4,"mode":"ATTRIBUTES","count":1{field}}}}}}}]}}"#,
+                bin.len(),
+                bin.len()
+            );
+            let glb =
+                build_glb_from_json(json.as_bytes(), &bin, GltfContainerFormat::GlbV2).unwrap();
+            parse(&glb, ValidationProfile::Gltf20)
+        };
+        assert!(parse_with(r#","byteOffset":0,"filter":"NONE""#).is_ok());
+        for value in [r#""0""#, "-1", "1.5", "null", "true"] {
+            assert!(
+                parse_with(&format!(r#","byteOffset":{value}"#)).is_err(),
+                "{value}"
+            );
+        }
+        for value in ["1", "null", "true"] {
+            assert!(
+                parse_with(&format!(r#","filter":{value}"#)).is_err(),
+                "{value}"
+            );
+        }
+    }
+
     #[test]
     fn meshopt_targets_may_not_overlap_compressed_ranges() {
         let bin = meshopt_vertex_stream();
