@@ -105,18 +105,42 @@ export function resolveUriPath(directory: string, uri: string): string | null {
   return segments.join('/');
 }
 
-/** The JSON of a `.gltf`, or of a GLB's first chunk. */
+/**
+ * The JSON of a `.gltf`, or of a GLB's main JSON chunk: the first chunk of a
+ * GLB v2, the first unencoded JSON chunk of a GLB v3.
+ */
 function documentJson(data: Uint8Array): Record<string, unknown> | null {
-  let json = data;
-  if (data.length >= 20 && String.fromCharCode(data[0], data[1], data[2], data[3]) === 'glTF') {
+  let json: Uint8Array | null = data;
+  if (data.length >= 12 && String.fromCharCode(data[0], data[1], data[2], data[3]) === 'glTF') {
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    json = data.subarray(20, 20 + view.getUint32(12, true));
+    json = view.getUint32(4, true) === 3 ? glbV3Json(view) : data.subarray(20, 20 + view.getUint32(12, true));
   }
+  if (!json) return null;
   try {
     return JSON.parse(new TextDecoder().decode(json));
   } catch {
     return null;
   }
+}
+
+/** The first JSON chunk of a GLB v3 with no encoding, if it has one. */
+function glbV3Json(view: DataView): Uint8Array | null {
+  const JSON_CHUNK = 0x4e4f534a;
+  let offset = 16;
+  while (offset + 16 <= view.byteLength) {
+    const kind = view.getUint32(offset, true);
+    const encoding = view.getUint32(offset + 4, true);
+    const length = Number(view.getBigUint64(offset + 8, true));
+    const start = offset + 16;
+    if (length > view.byteLength - start) return null;
+    if (kind === JSON_CHUNK) {
+      return encoding === 0
+        ? new Uint8Array(view.buffer, view.byteOffset + start, length)
+        : null;
+    }
+    offset = Math.ceil((start + length) / 8) * 8;
+  }
+  return null;
 }
 
 /**
@@ -349,8 +373,10 @@ export async function readModel(model: IntakeEntry, entries: IntakeEntry[]): Pro
     }
   } else if (extension === 'gltf' || extension === 'glb') {
     const document = documentJson(data);
+    // glTF 2.1 `files` name external assets and other companions by URI too.
     const named = [...(document?.buffers as { uri?: string }[] ?? []),
-      ...(document?.images as { uri?: string }[] ?? [])];
+      ...(document?.images as { uri?: string }[] ?? []),
+      ...(document?.files as { uri?: string }[] ?? [])];
     for (const entry of named) {
       if (typeof entry?.uri === 'string') await take(entry.uri);
     }

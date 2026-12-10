@@ -264,4 +264,49 @@ for (const ascii of [false, true]) {
   assert.deepEqual(Object.keys(plyRead.resources), []);
 }
 
+// A GLB names its companions in its main JSON chunk, wherever the container
+// puts it: first in a v2, the first JSON chunk of a v3, after a BIN chunk
+// here. glTF 2.1 `files` name companions too.
+{
+  const json = new TextEncoder().encode(JSON.stringify({
+    asset: { version: '2.1' },
+    buffers: [{ byteLength: 4, uri: 'b.bin' }],
+    images: [{ uri: 'a.png' }],
+    files: [{ uri: 'c.gltf', mimeType: 'model/gltf+json' }],
+  }));
+  const padded = (bytes: Uint8Array, to: number, fill: number) => {
+    const out = new Uint8Array(Math.ceil(bytes.length / to) * to).fill(fill);
+    out.set(bytes);
+    return out;
+  };
+  const v2Json = padded(json, 4, 0x20);
+  const v2 = new Uint8Array(20 + v2Json.length);
+  const v2View = new DataView(v2.buffer);
+  v2.set(new TextEncoder().encode('glTF'));
+  v2View.setUint32(4, 2, true);
+  v2View.setUint32(8, v2.length, true);
+  v2View.setUint32(12, v2Json.length, true);
+  v2View.setUint32(16, 0x4e4f534a, true);
+  v2.set(v2Json, 20);
+  const bin = new Uint8Array(4);
+  const v3Json = padded(json, 8, 0x20);
+  const v3 = new Uint8Array(16 + 16 + 8 + 16 + v3Json.length);
+  const v3View = new DataView(v3.buffer);
+  v3.set(new TextEncoder().encode('glTF'));
+  v3View.setUint32(4, 3, true);
+  v3View.setBigUint64(8, BigInt(v3.length), true);
+  v3View.setUint32(16, 0x004e4942, true);
+  v3View.setBigUint64(24, BigInt(bin.length), true);
+  v3View.setUint32(40, 0x4e4f534a, true);
+  v3.set(v3Json, 56);
+  v3View.setBigUint64(48, BigInt(v3Json.length), true);
+  const companions = ['b.bin', 'a.png', 'c.gltf'].map((name) => bytesEntry(name, new Uint8Array([7])));
+  for (const [label, glb] of [['v2', v2], ['v3', v3]] as const) {
+    const model = bytesEntry('m.glb', glb);
+    const read = await readModel(model, [model, ...companions]);
+    assert.deepEqual(Object.keys(read.resources), ['b.bin', 'a.png', 'c.gltf'], `GLB ${label}`);
+    assert.deepEqual(read.missing, [], `GLB ${label}`);
+  }
+}
+
 console.log('model-intake: OK');
