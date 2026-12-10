@@ -912,17 +912,36 @@ mod tests {
     use super::*;
 
     /// The public decoders refuse a destination that is not `count` elements,
-    /// short or long, and a count whose size overflows, instead of panicking.
+    /// short or long, and a count whose size overflows, instead of panicking
+    /// or decoding into part of it. Each stream is one the decoder accepts
+    /// with the right destination, so the refusal is the size's alone.
     #[test]
     fn decoders_refuse_a_destination_of_the_wrong_size() {
-        let source = [0u8; 64];
-        for (length, count) in [(11, 3), (13, 3), (0, usize::MAX / 2)] {
-            let mut destination = vec![0u8; length];
-            assert!(decode_vertex_buffer(&mut destination, count, 4, &source).is_err());
-            assert!(decode_index_buffer(&mut destination, count - count % 3, 4, &source).is_err());
-            assert!(decode_index_sequence(&mut destination, count, 4, &source).is_err());
-            assert!(apply_filter(&mut destination, MeshoptFilter::Exponential, count, 4).is_err());
+        type Decode = fn(&mut [u8], usize, usize, &[u8]) -> Result<()>;
+        let vertices = vertex_stream(
+            &[vec![0, 0], vec![0, 0], vec![0, 0], vec![0, 0]],
+            &[1, 2, 3, 4],
+        );
+        let mut triangle = vec![INDEX_HEADER | 1, 0xfe, 0x00];
+        triangle.resize(triangle.len() + 16, 0);
+        let sequence = vec![SEQUENCE_HEADER, 0x00, 0x04, 0x04, 0, 0, 0, 0];
+        let cases: [(Decode, &[u8], usize, usize); 3] = [
+            (decode_vertex_buffer, &vertices, 2, 4),
+            (decode_index_buffer, &triangle, 3, 2),
+            (decode_index_sequence, &sequence, 3, 4),
+        ];
+        for (decode, source, count, stride) in cases {
+            let size = count * stride;
+            assert!(decode(&mut vec![0; size], count, stride, source).is_ok());
+            for length in [size - 1, size + 1] {
+                assert!(decode(&mut vec![0; length], count, stride, source).is_err());
+            }
+            assert!(decode(&mut [], usize::MAX / 2 / 3 * 3, stride, source).is_err());
         }
+        for length in [7, 9] {
+            assert!(apply_filter(&mut vec![0; length], MeshoptFilter::Exponential, 2, 4).is_err());
+        }
+        assert!(apply_filter(&mut [], MeshoptFilter::Exponential, usize::MAX / 2, 4).is_err());
     }
 
     /// Builds a version 0 vertex stream from raw per-byte delta planes.
