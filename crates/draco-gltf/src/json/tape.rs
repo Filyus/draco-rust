@@ -64,7 +64,15 @@ pub(crate) struct Tape {
     /// reader looks up a few names once per element and a hostile document
     /// pads the object it looks them up in.
     index: OnceLock<HashMap<u32, Box<[u32]>>>,
+    /// The integer every number lexeme longer than [`DIRECT_INTEGER_LEN`]
+    /// spells, by node. Built on the first such read: deciding one costs its
+    /// length, and a hostile document pads a lexeme many accessors read.
+    integers: OnceLock<HashMap<u32, Option<u64>>>,
 }
+
+/// The longest number lexeme read as an integer on every call; a longer one
+/// is decided once per tape. Indices and offsets are far shorter.
+const DIRECT_INTEGER_LEN: u32 = 64;
 
 /// The fewest members an object needs before its lookups are indexed; a scan
 /// of fewer is as quick as a search.
@@ -78,6 +86,7 @@ static EMPTY: Tape = Tape {
     slots: Vec::new(),
     source: 0,
     index: OnceLock::new(),
+    integers: OnceLock::new(),
 };
 
 /// How a string laid out from a tree is stored: one with nothing to escape is
@@ -125,6 +134,25 @@ impl Tape {
         })
     }
 
+    /// What every long number lexeme spells; see [`Tape::integers`].
+    fn long_integers(&self) -> &HashMap<u32, Option<u64>> {
+        self.integers.get_or_init(|| {
+            let text = self.text.as_bytes();
+            (0..)
+                .zip(&self.nodes)
+                .filter(|(_, node)| {
+                    node.kind == Kind::Number && node.b - node.a > DIRECT_INTEGER_LEN
+                })
+                .map(|(index, node)| {
+                    (
+                        index,
+                        integer_lexeme(&text[node.a as usize..node.b as usize]),
+                    )
+                })
+                .collect()
+        })
+    }
+
     /// Parses one complete JSON value.
     ///
     /// Like [`Value::parse`] this keeps open containers on the heap rather than
@@ -150,6 +178,7 @@ impl Tape {
                 slots: Vec::new(),
                 source: input.len(),
                 index: OnceLock::new(),
+                integers: OnceLock::new(),
             },
         };
         parser.document()?;
@@ -398,6 +427,9 @@ impl<'a> JsonRef<'a> {
         let node = self.node();
         if node.kind != Kind::Number {
             return None;
+        }
+        if node.b - node.a > DIRECT_INTEGER_LEN {
+            return *self.tape.long_integers().get(&self.index)?;
         }
         integer_lexeme(
             self.tape
@@ -1534,7 +1566,29 @@ mod tests {
             (format!("1{}e-100000", zeros(100_000)), Some(1)),
         ] {
             assert_eq!(integer_lexeme(lexeme.as_bytes()), value, "{}", lexeme.len());
+            let tape = Tape::parse(format!("[{lexeme},{lexeme}]").as_bytes()).unwrap();
+            for item in tape.root().as_array().unwrap().iter() {
+                assert_eq!(item.as_u64(), value, "{}", lexeme.len());
+            }
         }
+    }
+
+    /// A long number lexeme is decided once per tape, not once per read: a
+    /// document that pads the offset many accessors read is otherwise
+    /// quadratic in the padding.
+    #[test]
+    fn long_integer_lexemes_are_read_in_constant_time() {
+        let json = format!(r#"{{"byteOffset":0.{}}}"#, "0".repeat(200_000));
+        let start = std::time::Instant::now();
+        let tape = Tape::parse(json.as_bytes()).unwrap();
+        let parsed = start.elapsed();
+        let offset = tape.root().as_object().unwrap().get("byteOffset").unwrap();
+        let start = std::time::Instant::now();
+        for _ in 0..2_000 {
+            assert_eq!(offset.as_u64(), Some(0));
+        }
+        let read = start.elapsed();
+        assert!(read < parsed * 8, "{read:?} to read, {parsed:?} to parse");
     }
 
     /// The resolver finds what `JsonRef::pointer` finds, for every kind of

@@ -205,7 +205,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Integers may be written as decimals.** An index, count, length or other
   integer property written with a zero fraction or in exponent notation, as
   `5126.0` or `3e0`, reads as the integer it is, as glTF 2.0 and 2.1 allow;
-  it was refused as missing.
+  it was refused as missing. A spelling longer than 64 bytes is decided once
+  per document rather than on every read, so a padded offset many accessors
+  share does not make reading quadratic.
 - **GLB chunks no buffer holds are bounded and kept.** Each counts the record
   the import keeps for it against `ResourceLimits::max_total_buffer_bytes`
   with its payload, so the records an import keeps for a file of empty
