@@ -1263,20 +1263,12 @@ impl Import {
             }
 
             if !preserve_buffer_indices {
-                for (buffer, _) in held_compressed
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, held)| **held)
-                {
-                    if let Some((moves, length)) =
-                        compact_buffer_views(root, buffer, lengths[buffer])
-                    {
-                        let entry = &mut root["buffers"][buffer];
-                        entry["byteLength"] = Value::from(length);
-                        remove_json_key(entry, "uri");
-                        remove_json_key(entry, "chunk");
-                        compactions.push((buffer, moves, length));
-                    }
+                compactions = compact_buffer_views(root, &held_compressed, &lengths);
+                for &(buffer, _, length) in &compactions {
+                    let entry = &mut root["buffers"][buffer];
+                    entry["byteLength"] = Value::from(length);
+                    remove_json_key(entry, "uri");
+                    remove_json_key(entry, "chunk");
                 }
             }
 
@@ -2135,26 +2127,28 @@ fn extension_supports_buffer_reindexing(name: &str, registry: &ExtensionRegistry
 #[cfg(feature = "write")]
 type ByteMove = (usize, usize, usize);
 
-/// Plans moving the bytes of `buffer` its views still read to the front of
-/// it, and rebases those views. Each range keeps its offset modulo eight, so
-/// no accessor loses its alignment, and moves only towards the start, so the
-/// moves can be made in place in order. Returns the moves, as `(start, end,
-/// new start)`, and the new length, or `None` when nothing would shrink.
+/// Plans moving the bytes of each `held` buffer its views still read to the
+/// front of it, and rebases those views. Each range keeps its offset modulo
+/// eight, so no accessor loses its alignment, and moves only towards the
+/// start, so the moves can be made in place in order. Returns, for each
+/// buffer that shrinks, its index, the moves, as `(start, end, new start)`,
+/// and the new length. One pass sorts the views by buffer, so the plan costs
+/// the views once rather than once per buffer.
 #[cfg(feature = "write")]
 fn compact_buffer_views(
     root: &mut Value,
-    buffer: usize,
-    length: usize,
-) -> Option<(Vec<ByteMove>, usize)> {
-    let views = root.get_mut("bufferViews").and_then(Value::as_array_mut)?;
+    held: &[bool],
+    lengths: &[usize],
+) -> Vec<(usize, Vec<ByteMove>, usize)> {
+    let Some(views) = root.get_mut("bufferViews").and_then(Value::as_array_mut) else {
+        return Vec::new();
+    };
     let span = |view: &Value| {
-        let index = view
+        let buffer = view
             .get("buffer")
             .and_then(Value::as_u64)
-            .and_then(|index| usize::try_from(index).ok())?;
-        if index != buffer {
-            return None;
-        }
+            .and_then(|index| usize::try_from(index).ok())
+            .filter(|&index| held.get(index).copied().unwrap_or(false))?;
         let offset = match view.get("byteOffset") {
             None => 0,
             Some(offset) => offset
@@ -2165,44 +2159,51 @@ fn compact_buffer_views(
             .get("byteLength")
             .and_then(Value::as_u64)
             .and_then(|length| usize::try_from(length).ok())?;
-        Some((offset, offset.checked_add(byte_length)?))
+        Some((buffer, offset, offset.checked_add(byte_length)?))
     };
-    let mut ranges: Vec<(usize, usize)> = views.iter().filter_map(span).collect();
-    ranges.sort_unstable();
-    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
-    for (start, end) in ranges {
-        match merged.last_mut() {
-            Some(last) if start <= last.1 => last.1 = last.1.max(end),
-            _ => merged.push((start, end)),
+    // `(buffer, start, end, view)`, sorted, so each buffer's views are one run.
+    let mut spans: Vec<(usize, usize, usize, usize)> = views
+        .iter()
+        .enumerate()
+        .filter_map(|(view, value)| span(value).map(|(b, s, e)| (b, s, e, view)))
+        .collect();
+    spans.sort_unstable();
+    let mut compactions = Vec::new();
+    for run in spans.chunk_by(|left, right| left.0 == right.0) {
+        let (buffer, length) = (run[0].0, lengths[run[0].0]);
+        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(run.len());
+        for &(_, start, end, _) in run {
+            match merged.last_mut() {
+                Some(last) if start <= last.1 => last.1 = last.1.max(end),
+                _ => merged.push((start, end)),
+            }
         }
-    }
-    // A buffer no view reads is dropped whole, and one a view overruns is
-    // left for validation to refuse.
-    if merged.is_empty() || merged.last().is_some_and(|range| range.1 > length) {
-        return None;
-    }
-    let mut moves = Vec::with_capacity(merged.len());
-    let mut cursor = 0usize;
-    for (start, end) in merged {
-        // The ranges are disjoint and sorted, so `cursor <= start`, and the
-        // first offset from `cursor` congruent to `start` is at most `start`.
-        let new_start = cursor + (start % 8 + 8 - cursor % 8) % 8;
-        moves.push((start, end, new_start));
-        cursor = new_start + (end - start);
-    }
-    if cursor >= length {
-        return None;
-    }
-    for view in views.iter_mut() {
-        let Some((start, _)) = span(view) else {
+        // A buffer a view overruns is left for validation to refuse.
+        if merged.last().is_some_and(|range| range.1 > length) {
             continue;
-        };
-        let (range_start, _, new_start) = moves[moves.partition_point(|m| m.0 <= start) - 1];
-        if range_start != new_start {
-            view["byteOffset"] = Value::from(start - (range_start - new_start));
         }
+        let mut moves = Vec::with_capacity(merged.len());
+        let mut cursor = 0usize;
+        for (start, end) in merged {
+            // The ranges are disjoint and sorted, so `cursor <= start`, and the
+            // first offset from `cursor` congruent to `start` is at most `start`.
+            let new_start = cursor + (start % 8 + 8 - cursor % 8) % 8;
+            moves.push((start, end, new_start));
+            cursor = new_start + (end - start);
+        }
+        if cursor >= length {
+            continue;
+        }
+        for &(_, start, _, view) in run {
+            let (range_start, _, new_start) = moves[moves.partition_point(|m| m.0 <= start) - 1];
+            if range_start != new_start {
+                views[view]["byteOffset"] = Value::from(start - (range_start - new_start));
+            }
+        }
+        compactions.push((buffer, moves, cursor));
     }
-    Some((moves, cursor))
+    // A held buffer no view reads has no run, and is dropped whole.
+    compactions
 }
 
 /// Refuses GLB output in which a glTF 2.1 unique ID of `document` would name
@@ -3193,6 +3194,62 @@ mod tests {
         assert_eq!(
             import.document().unique_ids().collect::<Vec<_>>(),
             [("stream", "/buffers/0"), ("fallback", "/buffers/1")]
+        );
+    }
+
+    /// Materializing is linear in buffers plus views: a document whose views
+    /// each take their stream from a buffer of their own materializes about
+    /// as fast as the same views reading one shared buffer.
+    #[cfg(feature = "write")]
+    #[test]
+    fn materialize_meshopt_in_place_is_linear_in_buffers() {
+        const N: usize = 2_000;
+        let stream = meshopt_vertex_stream();
+        let uri: String = stream.iter().map(|byte| format!("%{byte:02X}")).collect();
+        let source = format!(
+            r#"{{"byteLength":{},"uri":"data:application/octet-stream,{uri}"}}"#,
+            stream.len()
+        );
+        let document = |shared: bool| {
+            let views: Vec<String> = (0..N)
+                .map(|i| {
+                    format!(
+                        r#"{{"buffer":{N},"byteOffset":{},"byteLength":4,
+                        "extensions":{{"{EXT_MESHOPT_COMPRESSION}":{{"buffer":{},"byteLength":{},
+                        "byteStride":4,"count":1,"mode":"ATTRIBUTES"}}}}}}"#,
+                        4 * i,
+                        if shared { 0 } else { i },
+                        stream.len()
+                    )
+                })
+                .collect();
+            let json = format!(
+                r#"{{"asset":{{"version":"2.0"}},
+                "extensionsUsed":["{EXT_MESHOPT_COMPRESSION}"],
+                "extensionsRequired":["{EXT_MESHOPT_COMPRESSION}"],
+                "buffers":[{},{{"byteLength":{},"extensions":{{"{EXT_MESHOPT_COMPRESSION}":{{"fallback":true}}}}}}],
+                "bufferViews":[{}]}}"#,
+                vec![source.as_str(); N].join(","),
+                4 * N,
+                views.join(",")
+            );
+            parse(json.as_bytes(), ValidationProfile::Gltf20).unwrap()
+        };
+        let time = |shared: bool| {
+            (0..3)
+                .map(|_| {
+                    let mut import = document(shared);
+                    let start = std::time::Instant::now();
+                    assert!(import.materialize_meshopt_in_place().unwrap());
+                    start.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        let (own, shared) = (time(false), time(true));
+        assert!(
+            own < shared * 4,
+            "{own:?} with a buffer per view, {shared:?} with one"
         );
     }
 

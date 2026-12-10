@@ -119,7 +119,8 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `materialize_meshopt_in_place` also drops the compressed bytes of a buffer
   that keeps other live data, moving what is left to the front with each
   view's offset modulo eight kept, so no accessor loses alignment; it does so
-  only where buffer indices may change too. `embed_images_in_place` embeds the
+  only where buffer indices may change too, in one pass over the views
+  however many buffers it compacts. `embed_images_in_place` embeds the
   bytes of a URI that several images share once, in one buffer view.
 - **`to_bytes(OutputFormat::SameAsInput)` of a `.gltf` import refuses like
   `GltfJson`** when a buffer holds bytes no URI names, as after
