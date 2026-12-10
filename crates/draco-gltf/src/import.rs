@@ -2442,6 +2442,42 @@ fn infer_image_mime_type<'a>(uri: &'a str, bytes: &[u8]) -> Option<&'a str> {
 /// The extension stores compressed views in a real buffer and points the plain
 /// glTF view at a zero-filled fallback buffer, so decoding here keeps every
 /// downstream accessor read unaware of the compression.
+/// The compressed ranges of a document's meshopt views, `(buffer, start,
+/// end)` sorted, with the furthest end reached by each prefix of a buffer's
+/// ranges, so an overlap is two searches rather than a scan per view.
+struct MeshoptSources {
+    ranges: Vec<(usize, usize, usize)>,
+    reach: Vec<usize>,
+}
+
+impl MeshoptSources {
+    fn new(ranges: impl Iterator<Item = (usize, usize, usize)>) -> Self {
+        let mut ranges: Vec<_> = ranges.filter(|&(_, start, end)| start < end).collect();
+        ranges.sort_unstable();
+        let mut reach = Vec::with_capacity(ranges.len());
+        for (at, &(buffer, _, end)) in ranges.iter().enumerate() {
+            let before = match at.checked_sub(1).map(|before| ranges[before].0) {
+                Some(previous) if previous == buffer => reach[at - 1],
+                _ => 0,
+            };
+            reach.push(end.max(before));
+        }
+        Self { ranges, reach }
+    }
+
+    /// Whether `start..end` of `buffer` shares a byte with any range.
+    fn overlap(&self, buffer: usize, start: usize, end: usize) -> bool {
+        if start >= end {
+            return false;
+        }
+        let first = self.ranges.partition_point(|&(other, ..)| other < buffer);
+        let past = self
+            .ranges
+            .partition_point(|&(other, from, _)| (other, from) < (buffer, end));
+        past > first && self.reach[past - 1] > start
+    }
+}
+
 fn decode_meshopt_buffer_views(document: &Document, buffers: &mut [Vec<u8>]) -> Result<()> {
     let Some(views) = document
         .as_json()
@@ -2450,16 +2486,23 @@ fn decode_meshopt_buffer_views(document: &Document, buffers: &mut [Vec<u8>]) -> 
     else {
         return Ok(());
     };
+    let number = |value: Option<JsonRef<'_>>| {
+        value
+            .and_then(JsonRef::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+    };
+    let sources = MeshoptSources::new(views.iter().filter_map(|view| {
+        let (_, extension) = meshopt_extension(view.get("extensions"))?;
+        let buffer = number(extension.get("buffer"))?;
+        let start = number(extension.get("byteOffset")).unwrap_or(0);
+        let end = start.checked_add(number(extension.get("byteLength"))?)?;
+        Some((buffer, start, end))
+    }));
     for (index, view) in views.iter().enumerate() {
         let Some((_, extension)) = meshopt_extension(view.get("extensions")) else {
             continue;
         };
         let fail = |message: &str| Error::Extension(format!("bufferViews[{index}]: {message}"));
-        let number = |value: Option<JsonRef<'_>>| {
-            value
-                .and_then(JsonRef::as_u64)
-                .and_then(|value| usize::try_from(value).ok())
-        };
 
         let source_buffer = number(extension.get("buffer"))
             .filter(|buffer| *buffer < buffers.len())
@@ -2494,6 +2537,15 @@ fn decode_meshopt_buffer_views(document: &Document, buffers: &mut [Vec<u8>]) -> 
         let target_offset = number(view.get("byteOffset")).unwrap_or(0);
         let target_length =
             number(view.get("byteLength")).ok_or_else(|| fail("byteLength is invalid"))?;
+        // Decoding writes the target in place, and the document keeps the
+        // extension, so a target over any compressed range -- its own or
+        // another view's -- leaves a stream that no longer decodes.
+        if target_offset
+            .checked_add(target_length)
+            .is_some_and(|end| sources.overlap(target_buffer, target_offset, end))
+        {
+            return Err(fail("buffer view overlaps a meshopt compressed range"));
+        }
         let target = buffers[target_buffer]
             .get_mut(target_offset..)
             .and_then(|bytes| bytes.get_mut(..target_length))
@@ -2848,6 +2900,68 @@ mod tests {
         let import = parse(&glb, ValidationProfile::Gltf20).unwrap();
 
         assert_eq!(import.resources.buffers[1], vec![1, 2, 3, 4]);
+    }
+
+    /// A view that decodes over a compressed range, its own or another
+    /// view's, is refused: the document keeps the extension, so the stream it
+    /// overwrote would no longer decode once written back.
+    #[test]
+    fn meshopt_targets_may_not_overlap_compressed_ranges() {
+        let bin = meshopt_vertex_stream();
+        let view = |buffer: usize, offset: usize| {
+            format!(
+                r#"{{"buffer":{buffer},"byteOffset":{offset},"byteLength":4,"byteStride":4,
+                "extensions":{{"EXT_meshopt_compression":{{"buffer":0,"byteOffset":0,"byteLength":{},
+                "byteStride":4,"mode":"ATTRIBUTES","count":1}}}}}}"#,
+                bin.len()
+            )
+        };
+        for (views, refused) in [
+            (vec![view(1, 0)], false),
+            (vec![view(0, 4)], true),
+            (vec![view(1, 0), view(0, bin.len() - 2)], true),
+            (vec![view(1, 0), view(0, bin.len())], false),
+        ] {
+            let json = format!(
+                r#"{{"asset":{{"version":"2.0"}},
+                "extensionsUsed":["EXT_meshopt_compression"],
+                "extensionsRequired":["EXT_meshopt_compression"],
+                "buffers":[{{"byteLength":{}}},
+                           {{"byteLength":4,"extensions":{{"EXT_meshopt_compression":{{"fallback":true}}}}}}],
+                "bufferViews":[{}]}}"#,
+                bin.len() + 4,
+                views.join(",")
+            );
+            let mut padded = bin.clone();
+            padded.resize(bin.len() + 4, 0);
+            let glb =
+                build_glb_from_json(json.as_bytes(), &padded, GltfContainerFormat::GlbV2).unwrap();
+            let result = parse(&glb, ValidationProfile::Gltf20);
+            assert_eq!(result.is_err(), refused, "{views:?}");
+            if let Err(error) = result {
+                assert!(error.to_string().contains("overlaps"), "{error}");
+            }
+        }
+    }
+
+    /// The overlap search answers what a scan of every range answers.
+    #[test]
+    fn meshopt_source_overlap_agrees_with_a_scan() {
+        let ranges: Vec<(usize, usize, usize)> = (0..40)
+            .map(|i: usize| (i % 3, (i * 7) % 23, (i * 7) % 23 + i % 5))
+            .collect();
+        let sources = MeshoptSources::new(ranges.iter().copied());
+        for buffer in 0..4 {
+            for start in 0..30 {
+                for end in start..32 {
+                    let scan = start < end
+                        && ranges
+                            .iter()
+                            .any(|&(b, s, e)| b == buffer && s < e && s < end && start < e);
+                    assert_eq!(sources.overlap(buffer, start, end), scan);
+                }
+            }
+        }
     }
 
     /// gltfpack wrote `KHR_meshopt_compression` before the extension was
