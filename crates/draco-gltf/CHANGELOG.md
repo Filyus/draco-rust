@@ -189,6 +189,10 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of 32 members or more is now searched through a key-sorted index built on
   its first lookup, and validation counts only the root arrays a reference
   can name.
+- **Draco extension validation is linear in a primitive's attributes.** Each
+  attribute the extension maps was looked up by a scan of the primitive's
+  attributes, so 40,000 of them took seconds; the lookup now goes through the
+  same index as any large object.
 - **Nested external assets load as the specification draws them.** A file
   embedded in a buffer view that itself embeds one was refused as a cycle,
   since each level named its file by the same view index. A URI an alias

@@ -860,10 +860,7 @@ fn validate_draco_extension(
                         "Draco unique id {unique_id} is mapped more than once"
                     )]));
                 }
-                if primitive_attributes
-                    .iter()
-                    .all(|(name, _)| name != semantic)
-                {
+                if primitive_attributes.get(semantic).is_none() {
                     return Err(Error::Validation(vec![format!(
                         "Draco attribute {semantic:?} is absent from primitive attributes"
                     )]));
@@ -872,9 +869,8 @@ fn validate_draco_extension(
             if required {
                 for (semantic, _) in attributes {
                     let accessor = primitive_attributes
-                        .iter()
-                        .find(|(name, _)| *name == semantic)
-                        .and_then(|(_, value)| value.as_u64())
+                        .get(semantic)
+                        .and_then(JsonRef::as_u64)
                         .and_then(|value| usize::try_from(value).ok())
                         .and_then(|index| accessors.get(index))
                         .ok_or_else(|| {

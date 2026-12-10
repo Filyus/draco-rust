@@ -766,6 +766,41 @@ fn parsing_is_linear_in_unknown_root_members() {
     );
 }
 
+/// Validating a Draco extension is linear in the attributes it maps: a
+/// primitive with many attributes validates about as fast with all of them
+/// mapped as with the same mapping moved into `extras`.
+#[cfg(feature = "strict-validation")]
+#[test]
+fn draco_validation_is_linear_in_attributes() {
+    const N: usize = 20_000;
+    let attributes: String = (0..N).map(|i| format!(r#","_A{i}":0"#)).collect();
+    let mapping: String = (0..N)
+        .map(|i| format!(r#""_A{i}":{i}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let document = |extension: &str, extras: &str| {
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"extensionsUsed":["KHR_draco_mesh_compression"],"buffers":[{{"byteLength":0}}],"bufferViews":[{{"buffer":0,"byteLength":0}}],"accessors":[{{"componentType":5126,"count":0,"type":"VEC3","min":[0,0,0],"max":[0,0,0]}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0{attributes}}},"extras":{{{extras}}},"extensions":{{"KHR_draco_mesh_compression":{{"bufferView":0,"attributes":{{{extension}}}}}}}}}]}}]}}"#
+        );
+        Document::from_json_bytes(json.as_bytes()).unwrap()
+    };
+    let time = |document: &Document| {
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                document.validate(ValidationProfile::Gltf20).unwrap();
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let (mapped, extras) = (time(&document(&mapping, "")), time(&document("", &mapping)));
+    assert!(
+        mapped < extras * 4,
+        "{mapped:?} with the attributes mapped, {extras:?} in extras"
+    );
+}
+
 /// A primitive `mode` is one of the seven topology types: anything else is
 /// refused by validation and read as no mode at all, never as the default.
 #[test]
