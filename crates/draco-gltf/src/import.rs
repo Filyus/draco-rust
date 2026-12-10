@@ -156,7 +156,8 @@ pub const DEFAULT_EXTERNAL_ASSET_DEPTH: usize = 32;
 #[cfg(feature = "resources")]
 struct AliasResolver<'a> {
     import: &'a Import,
-    aliases: Vec<(&'a str, FileIndex)>,
+    /// The first file each alias names, looked up once per URI resolved.
+    aliases: std::collections::HashMap<&'a str, FileIndex>,
     fallback: &'a dyn ResourceResolver,
 }
 
@@ -171,7 +172,7 @@ impl ResourceResolver for AliasResolver<'_> {
         uri: &str,
         max_bytes: Option<usize>,
     ) -> std::result::Result<Vec<u8>, crate::GltfError> {
-        let Some((_, target)) = self.aliases.iter().find(|(alias, _)| *alias == uri) else {
+        let Some(target) = self.aliases.get(uri) else {
             return self.fallback.resolve_with_limit(uri, max_bytes);
         };
         let file = self.import.document().file(*target).ok_or_else(|| {
@@ -1768,7 +1769,13 @@ impl Import {
         };
         let alias_resolver = AliasResolver {
             import: self,
-            aliases: entry.aliases().collect(),
+            aliases: {
+                let mut aliases = std::collections::HashMap::new();
+                for (alias, file) in entry.aliases() {
+                    aliases.entry(alias).or_insert(file);
+                }
+                aliases
+            },
             fallback: resolver,
         };
         let mut loaded = parse_with_options(
@@ -2336,7 +2343,9 @@ fn check_glb_buffer_merge(
     registry: &ExtensionRegistry,
     allow_unverified: bool,
 ) -> Result<Vec<String>> {
+    // The names in the order first met, and a set to meet each once.
     let mut unverified: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     if has_buffer_animation_pointer(root) {
         return Err(Error::Extension(
             "GLB export cannot merge buffers safely when KHR_animation_pointer targets /buffers; use to_gltf_output()"
@@ -2386,7 +2395,7 @@ fn check_glb_buffer_merge(
                                 "GLB export cannot merge buffers safely with extension {extension:?}: its buffer-reference semantics are not registered; register BinaryFreeExtension / ExtensionHandler::allows_glb_buffer_consolidation, set ExportOptions::allow_unverified_extensions, or use to_gltf_output()"
                             )));
                         }
-                        if !unverified.iter().any(|seen| seen == extension) {
+                        if seen.insert(extension) {
                             unverified.push(extension.to_owned());
                         }
                     }

@@ -493,15 +493,15 @@ pub struct ResourceStore {
 /// Narrow validation permissions granted by an extension.
 #[derive(Default)]
 pub struct ExtensionValidationContext {
-    accessors_without_buffer_view: Vec<usize>,
+    // A set: an exemption is granted once per accessor an extension
+    // compresses, and a document may hold any number of them.
+    accessors_without_buffer_view: std::collections::HashSet<usize>,
 }
 
 impl ExtensionValidationContext {
     /// Allows a registered extension to omit a buffer view for one accessor.
     pub fn allow_accessor_without_buffer_view(&mut self, index: usize) {
-        if !self.accessors_without_buffer_view.contains(&index) {
-            self.accessors_without_buffer_view.push(index);
-        }
+        self.accessors_without_buffer_view.insert(index);
     }
     /// Returns whether an accessor has received that narrow exemption.
     pub fn allows_accessor_without_buffer_view(&self, index: usize) -> bool {

@@ -801,6 +801,142 @@ fn draco_validation_is_linear_in_attributes() {
     );
 }
 
+/// The shortest of two timings of `run(count)`, for growth tests that compare
+/// four times the input with one: linear work takes about four times as long,
+/// quadratic sixteen.
+fn quadrupled(run: impl Fn(usize) -> std::time::Duration, few: usize) -> (u32, u32) {
+    let time = |count| (0..2).map(|_| run(count)).min().unwrap();
+    let (few, many) = (time(few), time(few * 4));
+    (
+        u32::try_from(few.as_micros()).unwrap(),
+        u32::try_from(many.as_micros()).unwrap(),
+    )
+}
+
+/// Extension validation is linear in the accessors a Draco extension exempts
+/// from needing a buffer view: each exemption is kept in a set, not a list
+/// searched once per accessor. Only that validation is timed, so the rest of
+/// parsing does not hide its growth.
+#[cfg(feature = "draco-decode")]
+#[test]
+fn draco_exemptions_are_linear_in_primitives() {
+    let (few, many) = quadrupled(
+        |count| {
+            let accessors = vec![
+                r#"{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}"#;
+                count
+            ]
+            .join(",");
+            let primitives = (0..count)
+                .map(|i| {
+                    format!(
+                        r#"{{"attributes":{{"POSITION":{i}}},"extensions":{{"KHR_draco_mesh_compression":{{"bufferView":0,"attributes":{{"POSITION":0}}}}}}}}"#
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let json = format!(
+                r#"{{"asset":{{"version":"2.0"}},"extensionsUsed":["KHR_draco_mesh_compression"],"buffers":[{{"byteLength":4,"uri":"data:application/octet-stream;base64,AAAAAA=="}}],"bufferViews":[{{"buffer":0,"byteLength":4}}],"accessors":[{accessors}],"meshes":[{{"primitives":[{primitives}]}}]}}"#
+            );
+            let document = Document::from_json_bytes(json.as_bytes()).unwrap();
+            let registry = crate::ExtensionRegistry::default();
+            let start = std::time::Instant::now();
+            registry.validate(&document).unwrap();
+            start.elapsed()
+        },
+        4_000,
+    );
+    assert!(
+        many < few * 8,
+        "{many} us for 16000 primitives, {few} us for 4000"
+    );
+}
+
+/// A GLB export that merges buffers past unverified extensions names each
+/// once, in a set rather than a list searched once per name.
+#[cfg(feature = "write")]
+#[test]
+fn unverified_extension_names_are_linear() {
+    let (few, many) = quadrupled(
+        |count| {
+            let names: Vec<String> = (0..count).map(|i| format!("VENDOR_{i}")).collect();
+            let json = format!(
+                r#"{{"asset":{{"version":"2.0"}},"extensionsUsed":[{}],"extensions":{{{}}},"buffers":[{{"byteLength":1,"uri":"data:application/octet-stream;base64,AQ=="}},{{"byteLength":1,"uri":"data:application/octet-stream;base64,Ag=="}}]}}"#,
+                names
+                    .iter()
+                    .map(|name| format!(r#""{name}""#))
+                    .collect::<Vec<_>>()
+                    .join(","),
+                names
+                    .iter()
+                    .map(|name| format!(r#""{name}":{{}}"#))
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
+            let scene = parse(json.as_bytes(), ValidationProfile::Gltf20).unwrap();
+            let options = crate::ExportOptions {
+                allow_unverified_extensions: true,
+            };
+            let start = std::time::Instant::now();
+            let export = scene
+                .to_bytes_with_options(crate::OutputFormat::GlbV2, &options)
+                .unwrap();
+            assert_eq!(export.unverified_extensions.len(), count);
+            start.elapsed()
+        },
+        2_000,
+    );
+    assert!(
+        many < few * 8,
+        "{many} us for 8000 names, {few} us for 2000"
+    );
+}
+
+/// A nested asset resolves each of its URIs through its parent's aliases in
+/// constant time: a map, not a list searched once per URI.
+#[cfg(feature = "resources")]
+#[test]
+fn alias_lookups_are_linear_in_aliases() {
+    let (few, many) = quadrupled(
+        |count| {
+            let buffers = (0..count)
+                .map(|i| format!(r#"{{"byteLength":1,"uri":"b{i}.bin"}}"#))
+                .collect::<Vec<_>>()
+                .join(",");
+            let child = format!(r#"{{"asset":{{"version":"2.1"}},"buffers":[{buffers}]}}"#);
+            let aliases = (0..count)
+                .map(|i| format!(r#"{{"alias":"b{i}.bin","file":1}}"#))
+                .collect::<Vec<_>>()
+                .join(",");
+            let root = format!(
+                r#"{{"asset":{{"version":"2.1"}},"files":[{{"uri":"child.gltf","mimeType":"model/gltf+json","aliases":[{aliases}]}},{{"uri":"data:application/octet-stream;base64,AQ==","mimeType":"application/octet-stream"}}],"externalAssets":[{{"file":0}}]}}"#
+            );
+            let resolver = |uri: &str| match uri {
+                "child.gltf" => Ok(child.clone().into_bytes()),
+                _ => Err(crate::GltfError::ExternalResourceDenied(uri.into())),
+            };
+            let root = parse(root.as_bytes(), ValidationProfile::Gltf21Draft).unwrap();
+            let start = std::time::Instant::now();
+            let child = root
+                .load_asset(
+                    crate::FileIndex(0),
+                    &resolver,
+                    &crate::ResourceLimits::default(),
+                    ValidationProfile::Gltf21Draft,
+                    &crate::ExtensionRegistry::default(),
+                )
+                .unwrap();
+            assert_eq!(child.resources.buffers.len(), count);
+            start.elapsed()
+        },
+        2_000,
+    );
+    assert!(
+        many < few * 8,
+        "{many} us for 8000 aliases, {few} us for 2000"
+    );
+}
+
 /// Rewriting a primitive reads each morph target's accessor count through
 /// the tape, so a count padded to any length and named by many targets costs
 /// its length once, not once per target.

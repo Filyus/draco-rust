@@ -196,6 +196,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the web converter's `decompress` stalled on such a scene. The primitives
   are now read from the unchanged import, validated once, and the extension
   lists, unique IDs and validation are settled once at the end.
+- **Three more lookups are linear in what a document lists.** The accessors
+  a Draco extension exempts from needing a buffer view, the unverified
+  extension names a GLB merge reports, and a nested asset's aliases were
+  each kept in a list searched once per element, so 80,000 of them took
+  seconds; each is now a set or a map.
 - **The `meshopt` decoders refuse a destination of the wrong size.**
   `decode_vertex_buffer`, `decode_index_buffer`, `decode_index_sequence` and
   `apply_filter` panicked when called directly with a destination shorter
