@@ -9,8 +9,8 @@ use crate::gltf_error::{GltfError, Result};
 const GLB_MAGIC: u32 = 0x4654_6c67;
 const GLB_VERSION_V2: u32 = 2;
 const GLB_VERSION_V3: u32 = 3;
-const GLB_CHUNK_JSON: u32 = 0x4e4f_534a;
-const GLB_CHUNK_BIN: u32 = 0x004e_4942;
+pub(crate) const GLB_CHUNK_JSON: u32 = 0x4e4f_534a;
+pub(crate) const GLB_CHUNK_BIN: u32 = 0x004e_4942;
 /// Version 3 starts every chunk on this boundary, counted from the file start.
 const V3_CHUNK_ALIGNMENT: u64 = 8;
 
@@ -55,7 +55,7 @@ pub fn build_glb_from_json(
 ///
 /// That is a chunk of a type this crate does not know, which the GLB
 /// specification sets aside for extensions, and in version 3 also a BIN chunk
-/// no `buffer.chunk` names. Its bytes are carried unread; an extension that
+/// no `buffer.chunk` names or a JSON chunk after the document's own. Its bytes are carried unread; an extension that
 /// uses it addresses it by `index`, which GLB output keeps where it can.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,10 +71,10 @@ pub struct GlbExtraChunk {
 }
 
 impl GlbExtraChunk {
-    /// Whether GLB v2 can hold this chunk: it is not a second BIN chunk and
-    /// has no version 3 encoding.
+    /// Whether GLB v2 can hold this chunk: it is not a second BIN or JSON
+    /// chunk and has no version 3 encoding.
     pub fn fits_glb_v2(&self) -> bool {
-        self.kind != GLB_CHUNK_BIN && self.encoding == 0
+        self.kind != GLB_CHUNK_BIN && self.kind != GLB_CHUNK_JSON && self.encoding == 0
     }
 }
 
@@ -90,6 +90,23 @@ impl<'a> GlbChunkOut<'a> {
     pub(crate) fn bin(data: &'a [u8]) -> Self {
         Self {
             kind: GLB_CHUNK_BIN,
+            encoding: 0,
+            data,
+        }
+    }
+
+    pub(crate) fn json(data: &'a [u8]) -> Self {
+        Self {
+            kind: GLB_CHUNK_JSON,
+            encoding: 0,
+            data,
+        }
+    }
+
+    /// A plain chunk of `kind` holding a buffer's bytes.
+    pub(crate) fn buffer(kind: u32, data: &'a [u8]) -> Self {
+        Self {
+            kind,
             encoding: 0,
             data,
         }
@@ -125,7 +142,11 @@ pub(crate) fn build_glb_chunks(
     build_glb(&all, format)
 }
 
-fn build_glb(chunks: &[GlbChunkOut<'_>], format: GltfContainerFormat) -> Result<Vec<u8>> {
+/// Builds a GLB container of `chunks` in order, the JSON chunk among them.
+pub(crate) fn build_glb(
+    chunks: &[GlbChunkOut<'_>],
+    format: GltfContainerFormat,
+) -> Result<Vec<u8>> {
     if !matches!(
         format,
         GltfContainerFormat::GlbV2 | GltfContainerFormat::GlbV3
@@ -843,8 +864,8 @@ fn unsupported_chunk_encoding() -> GltfError {
     )
 }
 
-/// Copies every chunk of `layout` that is neither the JSON chunk nor the
-/// storage of one of `references`, whatever its type or encoding, each under
+/// Copies every chunk of `layout` that is neither the document's JSON chunk
+/// nor the storage of one of `references`, whatever its type or encoding, each under
 /// `max_bytes` and all of them under `max_total`.
 ///
 /// A buffer stores its bytes in the chunk its `chunk` names, and buffer 0
@@ -877,10 +898,16 @@ pub(crate) fn read_extra_glb_chunks(
     {
         owned[1] = true;
     }
+    // The first JSON chunk is the document; a later one is content a buffer
+    // may name, and kept like any other chunk when none does.
+    let main_json = layout
+        .chunks
+        .iter()
+        .position(|chunk| chunk.kind == GLB_CHUNK_JSON);
     let mut extras = Vec::new();
     let mut total = 0usize;
     for (index, chunk) in layout.chunks.iter().enumerate() {
-        if chunk.kind == GLB_CHUNK_JSON
+        if Some(index) == main_json
             || owned[index]
             || (chunk.kind == GLB_CHUNK_BIN && chunk.encoding == 0 && chunk.length == 0)
         {

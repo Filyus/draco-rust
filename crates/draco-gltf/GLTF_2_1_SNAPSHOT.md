@@ -27,7 +27,8 @@ example the GLB version 3 chunk header. Compare a new snapshot against
   boundaries, and padding outside chunk lengths. Import resolves explicit
   buffer references to any plain chunk type and reads the declared buffer
   prefix. Inspection exposes encoding metadata; payload loading requires a
-  known encoding. The writer consolidates buffers into one BIN chunk.
+  known encoding. The writer gives each buffer of a 2.1 document a chunk of
+  its own and consolidates the buffers of a 2.0 document into one BIN chunk.
 - `files` references (`mimeType` plus exactly one of URI or buffer view),
   `externalAssets` model indirection, and explicit loading of nested assets.
 - One preferred scene with read compatibility for legacy multiple scenes.

@@ -31,20 +31,29 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   naming its own through `chunk`, so no buffer index or offset moves and no
   extension is checked. A 2.0 document has no `buffer.chunk` and still merges.
 - **GLB output keeps the chunks an extension added.** A chunk of a type this
-  crate does not know, and in version 3 a BIN chunk no buffer names, used to
-  be dropped on import; `Import::glb_extra_chunks` now carries each as a
+  crate does not know, and in version 3 a BIN chunk no buffer names or a JSON
+  chunk after the document's own, used to be dropped on import; `Import::glb_extra_chunks` now carries each as a
   `GlbExtraChunk` with its index, type, encoding and bytes; an empty plain
   BIN chunk carries nothing and is not kept. GLB v3 output keeps each at its
   index and places the BIN chunks around them, so a buffer keeps the chunk it
   named while that is free, and fills an index left over with an empty BIN
-  chunk. It refuses an extra at index 0, where it writes JSON, and for a glTF
-  2.0 document one at index 1, where that document's buffer has to be. GLB v2
+  chunk. The document's JSON chunk stays at its index too, since version 3
+  lets other chunks precede it, and a buffer placed anew goes after it. A
+  glTF 2.0 document reads its buffer only from chunk 1 behind a JSON chunk
+  0, so for one an extra at index 0 or 1 refuses. GLB v2
   output writes them after the BIN chunk in their old order, which moves them
   when the BIN chunk appears or goes, and names each one it moves in
-  `ExportOutput::moved_glb_chunks`; it refuses one that is a BIN chunk or
-  has a version 3 encoding (`GlbExtraChunk::fits_glb_v2`). `.gltf` output
+  `ExportOutput::moved_glb_chunks`; it refuses one that is a second BIN or
+  JSON chunk or has a version 3 encoding (`GlbExtraChunk::fits_glb_v2`). `.gltf` output
   refuses while any remain; `Import::retain_glb_extra_chunks` drops them.
   Extra chunks count toward `ResourceLimits::max_total_buffer_bytes`.
+- **A GLB v3 buffer keeps the type of the chunk it names.** glTF 2.1 lets
+  `buffer.chunk` name a chunk of any type, such as a second JSON chunk holding
+  an embedded asset. GLB v3 output wrote every buffer as BIN; a buffer that
+  still names its source chunk and holds all of it is now written back in a
+  chunk of that type, while one holding only a prefix gets BIN.
+  `embed_images_in_place` drops the `chunk` of the buffer it grows, which
+  then gets a BIN chunk.
 - **GLB output of a document without buffer bytes loads again.** A document
   with no buffers no longer gains an empty buffer it cannot read back, and an
   empty buffer keeps the empty BIN chunk it is read from.
