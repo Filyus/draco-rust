@@ -139,6 +139,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     checked. **Breaking:** the per-object `uid()` accessors are removed in
     favour of `Document::unique_ids` and `Document::unique_id`, and the
     per-object `uid` property is no longer checked.
+    `materialize_meshopt_in_place` keeps a buffer a unique ID names and
+    moves the ID's pointer with the buffers it renumbers; GLB output refuses
+    when it would remove what an ID names, a buffer folded into the first or
+    a `uri` whose bytes move into a chunk, instead of writing a file that
+    does not load.
   - With `asset.minVersion` `"2.1"`, the `KHR_mesh_quantization` formats
     need no extension declaration, `TEXCOORD_n` and `COLOR_n` may skip
     indices, and `node.visible` and its `STEP`-only `visible` animation

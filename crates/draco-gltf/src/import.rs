@@ -934,6 +934,7 @@ impl Import {
                 .collect();
             let placement = place_v3_bin_chunks(extras, &preferred, self.output_json_chunk())?;
             let json = chunked_glb_json(self.document(), &self.resources.buffers, &placement.bins)?;
+            check_unique_ids_survive(self.document(), &json)?;
             let bins: Vec<GlbChunkOut<'_>> = self
                 .document()
                 .buffers()
@@ -996,6 +997,7 @@ impl Import {
                 bin.len(),
                 chunk.filter(|_| glb_2_1),
             )?;
+            check_unique_ids_survive(self.document(), &json)?;
             // A 2.1 document's one buffer is all of the merged chunk, so it
             // keeps the type of the chunk it named.
             let kind = match self.document().buffers().into_iter().next() {
@@ -1030,6 +1032,7 @@ impl Import {
             bin.len(),
             (version_2_1 && !bins.is_empty()).then_some(1),
         )?;
+        check_unique_ids_survive(self.document(), &json)?;
         let chunks: Vec<GlbChunkOut<'_>> = bins
             .iter()
             .map(|bin| GlbChunkOut::bin(bin))
@@ -1274,6 +1277,19 @@ impl Import {
                         }
                     }
                 }
+                // A buffer a unique ID names stays, so the ID keeps naming it.
+                if let Some(entries) = root.get("uniqueIds").and_then(Value::as_object) {
+                    for (_, entry) in entries {
+                        if let Some(used) = entry
+                            .get("pointer")
+                            .and_then(Value::as_str)
+                            .and_then(pointer_into_buffer)
+                            .and_then(|(index, _)| used_buffers.get_mut(index))
+                        {
+                            *used = true;
+                        }
+                    }
+                }
                 if used_buffers.iter().any(|&used| !used) {
                     let mut remap = vec![None; declared];
                     let mut next_index = 0usize;
@@ -1306,6 +1322,23 @@ impl Import {
                                         *slot = Value::from(new_index);
                                     }
                                 }
+                            }
+                        }
+                    }
+                    if let Some(entries) = root.get_mut("uniqueIds").and_then(Value::as_object_mut)
+                    {
+                        for (_, entry) in entries {
+                            let Some(slot) = entry.get_mut("pointer") else {
+                                continue;
+                            };
+                            let moved = slot.as_str().and_then(pointer_into_buffer).and_then(
+                                |(old_index, rest)| {
+                                    let new_index = remap.get(old_index).copied().flatten()?;
+                                    Some(format!("/buffers/{new_index}{rest}"))
+                                },
+                            );
+                            if let Some(moved) = moved {
+                                *slot = Value::String(moved);
                             }
                         }
                     }
@@ -2147,6 +2180,41 @@ fn compact_buffer_views(
     Some((moves, cursor))
 }
 
+/// The buffer a JSON pointer leads into, and the rest of the pointer past its
+/// index: `/buffers/3/name` gives `(3, "/name")`. `None` for a pointer
+/// outside `/buffers` or an index [`JsonRef::pointer`] would not resolve.
+#[cfg(feature = "write")]
+fn pointer_into_buffer(pointer: &str) -> Option<(usize, &str)> {
+    let rest = pointer.strip_prefix("/buffers/")?;
+    let (digits, rest) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    if digits.is_empty()
+        || !digits.bytes().all(|byte| byte.is_ascii_digit())
+        || (digits.len() > 1 && digits.starts_with('0'))
+    {
+        return None;
+    }
+    Some((digits.parse().ok()?, rest))
+}
+
+/// Refuses GLB output in which a glTF 2.1 unique ID of `document` would name
+/// nothing: a buffer the merge folds into the first, or the `uri` the bytes
+/// leave for a chunk. GLB output moves no other element, so an ID that still
+/// resolves in `json` names what it named.
+fn check_unique_ids_survive(document: &Document, json: &[u8]) -> Result<()> {
+    if document.unique_ids().next().is_none() {
+        return Ok(());
+    }
+    let output = crate::json::Tape::parse(json).map_err(Error::Json)?;
+    for (uid, pointer) in document.unique_ids() {
+        if output.root().pointer(pointer).is_none() {
+            return Err(Error::Validation(vec![format!(
+                "GLB output removes {pointer:?}, which unique ID {uid:?} names"
+            )]));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(feature = "write")]
 fn can_compact_buffers_safely(root: JsonRef<'_>, registry: &ExtensionRegistry) -> bool {
     if has_buffer_animation_pointer(root) {
@@ -2938,6 +3006,57 @@ mod tests {
                 .get("extensionsRequired")
                 .is_none());
         }
+    }
+
+    /// Dropping the buffer of the compressed stream renumbers the ones after
+    /// it, and a unique ID follows its buffer to the new index; a buffer an ID
+    /// names is not dropped at all.
+    #[cfg(feature = "write")]
+    #[test]
+    fn materialize_meshopt_in_place_keeps_what_unique_ids_name() {
+        let encoded = meshopt_vertex_stream();
+        let materialize = |unique_ids: &str| {
+            let json = format!(
+                r#"{{"asset":{{"version":"2.1"}},
+                "extensionsUsed":["{EXT_MESHOPT_COMPRESSION}"],
+                "extensionsRequired":["{EXT_MESHOPT_COMPRESSION}"],
+                "buffers":[{{"byteLength":{}}},
+                           {{"byteLength":4,"extensions":{{"{EXT_MESHOPT_COMPRESSION}":{{"fallback":true}}}}}}],
+                "bufferViews":[{{"buffer":1,"byteLength":4,
+                    "extensions":{{"{EXT_MESHOPT_COMPRESSION}":{{"buffer":0,"byteOffset":0,"byteLength":{},
+                        "byteStride":4,"count":1,"mode":"ATTRIBUTES"}}}}}}],
+                "uniqueIds":{unique_ids}}}"#,
+                encoded.len(),
+                encoded.len(),
+            );
+            let glb = crate::container::build_glb_from_json(
+                json.as_bytes(),
+                &encoded,
+                GltfContainerFormat::GlbV2,
+            )
+            .unwrap();
+            let mut import = parse(&glb, ValidationProfile::Gltf21Draft).unwrap();
+            assert!(import.materialize_meshopt_in_place().unwrap());
+            import
+        };
+
+        let import = materialize(r#"{"fallback":{"pointer":"/buffers/1/byteLength"}}"#);
+        assert_eq!(import.resources.buffers.len(), 1);
+        assert_eq!(import.resources.buffers[0], [1, 2, 3, 4]);
+        assert_eq!(
+            import.document().unique_ids().collect::<Vec<_>>(),
+            [("fallback", "/buffers/0/byteLength")]
+        );
+
+        let import = materialize(
+            r#"{"stream":{"pointer":"/buffers/0"},"fallback":{"pointer":"/buffers/1"}}"#,
+        );
+        assert_eq!(import.resources.buffers.len(), 2);
+        assert_eq!(import.resources.buffers[1], [1, 2, 3, 4]);
+        assert_eq!(
+            import.document().unique_ids().collect::<Vec<_>>(),
+            [("stream", "/buffers/0"), ("fallback", "/buffers/1")]
+        );
     }
 
     /// The compressed range is dead once its view is materialized: a buffer
@@ -4217,6 +4336,29 @@ mod tests {
         };
         assert_eq!(offset_of_second(5130), 8);
         assert_eq!(offset_of_second(5126), 4);
+    }
+
+    /// GLB output folds every buffer into the first and moves the bytes of a
+    /// `uri` into a chunk; a unique ID naming either would name nothing in
+    /// the file, so the write refuses instead of producing one that does not
+    /// load.
+    #[test]
+    fn glb_output_refuses_to_drop_what_a_unique_id_names() {
+        let write = |pointer: &str, format| {
+            let json = format!(
+                r#"{{"asset":{{"version":"2.1"}},"buffers":[{{"byteLength":4,"uri":"data:application/octet-stream;base64,AAAAAA=="}},{{"byteLength":4,"uri":"data:application/octet-stream;base64,AQEBAQ=="}}],"uniqueIds":{{"id":{{"pointer":"{pointer}"}}}}}}"#
+            );
+            let import = parse(json.as_bytes(), ValidationProfile::Gltf21Draft).unwrap();
+            import.to_bytes(format)
+        };
+        assert!(write("/buffers/1", crate::OutputFormat::GlbV2).is_err());
+        assert!(write("/buffers/0/uri", crate::OutputFormat::GlbV3).is_err());
+        assert!(write("/buffers/1/uri", crate::OutputFormat::GlbV2).is_err());
+        for format in [crate::OutputFormat::GlbV2, crate::OutputFormat::GlbV3] {
+            let glb = write("/buffers/0", format).unwrap();
+            let reread = parse(&glb, ValidationProfile::Gltf21Draft).unwrap();
+            assert!(reread.document().unique_id("id").is_some());
+        }
     }
 
     /// GLB v2 pads a chunk to four bytes, so a version 3 extra chunk of
