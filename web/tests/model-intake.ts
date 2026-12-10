@@ -52,6 +52,8 @@ assert.equal(resolveUriPath('', './mesh.bin'), 'mesh.bin');
 // Above the root there is nothing to find, because nothing above it was given.
 assert.equal(resolveUriPath('glTF', '../../escape.bin'), null);
 assert.equal(resolveUriPath('', '../escape.bin'), null);
+// A malformed escape names nothing rather than throwing.
+assert.equal(resolveUriPath('glTF', 'bad%E0%A4%A.bin'), null);
 // A percent-encoded URI names the same file as the plain one.
 assert.equal(resolveUriPath('glTF', 'two%20words.bin'), 'glTF/two words.bin');
 
@@ -314,6 +316,9 @@ for (const ascii of [false, true]) {
   new DataView(cut.buffer).setUint32(4, 2, true);
   const truncated = bytesEntry('cut.glb', cut);
   assert.deepEqual((await readModel(truncated, [truncated, ...companions])).missing, []);
+  // Lists that are not arrays name nothing; the reader refuses the document.
+  const odd = bytesEntry('odd.gltf', new TextEncoder().encode('{"asset":{"version":"2.0"},"buffers":5,"files":{}}'));
+  assert.deepEqual((await readModel(odd, [odd, ...companions])).missing, []);
 }
 
 console.log('model-intake: OK');

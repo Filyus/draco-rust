@@ -96,7 +96,14 @@ function baseNameOf(path: string): string {
  */
 export function resolveUriPath(directory: string, uri: string): string | null {
   const segments = directory ? directory.split('/') : [];
-  for (const segment of decodeURIComponent(uri).split('/')) {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(uri);
+  } catch {
+    // A malformed escape names no file there is to offer.
+    return null;
+  }
+  for (const segment of decoded.split('/')) {
     if (segment === '' || segment === '.') continue;
     if (segment !== '..') segments.push(segment);
     else if (segments.length > 0) segments.pop();
@@ -375,9 +382,10 @@ export async function readModel(model: IntakeEntry, entries: IntakeEntry[]): Pro
   } else if (extension === 'gltf' || extension === 'glb') {
     const document = documentJson(data);
     // glTF 2.1 `files` name external assets and other companions by URI too.
-    const named = [...(document?.buffers as { uri?: string }[] ?? []),
-      ...(document?.images as { uri?: string }[] ?? []),
-      ...(document?.files as { uri?: string }[] ?? [])];
+    // Each list only when it is one: the reader refuses a document whose
+    // list is anything else, and says why better than a TypeError here.
+    const list = (value: unknown) => (Array.isArray(value) ? (value as { uri?: string }[]) : []);
+    const named = [...list(document?.buffers), ...list(document?.images), ...list(document?.files)];
     for (const entry of named) {
       if (typeof entry?.uri === 'string') await take(entry.uri);
     }
