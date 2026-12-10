@@ -5,6 +5,17 @@ use super::{index_value, ComponentType, ValidationProfile};
 
 pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile) -> Result<()> {
     let mesh_quantization = crate::attribute_rules::mesh_quantization(root);
+    // Functionality glTF 2.1 promotes from extensions counts only in a draft
+    // document that sets `asset.minVersion` to 2.1.
+    let promoted =
+        profile == ValidationProfile::Gltf21Draft && crate::attribute_rules::min_version_2_1(root);
+    let version_2_1 =
+        profile == ValidationProfile::Gltf21Draft && crate::attribute_rules::version_2_1(root);
+    for field in ["extensionsUsed", "extensionsRequired"] {
+        if let Some(names) = root.get(field).and_then(JsonRef::as_array) {
+            unique_elements(names, field)?;
+        }
+    }
     let accessors = root
         .get("accessors")
         .and_then(JsonRef::as_array)
@@ -69,7 +80,7 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
                 "unsupported accessor componentType {component}"
             )])
         })?;
-        if !crate::attribute_rules::core_component_type(component) {
+        if !crate::attribute_rules::accessor_component_type(component, version_2_1) {
             return Err(Error::Validation(vec![format!(
                 "accessor componentType {component:?} is not permitted by {profile:?}"
             )]));
@@ -77,7 +88,10 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
         if let Some(normalized) = accessor.get("normalized") {
             let valid = match normalized.as_bool() {
                 Some(false) => true,
-                Some(true) => !matches!(component, ComponentType::F32 | ComponentType::U32),
+                Some(true) => matches!(
+                    component,
+                    ComponentType::I8 | ComponentType::U8 | ComponentType::I16 | ComponentType::U16
+                ),
                 None => false,
             };
             if !valid {
@@ -212,6 +226,7 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
                 if let Some(name) = crate::attribute_rules::invalid_attribute_semantic(
                     attributes.iter().map(|(name, _)| name),
                     profile,
+                    promoted,
                 ) {
                     return Err(Error::Validation(vec![format!(
                         "invalid indexed attribute semantic {name:?}"
@@ -261,6 +276,15 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
             check(node, field, target)?;
         }
         check(node, "externalAsset", "externalAssets")?;
+        if profile == ValidationProfile::Gltf21Draft
+            && node
+                .get("visible")
+                .is_some_and(|visible| visible.as_bool().is_none())
+        {
+            return Err(Error::Validation(vec![format!(
+                "nodes[{node_index}].visible is not a boolean"
+            )]));
+        }
         if let Some(volume) = node.get("boundingVolume") {
             if !volume.is_object() {
                 return Err(Error::Validation(vec![
@@ -276,6 +300,7 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
             validate_bounding_volume_transform(node_index, volume)?;
         }
         if let Some(children) = node.get("children").and_then(JsonRef::as_array) {
+            unique_elements(children, "node children")?;
             for child in children {
                 if child.as_u64().is_none_or(|index| {
                     usize::try_from(index)
@@ -295,6 +320,7 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
         .unwrap_or_default()
     {
         if let Some(nodes) = scene.get("nodes").and_then(JsonRef::as_array) {
+            unique_elements(nodes, "scene nodes")?;
             for node in nodes {
                 if node.as_u64().is_none_or(|index| {
                     usize::try_from(index)
@@ -318,6 +344,7 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
         check(skin, "inverseBindMatrices", "accessors")?;
         check(skin, "skeleton", "nodes")?;
         if let Some(joints) = skin.get("joints").and_then(JsonRef::as_array) {
+            unique_elements(joints, "skin joints")?;
             for joint in joints {
                 if joint.as_u64().is_none_or(|index| {
                     usize::try_from(index)
@@ -417,10 +444,31 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
                         .get("extensions")
                         .and_then(|extensions| extensions.get(crate::KHR_ANIMATION_POINTER))
                         .is_some();
-                if !pointed && !matches!(path, "translation" | "rotation" | "scale" | "weights") {
+                // `visible` is the path of `node.visible`, which glTF 2.1
+                // promotes from KHR_node_visibility; it switches, so only a
+                // step sampler can drive it.
+                let visible = promoted && path == "visible";
+                if !pointed
+                    && !visible
+                    && !matches!(path, "translation" | "rotation" | "scale" | "weights")
+                {
                     return Err(Error::Validation(vec![format!(
                         "animation channel target path {path:?} is invalid"
                     )]));
+                }
+                if visible {
+                    let interpolation = channel
+                        .get("sampler")
+                        .and_then(JsonRef::as_u64)
+                        .and_then(|index| samplers.get(usize::try_from(index).ok()?))
+                        .and_then(|sampler| sampler.get("interpolation"))
+                        .and_then(JsonRef::as_str)
+                        .unwrap_or("LINEAR");
+                    if interpolation != "STEP" {
+                        return Err(Error::Validation(vec![
+                            "an animation of node visibility must use STEP interpolation".into(),
+                        ]));
+                    }
                 }
             } else {
                 return Err(Error::Validation(vec![
@@ -432,7 +480,7 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
     validate_draco_extension(root, &check)?;
     if profile == ValidationProfile::Gltf21Draft {
         validate_shapes(root)?;
-        validate_uids(root)?;
+        validate_unique_ids(root)?;
     }
     Ok(())
 }
@@ -904,85 +952,114 @@ fn validate_bounding_volume_transform(node: usize, volume: JsonRef<'_>) -> Resul
     Ok(())
 }
 
+/// glTF 2.0.2 and 2.1 require the elements of several arrays to be unique:
+/// root nodes of a scene, children of a node, joints of a skin and the
+/// extension lists. A duplicate of an index or a name refuses.
 #[cfg(feature = "strict-validation")]
-fn validate_uids(root: JsonRef<'_>) -> Result<()> {
-    use std::collections::BTreeMap;
+fn unique_elements(array: JsonArray<'_>, what: &str) -> Result<()> {
+    use std::collections::BTreeSet;
 
-    const KINDS: [&str; 16] = [
-        "accessors",
-        "animations",
-        "buffers",
-        "bufferViews",
-        "cameras",
-        "externalAssets",
-        "files",
-        "images",
-        "materials",
-        "meshes",
-        "nodes",
-        "samplers",
-        "scenes",
-        "shapes",
-        "skins",
-        "textures",
-    ];
-    // Every object of every kind, in the order the checks report them.
-    let objects = || {
-        KINDS.into_iter().flat_map(|kind| {
-            root.get(kind)
-                .and_then(JsonRef::as_array)
-                .unwrap_or_default()
-                .iter()
-                .enumerate()
-                .map(move |(index, value)| ((kind, index), value))
-        })
-    };
-    // A place is kept as kind and index and spelled out only for a refusal:
-    // this runs on every read of a draft document, over every object it has,
-    // and almost none of them carry a UID.
-    let place = |(kind, index): (&str, usize)| format!("{kind}[{index}]");
-
-    let mut uids = BTreeMap::new();
-    for (location, value) in objects() {
-        if let Some(uid) = value.get("uid") {
-            let uid = uid.as_str().ok_or_else(|| {
-                Error::Validation(vec![format!("{}.uid is not a string", place(location))])
-            })?;
-            if let Some(previous) = uids.insert(uid, location) {
-                return Err(Error::Validation(vec![format!(
-                    "{}.uid duplicates {}.uid",
-                    place(location),
-                    place(previous)
-                )]));
-            }
-        }
-    }
-    if uids.is_empty() {
-        return Ok(());
-    }
-
-    // Several objects may share a name, so every holder is kept: a UID that
-    // equals the name of any other object is a conflict, not only of the last.
-    // Only names some UID equals can conflict, so only those are collected.
-    let mut names: BTreeMap<&str, Vec<(&str, usize)>> = BTreeMap::new();
-    for (location, value) in objects() {
-        if let Some(name) = value.get("name").and_then(JsonRef::as_str) {
-            if uids.contains_key(name) {
-                names.entry(name).or_default().push(location);
-            }
-        }
-    }
-    for (uid, location) in &uids {
-        if let Some(named) = names
-            .get(uid)
-            .and_then(|holders| holders.iter().find(|holder| *holder != location))
-        {
+    let mut indices = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    for element in array.iter() {
+        let fresh = match (element.as_u64(), element.as_str()) {
+            (Some(index), _) => indices.insert(index),
+            (None, Some(name)) => names.insert(name),
+            (None, None) => true,
+        };
+        if !fresh {
             return Err(Error::Validation(vec![format!(
-                "{}.uid conflicts with {}.name",
-                place(*location),
-                place(*named)
+                "{what} contain a duplicate element"
             )]));
         }
     }
     Ok(())
+}
+
+/// The root `uniqueIds` object of glTF 2.1: each key is a UID, not empty and
+/// free of the characters the draft reserves, and each value names an
+/// existing element of the document with a JSON pointer that does not lead
+/// back into `uniqueIds`.
+#[cfg(feature = "strict-validation")]
+fn validate_unique_ids(root: JsonRef<'_>) -> Result<()> {
+    use std::collections::BTreeSet;
+
+    let Some(unique_ids) = root.get("uniqueIds") else {
+        return Ok(());
+    };
+    let entries = unique_ids
+        .as_object()
+        .ok_or_else(|| Error::Validation(vec!["uniqueIds is not an object".into()]))?;
+    if entries.is_empty() {
+        return Err(Error::Validation(vec!["uniqueIds is empty".into()]));
+    }
+    let mut seen = BTreeSet::new();
+    for (uid, entry) in entries.iter() {
+        if uid.is_empty() || uid.chars().any(reserved_in_unique_id) {
+            return Err(Error::Validation(vec![format!(
+                "unique ID {uid:?} is empty or contains a reserved character"
+            )]));
+        }
+        if !seen.insert(uid) {
+            return Err(Error::Validation(vec![format!(
+                "unique ID {uid:?} appears twice"
+            )]));
+        }
+        let pointer = entry
+            .get("pointer")
+            .and_then(JsonRef::as_str)
+            .ok_or_else(|| {
+                Error::Validation(vec![format!("unique ID {uid:?} has no pointer string")])
+            })?;
+        if !is_json_pointer(pointer)
+            || pointer == "/uniqueIds"
+            || pointer.starts_with("/uniqueIds/")
+        {
+            return Err(Error::Validation(vec![format!(
+                "unique ID {uid:?} pointer {pointer:?} is not a JSON pointer outside uniqueIds"
+            )]));
+        }
+        if root.pointer(pointer).is_none() {
+            return Err(Error::Validation(vec![format!(
+                "unique ID {uid:?} pointer {pointer:?} names nothing in the document"
+            )]));
+        }
+    }
+    Ok(())
+}
+
+/// The characters a glTF 2.1 unique ID may not contain.
+#[cfg(feature = "strict-validation")]
+fn reserved_in_unique_id(character: char) -> bool {
+    matches!(
+        character,
+        '"' | '#'
+            | '*'
+            | ','
+            | '.'
+            | ':'
+            | '|'
+            | '?'
+            | '@'
+            | '<'
+            | '>'
+            | '{'
+            | '}'
+            | '['
+            | ']'
+            | '/'
+            | '\\'
+            | '%'
+    ) || matches!(character, '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}')
+}
+
+/// A non-empty JSON pointer whose escapes are only `~0` and `~1`, as the
+/// `uniqueIds` schema requires.
+#[cfg(feature = "strict-validation")]
+fn is_json_pointer(pointer: &str) -> bool {
+    pointer.starts_with('/')
+        && pointer
+            .split('~')
+            .skip(1)
+            .all(|rest| rest.starts_with('0') || rest.starts_with('1'))
 }

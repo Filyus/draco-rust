@@ -431,9 +431,14 @@ impl PackedGeometry {
         quantized: bool,
     ) -> std::result::Result<(), GeometryError> {
         self.validate_structure()?;
+        // Geometry does not know its document's `asset.minVersion`, which
+        // decides whether glTF 2.1 lets `TEXCOORD_n` and `COLOR_n` skip an
+        // index, so the draft profile allows the gaps here and document
+        // validation holds the rest.
         if let Some(name) = crate::attribute_rules::invalid_attribute_semantic(
             self.attributes.iter().map(PackedAttribute::semantic),
             profile,
+            profile == ValidationProfile::Gltf21Draft,
         ) {
             return Err(GeometryError::InvalidAttributeSemantic(name.into()));
         }

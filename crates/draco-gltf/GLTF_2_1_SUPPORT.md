@@ -1,10 +1,10 @@
 # glTF 2.1 draft support status
 
-Status as of 2026-11-11 for `draco-gltf`.
+Status as of 2026-12-10 for `draco-gltf`.
 
 glTF 2.1 is still a draft. This implementation targets the Khronos glTF
 repository's `draft-2.1` branch at commit
-[`fab13e27aa347f22b57a829e76401b760a25cbe7`](https://github.com/KhronosGroup/glTF/commit/fab13e27aa347f22b57a829e76401b760a25cbe7).
+[`8f63bfc62dd12d242f7c77944191725e4086785f`](https://github.com/KhronosGroup/glTF/commit/8f63bfc62dd12d242f7c77944191725e4086785f).
 It does not claim conformance with a future final glTF 2.1 specification.
 Updating the snapshot is an explicit compatibility change, not an automatic
 dependency update.
@@ -21,14 +21,14 @@ dependency update.
 | External assets | Supported | Typed references and explicit loading, with glTF MIME types checked under `strict-validation`. The caller composes scenes. |
 | Shapes | Partial validation | Typed views and root references. Strict checks cover primitive shape parameters and the mesh index, single triangle primitive, and POSITION requirements of `mesh` and `convexMesh`. Geometric convexity, non-zero volume, outward winding, and morphed shape evaluation are caller responsibilities. |
 | Bounding volumes / BVH links | Supported | `node.boundingVolume.shape` is typed and range-checked, and `rotation`, `scale` and `translation` are checked for length and numeric form. Whether a volume encloses its geometry is not checked. |
-| UIDs | Partial semantic support | UIDs are exposed, must be strings, are file-wide unique and may not equal the name of any other object. Only the explainer ([#2597](https://github.com/KhronosGroup/glTF/issues/2597)) defines them: the `draft-2.1` branch has no text or schema for `uid`, and the explainer leaves the character set to be chosen, so it is not checked. |
+| UIDs | Supported | The root `uniqueIds` object: keys are non-empty and free of the reserved characters, and each `pointer` is a JSON pointer naming an existing element outside `uniqueIds`. `Document::unique_ids` lists the entries and `Document::unique_id` resolves one. A 2.0 document carrying `uniqueIds` is refused. |
 | Asset thumbnail | Supported | `asset.thumbnail` is exposed and validated as an image index. Image pixel decoding is outside this crate. |
 | Single preferred scene | Supported | New assets use one preferred scene; readers retain glTF 2.0 multiple-scene compatibility. |
-| Indexed attributes | Supported | Indices start at zero, are consecutive, have no leading zeroes, and contain at most nine digits under the pinned draft profile. |
-| Proposed component definitions | JSON preservation | The data model represents `i32`, `f16`, `f64`, `i64` and `u64`. Strict validation and primitive reads and writes reject them according to this snapshot's accessor table. |
-| Mesh quantization | Supported with extension declaration | Ordinary and Draco primitive reads and raw writes accept the extension's formats when `KHR_mesh_quantization` is listed in both root extension arrays. New scenes declare it automatically when their geometry requires it. |
-| Promoted 2.0 extension functionality | Follows pinned syntax | Extension promotion remains under discussion. Geometry validation uses the existing required extension declaration, including for assets with `minVersion: "2.1"`. Other unknown promoted syntax is preserved in JSON. |
-| Full final 2.1 schema validation | Not available | The `draft-2.1` branch carries a schema that Khronos still changes and that defines nothing for UIDs. Validation follows it where this table says so and avoids speculative rules elsewhere. |
+| Indexed attributes | Supported | Indices have no leading zeroes and at most nine digits under the draft profile. They start at zero and are consecutive, except that `TEXCOORD_n` and `COLOR_n` may skip when `asset.minVersion` is `"2.1"`. Arrays whose elements the specification requires to be unique -- scene nodes, children, joints, extension lists -- are checked under both profiles. |
+| Component types of 2.1 | Validation and JSON preservation | Strict validation of a 2.1 document accepts `i32`, `f16`, `f64`, `i64` and `u64` accessors, never normalized, and refuses them in 2.0. No built-in attribute takes them, so primitive reads, raw writes and Draco refuse them. Consolidated GLB buffers start on eight bytes when a 64-bit accessor needs it. |
+| Mesh quantization | Supported | Ordinary and Draco primitive reads and raw writes accept the extension's formats when `KHR_mesh_quantization` is listed in both root extension arrays, or when `asset.minVersion` is `"2.1"`, which promotes it. New scenes declare it automatically when their geometry requires it. |
+| Promoted 2.0 extension functionality | Supported where checked | Under `asset.minVersion` `"2.1"`: quantized formats without the declaration, `node.visible` as a boolean, and the `visible` animation path with `STEP` interpolation. `material.emissiveStrength` and `image/webp` are preserved and need no check here. |
+| Full final 2.1 schema validation | Not available | Khronos still changes the `draft-2.1` schema. Validation follows it where this table says so; the 2.0.2 buffer view stride and target rules, the skin rules and camera projection properties are not checked. |
 
 ## Draco behavior
 
@@ -142,7 +142,7 @@ it ever changed.
 
 - [Khronos: Introducing glTF 2.1 with Complex Scenes](https://www.khronos.org/blog/introducing-gltf-2.1-with-complex-scenes)
 - [Khronos glTF repository](https://github.com/KhronosGroup/glTF)
-- [Pinned upstream commit](https://github.com/KhronosGroup/glTF/commit/fab13e27aa347f22b57a829e76401b760a25cbe7)
+- [Pinned upstream commit](https://github.com/KhronosGroup/glTF/commit/8f63bfc62dd12d242f7c77944191725e4086785f)
 - [glTF 2.0 specification](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
 - [`KHR_draco_mesh_compression` specification](https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_draco_mesh_compression)
 - [Snapshot and update policy](GLTF_2_1_SNAPSHOT.md)

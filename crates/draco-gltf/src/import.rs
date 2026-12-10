@@ -1049,13 +1049,30 @@ impl Import {
         })
     }
 
-    /// Concatenates the resolved buffers, each starting on four bytes, and
-    /// says where each one starts.
+    /// Concatenates the resolved buffers and says where each one starts. Each
+    /// starts on four bytes, or on eight when an accessor has 8-byte
+    /// components, which glTF 2.1 aligns to their size within the buffer.
     fn consolidated_glb_bin(&self) -> Result<(Vec<usize>, Vec<u8>)> {
+        let align = if self.document().accessors().into_iter().any(|accessor| {
+            matches!(
+                self.document()
+                    .accessor(accessor.index())
+                    .and_then(|accessor| accessor.component_type()),
+                Some(
+                    crate::ComponentType::F64
+                        | crate::ComponentType::I64
+                        | crate::ComponentType::U64
+                )
+            )
+        }) {
+            8
+        } else {
+            4
+        };
         let mut offsets = Vec::with_capacity(self.resources.buffers.len());
         let mut bin = Vec::new();
         for resource in &self.resources.buffers {
-            while !bin.len().is_multiple_of(4) {
+            while !bin.len().is_multiple_of(align) {
                 bin.push(0);
             }
             offsets.push(bin.len());
@@ -4181,6 +4198,25 @@ mod tests {
         };
         assert_eq!(chunk_of("2.1", ValidationProfile::Gltf21Draft), Some(1));
         assert_eq!(chunk_of("2.0", ValidationProfile::Gltf20), None);
+    }
+
+    /// glTF 2.1 aligns an accessor to its component size, so merging the
+    /// buffers of a document with 8-byte components starts each on eight.
+    #[test]
+    fn glb_buffer_merge_keeps_8_byte_components_aligned() {
+        let offset_of_second = |component: u32| {
+            let json = format!(
+                r#"{{"asset":{{"version":"2.1"}},"buffers":[{{"byteLength":4,"uri":"data:application/octet-stream;base64,AAAAAA=="}},{{"byteLength":8,"uri":"data:application/octet-stream;base64,AAAAAAAA8D8="}}],"bufferViews":[{{"buffer":1,"byteLength":8}}],"accessors":[{{"bufferView":0,"componentType":{component},"count":1,"type":"SCALAR"}}]}}"#
+            );
+            let import = parse(json.as_bytes(), ValidationProfile::Gltf21Draft).unwrap();
+            let glb = import.to_bytes(crate::OutputFormat::GlbV2).unwrap();
+            let reread = parse(&glb, ValidationProfile::Gltf21Draft).unwrap();
+            reread.document().as_value()["bufferViews"][0]["byteOffset"]
+                .as_u64()
+                .unwrap_or(0)
+        };
+        assert_eq!(offset_of_second(5130), 8);
+        assert_eq!(offset_of_second(5126), 4);
     }
 
     /// GLB v2 pads a chunk to four bytes, so a version 3 extra chunk of

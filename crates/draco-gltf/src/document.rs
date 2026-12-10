@@ -349,7 +349,8 @@ impl Document {
         if profile == ValidationProfile::Gltf20
             && (root.get("externalAssets").is_some()
                 || root.get("files").is_some()
-                || root.get("shapes").is_some())
+                || root.get("shapes").is_some()
+                || root.get("uniqueIds").is_some())
         {
             return Err(Error::Validation(vec![
                 "glTF 2.1 fields require the draft profile".into(),
@@ -358,6 +359,24 @@ impl Document {
         #[cfg(feature = "strict-validation")]
         validation::validate_references(root, profile)?;
         Ok(())
+    }
+
+    /// Iterates over the glTF 2.1 `uniqueIds` entries in document order, each
+    /// as its UID and the JSON pointer it names. Entries whose `pointer` is
+    /// not a string are skipped; `validate` refuses them.
+    pub fn unique_ids(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
+        self.as_json()
+            .get("uniqueIds")
+            .and_then(JsonRef::as_object)
+            .into_iter()
+            .flat_map(|entries| entries.iter())
+            .filter_map(|(uid, entry)| Some((uid, entry.get("pointer")?.as_str()?)))
+    }
+
+    /// The element of the document that the glTF 2.1 unique ID `uid` names.
+    pub fn unique_id(&self, uid: &str) -> Option<JsonRef<'_>> {
+        let (_, pointer) = self.unique_ids().find(|(name, _)| *name == uid)?;
+        self.as_json().pointer(pointer)
     }
 
     /// Iterates over accessor objects in document order.
@@ -527,7 +546,7 @@ impl Document {
     }
 }
 
-fn parse_asset_version(value: &str) -> Option<(u32, u32)> {
+pub(crate) fn parse_asset_version(value: &str) -> Option<(u32, u32)> {
     fn part(value: &str) -> Option<u32> {
         if value.is_empty()
             || value.len() > 9
@@ -561,10 +580,6 @@ impl<'a, I: Copy> ObjectRef<'a, I> {
     pub fn name(self) -> Option<&'a str> {
         self.value.get("name").and_then(JsonRef::as_str)
     }
-    /// Returns the optional draft UID.
-    pub fn uid(self) -> Option<&'a str> {
-        self.value.get("uid").and_then(JsonRef::as_str)
-    }
     /// Returns the object's unknown or extension fields.
     pub fn extensions(self) -> Option<JsonObject<'a>> {
         self.value.get("extensions").and_then(JsonRef::as_object)
@@ -592,10 +607,6 @@ macro_rules! typed_object {
             /// Returns the optional glTF object name.
             pub fn name(self) -> Option<&'a str> {
                 self.0.name()
-            }
-            /// Returns the optional draft UID.
-            pub fn uid(self) -> Option<&'a str> {
-                self.0.uid()
             }
             /// Returns the object's application-defined extras value.
             pub fn extras(self) -> Option<JsonRef<'a>> {

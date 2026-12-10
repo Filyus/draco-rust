@@ -4,14 +4,48 @@ use crate::{json::JsonRef, ComponentType, ValidationProfile};
 
 pub(crate) const MESH_QUANTIZATION: &str = "KHR_mesh_quantization";
 
+/// The component types glTF 2.0 defines, and the only ones primitive reads,
+/// raw writes and Draco take.
 pub(crate) fn core_component_type(ty: ComponentType) -> bool {
     use ComponentType::{F32, I16, I8, U16, U32, U8};
     matches!(ty, I8 | U8 | I16 | U16 | U32 | F32)
 }
 
+/// The component types an accessor may declare: glTF 2.1 adds `sint32`,
+/// `float16`, `float64`, `sint64` and `uint64` to those of 2.0.
+#[cfg(feature = "strict-validation")]
+pub(crate) fn accessor_component_type(ty: ComponentType, version_2_1: bool) -> bool {
+    core_component_type(ty) || version_2_1
+}
+
+/// Whether `asset.version` is at least 2.1.
+#[cfg(feature = "strict-validation")]
+pub(crate) fn version_2_1(root: JsonRef<'_>) -> bool {
+    root.get("asset")
+        .and_then(|asset| asset.get("version"))
+        .and_then(JsonRef::as_str)
+        .and_then(crate::document::parse_asset_version)
+        .is_some_and(|version| version >= (2, 1))
+}
+
+/// Whether `asset.minVersion` is at least 2.1, which is what turns on the
+/// functionality glTF 2.1 promotes from extensions.
+pub(crate) fn min_version_2_1(root: JsonRef<'_>) -> bool {
+    root.get("asset")
+        .and_then(|asset| asset.get("minVersion"))
+        .and_then(JsonRef::as_str)
+        .and_then(crate::document::parse_asset_version)
+        .is_some_and(|version| version >= (2, 1))
+}
+
+/// The first indexed attribute semantic that is malformed or, unless `gaps`
+/// allows it for `TEXCOORD_n` and `COLOR_n`, leaves a lower index unused.
+/// glTF 2.1 allows those gaps when `asset.minVersion` is at least 2.1;
+/// `JOINTS_n` and `WEIGHTS_n` stay consecutive.
 pub(crate) fn invalid_attribute_semantic<'a>(
     names: impl IntoIterator<Item = &'a str>,
     profile: ValidationProfile,
+    gaps: bool,
 ) -> Option<&'a str> {
     let mut indices = BTreeMap::new();
     for name in names {
@@ -34,22 +68,27 @@ pub(crate) fn invalid_attribute_semantic<'a>(
         indices.insert((prefix, index), name);
     }
     indices.iter().find_map(|(&(prefix, index), &name)| {
-        (index != 0 && !indices.contains_key(&(prefix, index - 1))).then_some(name)
+        let may_skip = gaps && matches!(prefix, "TEXCOORD" | "COLOR");
+        (index != 0 && !may_skip && !indices.contains_key(&(prefix, index - 1))).then_some(name)
     })
 }
 
+/// Whether vertex attributes may take the formats of `KHR_mesh_quantization`:
+/// when the extension is declared and required, or, since glTF 2.1 promotes
+/// it, when `asset.minVersion` is at least 2.1.
 pub(crate) fn mesh_quantization(root: JsonRef<'_>) -> bool {
-    ["extensionsUsed", "extensionsRequired"]
-        .into_iter()
-        .all(|field| {
-            root.get(field)
-                .and_then(JsonRef::as_array)
-                .is_some_and(|names| {
-                    names
-                        .iter()
-                        .any(|name| name.as_str() == Some(MESH_QUANTIZATION))
-                })
-        })
+    min_version_2_1(root)
+        || ["extensionsUsed", "extensionsRequired"]
+            .into_iter()
+            .all(|field| {
+                root.get(field)
+                    .and_then(JsonRef::as_array)
+                    .is_some_and(|names| {
+                        names
+                            .iter()
+                            .any(|name| name.as_str() == Some(MESH_QUANTIZATION))
+                    })
+            })
 }
 
 #[derive(Clone, Copy)]

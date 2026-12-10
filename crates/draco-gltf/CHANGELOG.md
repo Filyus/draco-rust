@@ -127,6 +127,25 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   writing JSON whose buffers have no data; `to_gltf_output` writes them as
   companion files.
 
+### glTF
+
+- **The glTF 2.1 snapshot moves to `draft-2.1` at `8f63bfc6`.** See
+  `GLTF_2_1_SNAPSHOT.md` for the full list.
+  - Strict validation of a 2.1 document accepts the `sint32`, `float16`,
+    `float64`, `sint64` and `uint64` accessor component types, never
+    normalized. Merging buffers into one GLB BIN chunk starts each on eight
+    bytes when a 64-bit accessor needs it.
+  - UIDs are the keys of the root `uniqueIds` object, whose pointers are
+    checked. **Breaking:** the per-object `uid()` accessors are removed in
+    favour of `Document::unique_ids` and `Document::unique_id`, and the
+    per-object `uid` property is no longer checked.
+  - With `asset.minVersion` `"2.1"`, the `KHR_mesh_quantization` formats
+    need no extension declaration, `TEXCOORD_n` and `COLOR_n` may skip
+    indices, and `node.visible` and its `STEP`-only `visible` animation
+    path are accepted.
+  - Scene nodes, node children, skin joints and the extension lists may not
+    repeat an element, under either profile, as glTF 2.0.2 also requires.
+
 ## [0.11.1](https://github.com/Filyus/draco-rust/compare/draco-gltf-v0.11.0...draco-gltf-v0.11.1) - 2026-11-26
 
 ### API

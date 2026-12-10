@@ -2,9 +2,10 @@
 
 `draco-gltf` targets the glTF 2.1 draft on KhronosGroup/glTF's `draft-2.1`
 branch at commit
-[`fab13e27aa347f22b57a829e76401b760a25cbe7`](https://github.com/KhronosGroup/glTF/commit/fab13e27aa347f22b57a829e76401b760a25cbe7),
-resolved on 2026-11-10. It replaces `8e4bd403`, resolved on 2026-09-29.
-The compatibility update was implemented on 2026-11-11.
+[`8f63bfc62dd12d242f7c77944191725e4086785f`](https://github.com/KhronosGroup/glTF/commit/8f63bfc62dd12d242f7c77944191725e4086785f),
+resolved on 2026-12-10. It replaces `fab13e27`, resolved on 2026-11-10, which
+replaced `8e4bd403`, resolved on 2026-09-29. The compatibility update was
+implemented on 2026-12-10.
 
 The draft is not a moving build dependency. Updating this snapshot requires a
 dedicated compatibility change: update this file, add/adjust fixtures and
@@ -12,14 +13,15 @@ validation tests, and document every public API or serialization change.
 
 At this SHA the branch carries the draft specification text and JSON schemas
 under `specification/2.1`. Strict checks follow them for `files` and their
-`aliases`, `externalAssets`, shapes, bounding volumes, `asset.thumbnail`, the
-GLB version 3 layout and `buffer.chunk`. The branch defines no schema for UIDs,
-so their character rules stay unchecked, and no speculative schema is accepted
-as strict validation. The remaining draft fields are preserved losslessly.
+`aliases`, `externalAssets`, shapes, bounding volumes, `asset.thumbnail`,
+`uniqueIds`, the accessor component types, the functionality promoted from
+extensions, the GLB version 3 layout and `buffer.chunk`. No speculative schema
+is accepted as strict validation. The remaining draft fields are preserved
+losslessly.
 
 The branch is a work in progress and has moved since earlier snapshots, for
-example the GLB version 3 chunk header. Compare a new snapshot against
-`specification/2.1` before adopting it, not against the explainers.
+example the GLB version 3 chunk header and the UIDs. Compare a new snapshot
+against `specification/2.1` before adopting it, not against the explainers.
 
 ## Targeted draft surface
 
@@ -33,32 +35,51 @@ example the GLB version 3 chunk header. Compare a new snapshot against
   `externalAssets` model indirection, and explicit loading of nested assets.
 - One preferred scene with read compatibility for legacy multiple scenes.
 - Shapes, including `mesh` and `convexMesh` references, node bounding volumes,
-  thumbnails, and the existing partial UID support described in the support
-  table. Mesh shape validation covers references and primitive structure;
-  geometric convexity, volume, and winding remain caller responsibilities.
-- Accessor and built-in attribute formats from the pinned specification, with
-  the additional formats enabled by a required `KHR_mesh_quantization`.
-- Consecutive indexed attribute semantics starting at zero, without leading
-  zeroes, and with at most nine digits under the draft profile.
+  thumbnails, and the root `uniqueIds` object. Mesh shape validation covers
+  references and primitive structure; geometric convexity, volume, and
+  winding remain caller responsibilities.
+- Accessor component types `5120` through `5126` and the `5130`, `5131`,
+  `5134` and `5135` this draft adds, with `normalized` limited to 8- and
+  16-bit integers. Built-in attributes keep the formats of glTF 2.0.
+- Functionality promoted from `KHR_mesh_quantization`, `KHR_node_visibility`,
+  `KHR_materials_emissive_strength` and `EXT_texture_webp` when
+  `asset.minVersion` is `"2.1"`.
+- Indexed attribute semantics without leading zeroes and with at most nine
+  digits under the draft profile, consecutive from zero except where a 2.1
+  minimum version lets `TEXCOORD_n` and `COLOR_n` skip.
 
 ## Compatibility changes in this update
 
-The accessor tables and schema at this SHA enumerate `5120`, `5121`, `5122`,
-`5123`, `5125`, and `5126`. Strict document validation and primitive reads and
-writes now reject the proposed `i32`, `f16`, `f64`, `i64`, and `u64` storage
-previously accepted by `Gltf21Draft`. `ComponentType` still represents these
-codes, and `Document::from_json_bytes` preserves their original JSON.
+**Component types.** The accessor table now lists `sint32` (`5124`),
+`float64` (`5130`), `float16` (`5131`), `sint64` (`5134`) and `uint64`
+(`5135`). Strict validation of a document whose `asset.version` is 2.1 accepts
+them, refuses `normalized: true` on any of them, and still refuses them in a
+2.0 document. No built-in attribute takes one, so primitive reads, raw writes
+and Draco keep refusing them. The draft aligns an accessor to its component
+size, eight bytes for the 64-bit types; consolidating buffers into one BIN
+chunk starts each buffer on eight bytes when the document has such an
+accessor.
 
-The previous documentation also advertised non-consecutive texture-coordinate
-and color sets. Both this snapshot and its predecessor require consecutive
-indices. Validation now enforces the tables and indexed-semantic syntax.
+**Unique IDs.** The per-object `uid` property is gone; UIDs are the keys of a
+root `uniqueIds` object whose entries name an element by JSON pointer.
+Validation checks that the keys are not empty and avoid the reserved
+characters, and that each pointer is a non-empty JSON pointer that names an
+existing element outside `uniqueIds`. `Document::unique_ids` and
+`Document::unique_id` replace the per-object `uid()` accessors, and a 2.0
+document carrying `uniqueIds` is refused.
 
-Extension promotion and expanded component definitions remain tracked by
-[#2592](https://github.com/KhronosGroup/glTF/issues/2592) and
-[#2596](https://github.com/KhronosGroup/glTF/issues/2596). The pinned normative
-text continues to require the extension declaration for quantized attributes,
-including when `asset.minVersion` is `"2.1"`.
+**Promoted extensions.** When `asset.minVersion` is `"2.1"`, the formats of
+`KHR_mesh_quantization` count without the extension declaration;
+`TEXCOORD_n` and `COLOR_n` may skip indices, while `JOINTS_n` and `WEIGHTS_n`
+stay consecutive; `node.visible` must be a boolean, and an animation channel
+may target the `visible` path, which requires `STEP` interpolation.
+`material.emissiveStrength` and `image/webp` need no check of this crate.
 
-The parser preserves all unknown JSON and extension payloads. Strict
-validation and transformations only claim the subset listed above plus the
-stable glTF 2.0 core needed by Draco operations.
+**Unique array elements.** Scene root nodes, node children, skin joints and
+the extension lists may not repeat an element, under either profile: the
+2.0.2 revision of glTF 2.0 states it as well.
+
+**Not checked.** The 2.0.2 rules on buffer view strides and targets, on
+skins (a skinned node defines a mesh, joints share a root), and on camera
+projection properties are not checked; neither was their predecessor. The
+camera schema dropped its `not` constraint, which only relaxes.

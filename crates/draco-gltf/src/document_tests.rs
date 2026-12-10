@@ -235,7 +235,7 @@ fn attribute_declarations_use_distinct_vertex_and_morph_tables() {
             };
             let json = format!(
                 r#"{{
-                "asset":{{"version":"{version}","minVersion":"{version}"}}{extension},
+                "asset":{{"version":"{version}"}}{extension},
                 "accessors":[
                     {{"componentType":5126,"count":1,"type":"VEC3","min":[0,0,0],"max":[0,0,0]}},
                     {{"componentType":5126,"count":1,"type":"{parent_kind}"{bounds}}},
@@ -538,7 +538,7 @@ fn validation_rejects_malformed_file_aliases() {
 
 #[cfg(feature = "strict-validation")]
 #[test]
-fn validation_rejects_dangling_core_references_and_proposed_accessor_types() {
+fn validation_takes_the_accessor_types_of_the_asset_version() {
     let dangling = Document::from_json_bytes(
         br#"{"asset":{"version":"2.0"},"meshes":[{"primitives":[{"attributes":{"POSITION":1}}]}]}"#,
     )
@@ -553,65 +553,145 @@ fn validation_rejects_dangling_core_references_and_proposed_accessor_types() {
         assert_eq!(document.to_json_bytes().unwrap(), json.as_bytes());
         assert!(document.validate(ValidationProfile::Gltf20).is_err());
         assert!(document.validate(ValidationProfile::Gltf21Draft).is_err());
+
+        // glTF 2.1 defines them, though no built-in attribute takes one, and
+        // none of them may be normalized.
+        let json = json.replace(r#""version":"2.0""#, r#""version":"2.1""#);
+        let document = Document::from_json_bytes(json.as_bytes()).unwrap();
+        document.validate(ValidationProfile::Gltf21Draft).unwrap();
+        let normalized = json.replace(r#""count""#, r#""normalized":true,"count""#);
+        assert!(Document::from_json_bytes(normalized.as_bytes())
+            .unwrap()
+            .validate(ValidationProfile::Gltf21Draft)
+            .is_err());
     }
 }
 
 #[cfg(feature = "strict-validation")]
 #[test]
-fn draft_validation_enforces_file_wide_uids() {
-    let valid = Document::from_json_bytes(
-        br#"{"asset":{"version":"2.1"},"nodes":[{"name":"visible","uid":"node-a"},{"uid":"node-b"}]}"#,
+fn draft_validation_checks_unique_ids() {
+    let document = |unique_ids: &str| {
+        Document::from_json_bytes(
+            format!(
+                r#"{{"asset":{{"version":"2.1"}},"nodes":[{{"name":"a"}},{{}}],"uniqueIds":{unique_ids}}}"#
+            )
+            .as_bytes(),
+        )
+        .unwrap()
+    };
+    let valid = document(r#"{"root":{"pointer":"/nodes/0"},"name~":{"pointer":"/nodes/0/name"}}"#);
+    valid.validate(ValidationProfile::Gltf21Draft).unwrap();
+    assert_eq!(
+        valid.unique_ids().collect::<Vec<_>>(),
+        [("root", "/nodes/0"), ("name~", "/nodes/0/name")]
+    );
+    assert_eq!(
+        valid
+            .unique_id("name~")
+            .and_then(|name| name.as_str().map(str::to_owned)),
+        Some("a".to_owned())
+    );
+    assert!(valid.unique_id("missing").is_none());
+
+    for invalid in [
+        r#"{}"#,
+        r#"[]"#,
+        r#"{"":{"pointer":"/nodes/0"}}"#,
+        r#"{"a.b":{"pointer":"/nodes/0"}}"#,
+        r#"{"a%":{"pointer":"/nodes/0"}}"#,
+        r#"{"a\u007f":{"pointer":"/nodes/0"}}"#,
+        r#"{"a":{"pointer":"/nodes/0"},"a":{"pointer":"/nodes/1"}}"#,
+        r#"{"a":{}}"#,
+        r#"{"a":{"pointer":""}}"#,
+        r#"{"a":{"pointer":"nodes/0"}}"#,
+        r#"{"a":{"pointer":"/nodes/~2"}}"#,
+        r#"{"a":{"pointer":"/nodes/2"}}"#,
+        r#"{"a":{"pointer":"/uniqueIds"}}"#,
+        r#"{"a":{"pointer":"/uniqueIds/a"}}"#,
+    ] {
+        assert!(
+            document(invalid)
+                .validate(ValidationProfile::Gltf21Draft)
+                .is_err(),
+            "{invalid}"
+        );
+    }
+    // glTF 2.0 has no `uniqueIds`.
+    let v20 = Document::from_json_bytes(
+        br#"{"asset":{"version":"2.0"},"nodes":[{}],"uniqueIds":{"a":{"pointer":"/nodes/0"}}}"#,
     )
     .unwrap();
-    valid.validate(ValidationProfile::Gltf21Draft).unwrap();
+    assert!(v20.validate(ValidationProfile::Gltf20).is_err());
+}
 
-    // The message names both places, which is what makes a refusal fixable;
-    // pinned whole, so a faster check cannot quietly name different ones.
-    let refusal = |json: &[u8]| match Document::from_json_bytes(json)
-        .unwrap()
-        .validate(ValidationProfile::Gltf21Draft)
-    {
-        Err(crate::Error::Validation(messages)) => messages,
-        other => panic!("expected a validation refusal, got {other:?}"),
+/// glTF 2.1 promotes four extensions; under `asset.minVersion` 2.1 their
+/// core forms count: quantized attributes without the extension, gaps in
+/// `TEXCOORD_n` and `COLOR_n`, and `node.visible` with its animation path.
+#[cfg(feature = "strict-validation")]
+#[test]
+fn draft_validation_follows_minimum_version_promotions() {
+    let validate = |min_version: bool, rest: &str| {
+        let asset = if min_version {
+            r#"{"version":"2.1","minVersion":"2.1"}"#
+        } else {
+            r#"{"version":"2.1"}"#
+        };
+        Document::from_json_bytes(format!(r#"{{"asset":{asset},{rest}}}"#).as_bytes())
+            .unwrap()
+            .validate(ValidationProfile::Gltf21Draft)
     };
+    let quantized = r#""accessors":[{"componentType":5122,"count":1,"type":"VEC3","min":[0,0,0],"max":[0,0,0]}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]"#;
+    assert!(validate(false, quantized).is_err());
+    validate(true, quantized).unwrap();
 
-    // Kinds are walked in a fixed order with meshes before nodes, so the
-    // node's UID is the one reported as the duplicate.
-    assert_eq!(
-        refusal(
-            br#"{"asset":{"version":"2.1"},"nodes":[{"uid":"node-a"}],"meshes":[{"uid":"node-a"}]}"#
-        ),
-        ["nodes[0].uid duplicates meshes[0].uid"]
-    );
+    let attributes = |names: &str| {
+        format!(
+            r#""accessors":[{{"componentType":5126,"count":1,"type":"VEC3","min":[0,0,0],"max":[0,0,0]}},
+            {{"componentType":5126,"count":1,"type":"VEC2"}},{{"componentType":5126,"count":1,"type":"VEC4"}}],
+            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,{names}}}}}]}}]"#
+        )
+    };
+    let gap = attributes(r#""TEXCOORD_1":1,"COLOR_2":2"#);
+    assert!(validate(false, &gap).is_err());
+    validate(true, &gap).unwrap();
+    // Joints and weights stay consecutive.
+    let joints = attributes(r#""JOINTS_1":2,"WEIGHTS_1":2"#);
+    assert!(validate(true, &joints).is_err());
 
-    assert_eq!(
-        refusal(
-            br#"{"asset":{"version":"2.1"},"nodes":[{"name":"part-a"}],"meshes":[{"uid":"part-a"}]}"#
-        ),
-        ["meshes[0].uid conflicts with nodes[0].name"]
-    );
+    let visibility = |interpolation: &str| {
+        format!(
+            r#""nodes":[{{"visible":false}}],
+            "accessors":[{{"componentType":5126,"count":1,"type":"SCALAR","min":[0],"max":[0]}},
+                {{"componentType":5121,"count":1,"type":"SCALAR"}}],
+            "animations":[{{"samplers":[{{"input":0,"output":1,"interpolation":"{interpolation}"}}],
+                "channels":[{{"sampler":0,"target":{{"node":0,"path":"visible"}}}}]}}]"#
+        )
+    };
+    assert!(validate(false, &visibility("STEP")).is_err());
+    validate(true, &visibility("STEP")).unwrap();
+    assert!(validate(true, &visibility("LINEAR")).is_err());
+    assert!(validate(true, r#""nodes":[{"visible":0}]"#).is_err());
+}
 
-    // Two objects may share a name, but a UID equal to that name is a
-    // conflict with the one that is not its holder, whichever comes last.
-    assert_eq!(
-        refusal(
-            br#"{"asset":{"version":"2.1"},"nodes":[{"name":"part-a"},{"name":"part-a","uid":"part-a"}]}"#
-        ),
-        ["nodes[1].uid conflicts with nodes[0].name"]
-    );
-
-    assert_eq!(
-        refusal(br#"{"asset":{"version":"2.1"},"nodes":[{"name":"n"},{"uid":7}]}"#),
-        ["nodes[1].uid is not a string"]
-    );
-
-    // With several conflicts, the first by UID order is the one reported.
-    assert_eq!(
-        refusal(
-            br#"{"asset":{"version":"2.1"},"nodes":[{"name":"b"},{"name":"a"},{"uid":"b"},{"uid":"a"}]}"#
-        ),
-        ["nodes[3].uid conflicts with nodes[1].name"]
-    );
+/// Elements of these arrays must be unique, as glTF 2.0.2 and 2.1 say.
+#[cfg(feature = "strict-validation")]
+#[test]
+fn validation_refuses_duplicate_array_elements() {
+    for json in [
+        r#"{"asset":{"version":"2.0"},"nodes":[{}],"scenes":[{"nodes":[0,0]}]}"#,
+        r#"{"asset":{"version":"2.0"},"nodes":[{"children":[1,1]},{}]}"#,
+        r#"{"asset":{"version":"2.0"},"nodes":[{}],"skins":[{"joints":[0,0]}]}"#,
+        r#"{"asset":{"version":"2.0"},"extensionsUsed":["A","A"]}"#,
+    ] {
+        assert!(
+            Document::from_json_bytes(json.as_bytes())
+                .unwrap()
+                .validate(ValidationProfile::Gltf20)
+                .is_err(),
+            "{json}"
+        );
+    }
 }
 
 #[test]
@@ -2934,7 +3014,7 @@ fn quantized_normal_requires_valid_type_and_extension_declaration() {
             let (used, required) = (declared(used), declared(required));
             let json = format!(
                 r#"{{
-            "asset":{{"version":"{version}","minVersion":"{version}"}},
+            "asset":{{"version":"{version}"}},
             "extensionsUsed":{used},"extensionsRequired":{required},
             "buffers":[{{"byteLength":48}}],
             "bufferViews":[{{"buffer":0,"byteLength":36}},{{"buffer":0,"byteOffset":36,"byteLength":12,"byteStride":4}}],
