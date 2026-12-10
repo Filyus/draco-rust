@@ -346,46 +346,69 @@ impl Document {
                 }
             }
         }
-        // A reader takes an absent offset as 0 and an absent stride as tight
-        // packing. Present, either is an integer of at least 0: read as absent,
-        // `-12`, `"12"` or `12.5` would move every byte the view gives out.
-        fn offsets_of<'a>(
-            name: &str,
-            object: JsonRef<'a>,
-        ) -> [(&'static str, Option<JsonRef<'a>>); 3] {
-            if name == "bufferViews" {
-                return [
-                    ("byteOffset", Some(object)),
-                    ("byteStride", Some(object)),
-                    ("byteOffset", None),
-                ];
+        // A reader takes an absent offset as 0, an absent stride as tight
+        // packing, an absent bufferView as zeros and absent indices as an
+        // unindexed draw. Present, each is an integer of at least 0: read as
+        // absent, `-12`, `"12"` or `12.5` would change what the file holds
+        // rather than refuse it, and a file written back would keep the change.
+        let integer = |value: Option<JsonRef<'_>>, at: &dyn Fn() -> String| -> Result<()> {
+            match value {
+                Some(value) if value.as_u64().is_none() => Err(Error::Validation(vec![format!(
+                    "{} is not a non-negative integer",
+                    at()
+                )])),
+                _ => Ok(()),
             }
-            let sparse = object.get("sparse");
-            [
-                ("byteOffset", Some(object)),
-                (
-                    "byteOffset",
-                    sparse.and_then(|sparse| sparse.get("indices")),
-                ),
-                ("byteOffset", sparse.and_then(|sparse| sparse.get("values"))),
-            ]
-        }
-        for name in ["accessors", "bufferViews"] {
-            for (index, object) in root
-                .get(name)
+        };
+        let list = |name: &str| {
+            root.get(name)
                 .and_then(JsonRef::as_array)
                 .unwrap_or_default()
-                .iter()
-                .enumerate()
-            {
-                for (field, owner) in offsets_of(name, object) {
-                    if owner
-                        .and_then(|owner| owner.get(field))
-                        .is_some_and(|value| value.as_u64().is_none())
-                    {
-                        return Err(Error::Validation(vec![format!(
-                            "{name}[{index}] has a {field} that is not a non-negative integer"
-                        )]));
+        };
+        for (index, view) in list("bufferViews").iter().enumerate() {
+            for field in ["byteOffset", "byteStride"] {
+                integer(view.get(field), &|| format!("bufferViews[{index}].{field}"))?;
+            }
+        }
+        for (index, accessor) in list("accessors").iter().enumerate() {
+            for field in ["bufferView", "byteOffset"] {
+                integer(accessor.get(field), &|| {
+                    format!("accessors[{index}].{field}")
+                })?;
+            }
+            let sparse = accessor.get("sparse");
+            for part in ["indices", "values"] {
+                let owner = sparse.and_then(|sparse| sparse.get(part));
+                for field in ["bufferView", "byteOffset"] {
+                    integer(owner.and_then(|owner| owner.get(field)), &|| {
+                        format!("accessors[{index}].sparse.{part}.{field}")
+                    })?;
+                }
+            }
+        }
+        for (mesh_index, mesh) in list("meshes").iter().enumerate() {
+            let primitives = mesh.get("primitives").and_then(JsonRef::as_array);
+            for (index, primitive) in primitives.unwrap_or_default().iter().enumerate() {
+                let at = || format!("meshes[{mesh_index}].primitives[{index}]");
+                integer(primitive.get("indices"), &|| format!("{}.indices", at()))?;
+                let targets = primitive.get("targets").and_then(JsonRef::as_array);
+                let sets = primitive
+                    .get("attributes")
+                    .into_iter()
+                    .map(|set| (String::from("attributes"), set))
+                    .chain(
+                        targets
+                            .unwrap_or_default()
+                            .iter()
+                            .enumerate()
+                            .map(|(target, set)| (format!("targets[{target}]"), set)),
+                    );
+                for (name, set) in sets {
+                    let members = set.as_object().ok_or_else(|| {
+                        Error::Validation(vec![format!("{}.{name} is not an object", at())])
+                    })?;
+                    for (semantic, value) in members.iter() {
+                        integer(Some(value), &|| format!("{}.{name}.{semantic}", at()))?;
                     }
                 }
             }

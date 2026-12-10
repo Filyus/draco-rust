@@ -859,6 +859,63 @@ fn offsets_and_strides_are_integers_when_present() {
     }
 }
 
+/// A reference a reader would take as absent when it is not an index -- an
+/// accessor's or sparse part's bufferView, a primitive's indices, attribute
+/// or morph target -- is refused by the validation every build runs, so a
+/// read-only build does not read zeros, an unindexed draw or a missing
+/// attribute where the file named something else.
+#[test]
+fn references_are_indices_when_present() {
+    let document = |accessor: &str, primitive: &str| {
+        format!(
+            r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":24,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}],"bufferViews":[{{"buffer":0,"byteLength":24}}],"accessors":[{{"componentType":5126,"count":1,"type":"VEC3","min":[0,0,0],"max":[0,0,0]{accessor}}},{{"bufferView":0,"componentType":5121,"count":3,"type":"SCALAR"}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}{primitive}}}]}}]}}"#
+        )
+    };
+    let sparse = |part: &str, value: &str| {
+        let (indices, values) = match part {
+            "indices" => (value, "0"),
+            _ => ("0", value),
+        };
+        format!(
+            r#","sparse":{{"count":1,"indices":{{"bufferView":{indices},"componentType":5121}},"values":{{"bufferView":{values}}}}}"#
+        )
+    };
+    let valid = [
+        document(r#","bufferView":0"#, r#","indices":1"#),
+        document(&sparse("indices", "0"), r#","targets":[{"POSITION":0}]"#),
+    ];
+    for json in &valid {
+        assert!(
+            parse(json.as_bytes(), ValidationProfile::Gltf20).is_ok(),
+            "{json}"
+        );
+    }
+    for value in ["-1", r#""0""#, "1.5", "null", "true"] {
+        for json in [
+            document(&format!(r#","bufferView":{value}"#), ""),
+            document(&sparse("indices", value), ""),
+            document(&sparse("values", value), ""),
+            document("", &format!(r#","indices":{value}"#)),
+            document(
+                "",
+                &format!(r#","attributes":{{"POSITION":0,"NORMAL":{value}}}"#),
+            )
+            .replace(r#""attributes":{"POSITION":0},"#, ""),
+            document("", &format!(r#","targets":[{{"POSITION":{value}}}]"#)),
+        ] {
+            assert!(
+                parse(json.as_bytes(), ValidationProfile::Gltf20).is_err(),
+                "{json}"
+            );
+        }
+    }
+    let json = document("", r#","targets":[5]"#);
+    assert!(
+        parse(json.as_bytes(), ValidationProfile::Gltf20).is_err(),
+        "{json}"
+    );
+}
+
 /// The shortest of two timings of `run(count)`, for growth tests that compare
 /// four times the input with one: linear work takes about four times as long,
 /// quadratic sixteen.

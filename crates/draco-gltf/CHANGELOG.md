@@ -206,7 +206,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   or a `byteStride`, written as `-12`, `"12"`, `12.5`, `null` or past `u64`,
   was read as absent, so the view gave out bytes from offset 0 and a GLB
   written back changed the data; validation now refuses it under every
-  profile, with or without `strict-validation`.
+  profile, with or without `strict-validation`. So it does an accessor's or
+  sparse part's `bufferView`, a primitive's `indices`, and an attribute or
+  morph target index of that kind, and a morph target that is not an object:
+  without `strict-validation` they read as zeros, an unindexed draw or a
+  missing attribute.
 - **Three more lookups are linear in what a document lists.** The accessors
   a Draco extension exempts from needing a buffer view, the unverified
   extension names a GLB merge reports, and a nested asset's aliases were
