@@ -7,7 +7,7 @@ import {
     sceneDocumentTransferables,
     validateSceneDocument,
 } from '../src/scene-document.ts';
-import { lowerSceneDocumentToGltf } from '../src/scene-document-gltf.ts';
+import { glbToEmbeddedGltf, lowerSceneDocumentToGltf } from '../src/scene-document-gltf.ts';
 
 function bytes(values: Float32Array | Uint16Array): Uint8Array {
     return new Uint8Array(values.buffer.slice(values.byteOffset, values.byteOffset + values.byteLength));
@@ -142,5 +142,27 @@ const invalidResult = validateSceneDocument(invalid);
 assert.equal(invalidResult.ok, false);
 assert.match(invalidResult.errors.join('\n'), /bytes length/);
 assert.match(invalidResult.errors.join('\n'), /hierarchy cycle/);
+
+// A glTF 2.1 GLB names its BIN chunk; the embedded `.gltf` keeps only the URI.
+{
+  const json = new TextEncoder().encode(
+    JSON.stringify({ asset: { version: '2.1' }, buffers: [{ byteLength: 3, chunk: 1 }] }).padEnd(64, ' '),
+  );
+  const bin = new Uint8Array([1, 2, 3, 0]);
+  const glb = new Uint8Array(12 + 8 + json.length + 8 + bin.length);
+  const view = new DataView(glb.buffer);
+  view.setUint32(0, 0x46546c67, true);
+  view.setUint32(4, 2, true);
+  view.setUint32(8, glb.length, true);
+  view.setUint32(12, json.length, true);
+  view.setUint32(16, 0x4e4f534a, true);
+  glb.set(json, 20);
+  view.setUint32(20 + json.length, bin.length, true);
+  view.setUint32(24 + json.length, 0x004e4942, true);
+  glb.set(bin, 28 + json.length);
+  const buffer = JSON.parse(glbToEmbeddedGltf(glb)).buffers[0];
+  assert.equal(buffer.chunk, undefined, 'a .gltf buffer must not name a GLB chunk');
+  assert.equal(buffer.uri, 'data:application/octet-stream;base64,AQID');
+}
 
 console.log('SceneDocument contract validation passed');

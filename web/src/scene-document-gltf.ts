@@ -289,6 +289,9 @@ export function glbToEmbeddedGltf(glb: Uint8Array): string {
     // length decides how much of it is the buffer.
     const bytes = binary.subarray(0, buffer.byteLength ?? binary.byteLength);
     buffer.uri = `data:application/octet-stream;base64,${base64(bytes)}`;
+    // A glTF 2.1 buffer names its GLB chunk, and a `.gltf` file has no chunks:
+    // a buffer with both a `chunk` and a `uri` does not load.
+    delete buffer.chunk;
   }
   return JSON.stringify(document);
 }
