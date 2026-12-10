@@ -1353,7 +1353,7 @@ fn read_u64_stream<R: Read>(input: &mut R) -> Result<u64> {
     Ok(u64::from_le_bytes(bytes))
 }
 
-fn check_limit(length: usize, limit: Option<usize>, resource: &str) -> Result<()> {
+pub(crate) fn check_limit(length: usize, limit: Option<usize>, resource: &str) -> Result<()> {
     if limit.is_some_and(|limit| length > limit) {
         return Err(GltfError::ResourceLimitExceeded(format!(
             "{resource} is {length} bytes"

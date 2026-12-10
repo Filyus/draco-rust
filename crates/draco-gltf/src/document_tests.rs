@@ -478,6 +478,52 @@ fn aliases_redirect_the_uris_of_a_nested_file_read_from_a_uri() {
     assert_eq!(child.resources.buffers, vec![vec![7; 36]]);
 }
 
+/// A URI an alias redirects reaches the caller's resolver with the resource
+/// quota, so the resolver can refuse an oversized file before reading it.
+#[cfg(feature = "resources")]
+#[test]
+fn aliased_uris_reach_the_resolver_with_the_quota() {
+    struct Preflight;
+    impl crate::ResourceResolver for Preflight {
+        fn resolve(&self, uri: &str) -> std::result::Result<Vec<u8>, crate::GltfError> {
+            self.resolve_with_limit(uri, None)
+        }
+        fn resolve_with_limit(
+            &self,
+            uri: &str,
+            max_bytes: Option<usize>,
+        ) -> std::result::Result<Vec<u8>, crate::GltfError> {
+            match (uri, max_bytes) {
+                ("child.gltf", _) => Ok(ALIAS_CHILD.to_vec()),
+                ("huge.bin", Some(_)) => Err(crate::GltfError::ExternalResourceDenied(
+                    "huge.bin is over the quota".into(),
+                )),
+                _ => panic!("{uri} read without a quota"),
+            }
+        }
+    }
+    let root = parse(
+        br#"{"asset":{"version":"2.1"},"files":[{"uri":"child.gltf","mimeType":"model/gltf+json","aliases":[{"alias":"mesh.bin","file":1}]},{"uri":"huge.bin","mimeType":"application/gltf-buffer"}]}"#,
+        ValidationProfile::Gltf21Draft,
+    )
+    .unwrap();
+    let limits = crate::ResourceLimits {
+        max_resource_bytes: Some(4096),
+        ..crate::ResourceLimits::default()
+    };
+    let error = root
+        .load_asset(
+            crate::FileIndex(0),
+            &Preflight,
+            &limits,
+            ValidationProfile::Gltf21Draft,
+            &crate::ExtensionRegistry::default(),
+        )
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("over the quota"), "{error}");
+}
+
 /// A URI no alias names goes to the caller's resolver, and a file's `name`
 /// alone redirects nothing.
 #[cfg(feature = "resources")]
@@ -663,6 +709,35 @@ fn import_materializes_uint64_sparse_indices() {
     assert_eq!(
         &position[24..],
         &[0, 0, 128, 64, 0, 0, 160, 64, 0, 0, 192, 64]
+    );
+}
+
+/// A primitive `mode` is one of the seven topology types: anything else is
+/// refused by validation and read as no mode at all, never as the default.
+#[test]
+fn primitive_mode_is_one_of_seven() {
+    for mode in ["4294967297", "4294967300", "\"4\"", "-1", "7", "4.5"] {
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"meshes":[{{"primitives":[{{"attributes":{{}},"mode":{mode}}}]}}]}}"#
+        );
+        let document = Document::from_json_bytes(json.as_bytes()).unwrap();
+        let primitive = document.primitive(crate::MeshIndex(0), 0).unwrap();
+        assert!(primitive.mode() > 6, "{mode}");
+        #[cfg(feature = "strict-validation")]
+        assert!(
+            document.validate(ValidationProfile::Gltf20).is_err(),
+            "{mode}"
+        );
+    }
+    let json = br#"{"asset":{"version":"2.0"},"meshes":[{"primitives":[{"attributes":{},"mode":6.0},{"attributes":{}}]}]}"#;
+    let document = Document::from_json_bytes(json).unwrap();
+    assert_eq!(
+        document.primitive(crate::MeshIndex(0), 0).unwrap().mode(),
+        6
+    );
+    assert_eq!(
+        document.primitive(crate::MeshIndex(0), 1).unwrap().mode(),
+        4
     );
 }
 
@@ -1109,6 +1184,30 @@ fn explicit_asset_loading_accepts_embedded_file_buffer_view() {
         child.document().as_value()["asset"]["version"].as_str(),
         Some("2.1")
     );
+}
+
+/// Files embedded in buffer views nest without forming a cycle, though each
+/// level names its file by the same view index.
+#[cfg(feature = "resources")]
+#[test]
+fn explicit_asset_loading_nests_embedded_files() {
+    let root = parse(br#"{"asset":{"version":"2.1"},"buffers":[{"byteLength":240,"uri":"data:application/octet-stream;base64,eyJhc3NldCI6eyJ2ZXJzaW9uIjoiMi4xIn0sImJ1ZmZlcnMiOlt7ImJ5dGVMZW5ndGgiOjI3LCJ1cmkiOiJkYXRhOmFwcGxpY2F0aW9uL29jdGV0LXN0cmVhbTtiYXNlNjQsZXlKaGMzTmxkQ0k2ZXlKMlpYSnphVzl1SWpvaU1pNHhJbjE5In1dLCJidWZmZXJWaWV3cyI6W3siYnVmZmVyIjowLCJieXRlTGVuZ3RoIjoyN31dLCJmaWxlcyI6W3siYnVmZmVyVmlldyI6MCwibWltZVR5cGUiOiJtb2RlbC9nbHRmK2pzb24ifV19"}],"bufferViews":[{"buffer":0,"byteLength":240}],"files":[{"bufferView":0,"mimeType":"model/gltf+json"}]}"#, ValidationProfile::Gltf21Draft).unwrap();
+    let resolver = |uri: &str| -> Result<Vec<u8>, crate::GltfError> {
+        Err(crate::GltfError::ExternalResourceDenied(uri.into()))
+    };
+    let load = |import: &crate::Import| {
+        import.load_asset(
+            crate::FileIndex(0),
+            &resolver,
+            &crate::ResourceLimits::default(),
+            ValidationProfile::Gltf21Draft,
+            &crate::ExtensionRegistry::default(),
+        )
+    };
+    let child = load(&root).unwrap();
+    let leaf = load(&child).unwrap();
+    assert!(leaf.document().files().into_iter().next().is_none());
+    assert_eq!(leaf.provenance().len(), 2);
 }
 
 #[cfg(feature = "resources")]

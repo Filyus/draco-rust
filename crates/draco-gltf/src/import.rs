@@ -163,20 +163,30 @@ struct AliasResolver<'a> {
 #[cfg(feature = "resources")]
 impl ResourceResolver for AliasResolver<'_> {
     fn resolve(&self, uri: &str) -> std::result::Result<Vec<u8>, crate::GltfError> {
+        self.resolve_with_limit(uri, None)
+    }
+
+    fn resolve_with_limit(
+        &self,
+        uri: &str,
+        max_bytes: Option<usize>,
+    ) -> std::result::Result<Vec<u8>, crate::GltfError> {
         let Some((_, target)) = self.aliases.iter().find(|(alias, _)| *alias == uri) else {
-            return self.fallback.resolve(uri);
+            return self.fallback.resolve_with_limit(uri, max_bytes);
         };
         let file = self.import.document().file(*target).ok_or_else(|| {
             crate::GltfError::InvalidGltf(format!("alias {uri:?} names a missing file"))
         })?;
         if file.value().get("bufferView").is_some() {
-            return self
+            let data = self
                 .import
                 .embedded_file_bytes(file.value())
-                .map_err(|error| crate::GltfError::InvalidGltf(error.to_string()));
+                .map_err(|error| crate::GltfError::InvalidGltf(error.to_string()))?;
+            crate::container::check_limit(data.len(), max_bytes, uri)?;
+            return Ok(data);
         }
         if let Some(source) = file.value().get("uri").and_then(JsonRef::as_str) {
-            return crate::resolve_resource_uri(source, Some(self.fallback), None);
+            return crate::resolve_resource_uri(source, Some(self.fallback), max_bytes);
         }
         Err(crate::GltfError::InvalidGltf(format!(
             "alias {uri:?} names a file with no source"
@@ -624,7 +634,7 @@ impl Import {
             .get("indices")
             .and_then(JsonRef::as_u64)
             .and_then(|value| usize::try_from(value).ok());
-        let mode = value.get("mode").and_then(JsonRef::as_u64).unwrap_or(4) as u32;
+        let mode = primitive.mode();
         let source = self.accessor_source();
         Ok(crate::decode_geometry(&source, mode, &attributes, indices)?)
     }
@@ -1708,9 +1718,13 @@ impl Import {
             .document()
             .file(file)
             .ok_or_else(|| Error::Extension(format!("file {} is out of range", file.0)))?;
+        // A file stored in a buffer view is part of this document, so it
+        // cannot be an ancestor: its key names the parent it lives in, which
+        // keeps it apart from a view of the same index one level up or down.
         let source = entry.uri().map(str::to_owned).unwrap_or_else(|| {
             format!(
-                "bufferView:{}",
+                "{}#bufferView:{}",
+                self.provenance.last().map_or("", String::as_str),
                 entry
                     .value()
                     .get("bufferView")

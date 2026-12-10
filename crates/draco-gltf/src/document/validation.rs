@@ -308,6 +308,13 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
         {
             check(primitive, "indices", "accessors")?;
             check(primitive, "material", "materials")?;
+            if let Some(mode) = primitive.get("mode") {
+                if !mode.as_u64().is_some_and(|mode| mode <= 6) {
+                    return Err(Error::Validation(vec![
+                        "primitive mode is not one of the seven topology types".into(),
+                    ]));
+                }
+            }
             if let Some(attributes) = primitive.get("attributes").and_then(JsonRef::as_object) {
                 if let Some(name) = crate::attribute_rules::invalid_attribute_semantic(
                     attributes.iter().map(|(name, _)| name),

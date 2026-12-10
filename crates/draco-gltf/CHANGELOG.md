@@ -182,6 +182,15 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - The nine-digit limit on attribute indices applies under both profiles.
   - Scene nodes, node children, skin joints and the extension lists may not
     repeat an element, under either profile, as glTF 2.0.2 also requires.
+- **Nested external assets load as the specification draws them.** A file
+  embedded in a buffer view that itself embeds one was refused as a cycle,
+  since each level named its file by the same view index. A URI an alias
+  redirects now reaches the resolver with the resource quota, so an oversized
+  aliased file is refused before it is read, as an unaliased one is.
+- **A primitive `mode` outside the seven topology types is refused.** Strict
+  validation accepted one, and the reader took a value too large for `u32`,
+  a string or a negative as TRIANGLES -- or, in another path, truncated it to a
+  different mode.
 - **Extension accessor types are accepted.** Strict validation refused an
   accessor `componentType` or `type` outside the specification's tables,
   which glTF 2.0 and 2.1 let extensions add. A document that declares an

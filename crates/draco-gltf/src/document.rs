@@ -999,13 +999,17 @@ impl<'a> PrimitiveRef<'a> {
     pub fn material(self) -> Option<MaterialIndex> {
         index_value(self.value(), "material").map(MaterialIndex)
     }
-    /// Returns the primitive mode, defaulting to TRIANGLES (4).
+    /// Returns the primitive mode, defaulting to TRIANGLES (4). A `mode` that
+    /// is not a `u32` integer reads as `u32::MAX`, which no reader accepts,
+    /// rather than as the default it is not.
     pub fn mode(self) -> u32 {
-        self.value()
-            .get("mode")
-            .and_then(JsonRef::as_u64)
-            .and_then(|mode| u32::try_from(mode).ok())
-            .unwrap_or(4)
+        match self.value().get("mode") {
+            None => 4,
+            Some(mode) => mode
+                .as_u64()
+                .and_then(|mode| u32::try_from(mode).ok())
+                .unwrap_or(u32::MAX),
+        }
     }
     /// Iterates over morph-target attribute maps.
     pub fn morph_targets(self) -> impl Iterator<Item = JsonObject<'a>> + 'a {
