@@ -68,8 +68,8 @@ pub fn meshopt_extension_mut(extensions: Option<&mut Value>) -> Option<(&'static
 ///
 /// Every entry is an assertion about a published specification, not a guess
 /// from the extension's prefix: the JSON these define is factors, colors,
-/// names, enum values and indices into `materials`, `textures` or their own
-/// root arrays — never into `accessors` or `bufferViews`. A binary transform
+/// names, enum values and indices into `materials`, `textures`, `images`,
+/// `nodes` or their own root arrays — never into `accessors` or `bufferViews`. A binary transform
 /// therefore cannot invalidate them, and nothing has to be remapped.
 ///
 /// The list matters because the safety check in `Import` is whole-document: an

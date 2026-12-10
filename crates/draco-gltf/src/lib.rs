@@ -95,8 +95,8 @@ pub mod meshopt;
 pub use container::{
     decode_data_uri, inspect_glb, parse_glb_json_and_bin, parse_gltf_container,
     resolve_gltf_buffers, resolve_resource_uri, ExternalFilePolicy, FileResourceResolver,
-    GlbBinChunk, GlbChunkDescriptor, GlbLayout, GlbRangeReader, GltfBufferReference, GltfContainer,
-    GltfContainerFormat, ResourceLimits, ResourceResolver,
+    GlbBinChunk, GlbChunkDescriptor, GlbExtraChunk, GlbLayout, GlbRangeReader, GltfBufferReference,
+    GltfContainer, GltfContainerFormat, ResourceLimits, ResourceResolver,
 };
 #[cfg(feature = "geometry")]
 pub use geometry::{decode_geometry, AccessorSource, DecodedAccessor};
@@ -142,6 +142,12 @@ pub struct ExportOutput {
     /// [`ExportOptions::allow_unverified_extensions`] was set and a merge
     /// happened.
     pub unverified_extensions: Vec<String>,
+    /// Extra chunks of the source GLB (see [`Import::glb_extra_chunks`])
+    /// written at another index than they had, as `(from, to)` pairs in
+    /// chunk order. Only GLB v2 moves them, since it writes them right after
+    /// the BIN chunk; an extension that addresses its chunk by index then
+    /// points elsewhere.
+    pub moved_glb_chunks: Vec<(usize, usize)>,
 }
 
 /// Errors returned by glTF parsing and Draco operations.

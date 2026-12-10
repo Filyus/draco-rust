@@ -42,18 +42,90 @@ pub fn build_glb_from_json(
     bin: &[u8],
     format: GltfContainerFormat,
 ) -> Result<Vec<u8>> {
-    let bins: &[&[u8]] = if bin.is_empty() { &[] } else { &[bin] };
-    build_glb(json, bins, format)
+    let bins: &[GlbChunkOut<'_>] = if bin.is_empty() {
+        &[]
+    } else {
+        &[GlbChunkOut::bin(bin)]
+    };
+    build_glb_chunks(json, bins, format)
 }
 
-/// Builds a draft GLB v3 container whose BIN chunks follow the JSON chunk in
-/// order, so `bins[i]` is chunk `i + 1`. An empty entry still takes its chunk
-/// index, as a zero-length chunk.
-pub(crate) fn build_glb_v3_from_chunks(json: &[u8], bins: &[&[u8]]) -> Result<Vec<u8>> {
-    build_glb(json, bins, GltfContainerFormat::GlbV3)
+/// A chunk of a GLB container that no buffer stores its bytes in, kept so
+/// that GLB output can write it back.
+///
+/// That is a chunk of a type this crate does not know, which the GLB
+/// specification sets aside for extensions, and in version 3 also a BIN chunk
+/// no `buffer.chunk` names. Its bytes are carried unread; an extension that
+/// uses it addresses it by `index`, which GLB output keeps where it can.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlbExtraChunk {
+    /// Index of the chunk in the file it was read from, counting from zero.
+    pub index: usize,
+    /// Four-byte chunk type.
+    pub kind: u32,
+    /// GLB v3 chunk encoding; zero is plain data, and version 2 has only that.
+    pub encoding: u32,
+    /// Chunk payload as the file declared it, including any version 2 padding.
+    pub data: Vec<u8>,
 }
 
-fn build_glb(json: &[u8], bins: &[&[u8]], format: GltfContainerFormat) -> Result<Vec<u8>> {
+impl GlbExtraChunk {
+    /// Whether GLB v2 can hold this chunk: it is not a second BIN chunk and
+    /// has no version 3 encoding.
+    pub fn fits_glb_v2(&self) -> bool {
+        self.kind != GLB_CHUNK_BIN && self.encoding == 0
+    }
+}
+
+/// One chunk of a GLB container being written.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GlbChunkOut<'a> {
+    pub(crate) kind: u32,
+    pub(crate) encoding: u32,
+    pub(crate) data: &'a [u8],
+}
+
+impl<'a> GlbChunkOut<'a> {
+    pub(crate) fn bin(data: &'a [u8]) -> Self {
+        Self {
+            kind: GLB_CHUNK_BIN,
+            encoding: 0,
+            data,
+        }
+    }
+
+    pub(crate) fn extra(chunk: &'a GlbExtraChunk) -> Self {
+        Self {
+            kind: chunk.kind,
+            encoding: chunk.encoding,
+            data: &chunk.data,
+        }
+    }
+
+    pub(crate) fn is_bin(self) -> bool {
+        self.kind == GLB_CHUNK_BIN
+    }
+}
+
+/// Builds a GLB container whose chunk `i + 1` is `chunks[i]`, the JSON chunk
+/// being chunk 0.
+pub(crate) fn build_glb_chunks(
+    json: &[u8],
+    chunks: &[GlbChunkOut<'_>],
+    format: GltfContainerFormat,
+) -> Result<Vec<u8>> {
+    let all: Vec<GlbChunkOut<'_>> = std::iter::once(GlbChunkOut {
+        kind: GLB_CHUNK_JSON,
+        encoding: 0,
+        data: json,
+    })
+    .chain(chunks.iter().copied())
+    .collect();
+    build_glb(&all, format)
+}
+
+fn build_glb(chunks: &[GlbChunkOut<'_>], format: GltfContainerFormat) -> Result<Vec<u8>> {
     if !matches!(
         format,
         GltfContainerFormat::GlbV2 | GltfContainerFormat::GlbV3
@@ -63,14 +135,18 @@ fn build_glb(json: &[u8], bins: &[&[u8]], format: GltfContainerFormat) -> Result
         ));
     }
     let v3 = format == GltfContainerFormat::GlbV3;
-    if !v3 && bins.len() > 1 {
-        return Err(GltfError::InvalidGlb(
-            "GLB v2 holds at most one BIN chunk".into(),
-        ));
+    if !v3 {
+        if chunks.iter().filter(|chunk| chunk.is_bin()).count() > 1 {
+            return Err(GltfError::InvalidGlb(
+                "GLB v2 holds at most one BIN chunk".into(),
+            ));
+        }
+        if chunks.iter().any(|chunk| chunk.encoding != 0) {
+            return Err(GltfError::InvalidGlb(
+                "GLB v2 cannot hold a chunk with a version 3 encoding".into(),
+            ));
+        }
     }
-    let chunks: Vec<(u32, &[u8])> = std::iter::once((GLB_CHUNK_JSON, json))
-        .chain(bins.iter().map(|bin| (GLB_CHUNK_BIN, *bin)))
-        .collect();
     // Version 2 pads every chunk to four bytes inside its declared length,
     // JSON with spaces and BIN with zeros. Version 3 declares the payload's
     // own length: the first payload starts aligned, and only the gap before a
@@ -90,8 +166,8 @@ fn build_glb(json: &[u8], bins: &[&[u8]], format: GltfContainerFormat) -> Result
     let total = chunks
         .iter()
         .enumerate()
-        .try_fold(header, |total, (index, (_, bytes))| {
-            let (length, gap) = layout(index, bytes);
+        .try_fold(header, |total, (index, chunk)| {
+            let (length, gap) = layout(index, chunk.data);
             total
                 .checked_add(chunk_header)?
                 .checked_add(length)?
@@ -117,11 +193,12 @@ fn build_glb(json: &[u8], bins: &[&[u8]], format: GltfContainerFormat) -> Result
                 .to_le_bytes(),
         );
     }
-    for (index, &(kind, bytes)) in chunks.iter().enumerate() {
+    for (index, chunk) in chunks.iter().enumerate() {
+        let (kind, bytes) = (chunk.kind, chunk.data);
         let (length, gap) = layout(index, bytes);
         if v3 {
             out.extend_from_slice(&kind.to_le_bytes());
-            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&chunk.encoding.to_le_bytes());
             out.extend_from_slice(&(length as u64).to_le_bytes());
         } else {
             out.extend_from_slice(
@@ -764,6 +841,71 @@ fn unsupported_chunk_encoding() -> GltfError {
     GltfError::InvalidGlb(
         "GLB v3 chunk encoding is not plain and this crate cannot decode it".into(),
     )
+}
+
+/// Copies every chunk of `layout` that is neither the JSON chunk nor the
+/// storage of one of `references`, whatever its type or encoding, each under
+/// `max_bytes` and all of them under `max_total`.
+///
+/// A buffer stores its bytes in the chunk its `chunk` names, and buffer 0
+/// with neither `chunk` nor `uri` in a BIN chunk at index 1, as
+/// [`buffer_chunk`] reads them. An empty plain BIN chunk carries nothing, and
+/// is what GLB v3 output fills an unused index with, so it is not kept.
+pub(crate) fn read_extra_glb_chunks(
+    data: &[u8],
+    layout: &GlbLayout,
+    references: &[GltfBufferReference<'_>],
+    max_bytes: Option<usize>,
+    max_total: Option<usize>,
+) -> Result<Vec<GlbExtraChunk>> {
+    // One flag per chunk: the chunk count is bounded by the input's length,
+    // while a lookup per chunk in a per-buffer list would multiply two counts
+    // the input chooses.
+    let mut owned = vec![false; layout.chunks.len()];
+    for chunk in references.iter().filter_map(|buffer| buffer.chunk) {
+        if let Some(flag) = owned.get_mut(chunk) {
+            *flag = true;
+        }
+    }
+    if references
+        .first()
+        .is_some_and(|buffer| buffer.uri.is_none() && buffer.chunk.is_none())
+        && layout
+            .chunks
+            .get(1)
+            .is_some_and(|chunk| chunk.kind == GLB_CHUNK_BIN)
+    {
+        owned[1] = true;
+    }
+    let mut extras = Vec::new();
+    let mut total = 0usize;
+    for (index, chunk) in layout.chunks.iter().enumerate() {
+        if chunk.kind == GLB_CHUNK_JSON
+            || owned[index]
+            || (chunk.kind == GLB_CHUNK_BIN && chunk.encoding == 0 && chunk.length == 0)
+        {
+            continue;
+        }
+        // inspect_glb established that both ends lie inside this byte slice.
+        let bytes = &data[chunk.offset as usize..(chunk.offset + chunk.length) as usize];
+        check_limit(bytes.len(), max_bytes, "GLB extra chunk")?;
+        total = total
+            .checked_add(bytes.len())
+            .ok_or_else(|| GltfError::ResourceLimitExceeded("GLB extra chunks overflow".into()))?;
+        check_limit(total, max_total, "glTF buffers and GLB extra chunks total")?;
+        let mut copy = Vec::new();
+        copy.try_reserve_exact(bytes.len()).map_err(|_| {
+            GltfError::ResourceLimitExceeded("GLB extra chunk allocation failed".into())
+        })?;
+        copy.extend_from_slice(bytes);
+        extras.push(GlbExtraChunk {
+            index,
+            kind: chunk.kind,
+            encoding: chunk.encoding,
+            data: copy,
+        });
+    }
+    Ok(extras)
 }
 
 fn read_chunk_slice(data: &[u8], chunk: GlbChunkDescriptor) -> Result<&[u8]> {

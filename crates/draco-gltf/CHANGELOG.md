@@ -30,6 +30,24 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   2.1 document with several buffers gets one BIN chunk per buffer, each buffer
   naming its own through `chunk`, so no buffer index or offset moves and no
   extension is checked. A 2.0 document has no `buffer.chunk` and still merges.
+- **GLB output keeps the chunks an extension added.** A chunk of a type this
+  crate does not know, and in version 3 a BIN chunk no buffer names, used to
+  be dropped on import; `Import::glb_extra_chunks` now carries each as a
+  `GlbExtraChunk` with its index, type, encoding and bytes; an empty plain
+  BIN chunk carries nothing and is not kept. GLB v3 output keeps each at its
+  index and places the BIN chunks around them, so a buffer keeps the chunk it
+  named while that is free, and fills an index left over with an empty BIN
+  chunk. It refuses an extra at index 0, where it writes JSON, and for a glTF
+  2.0 document one at index 1, where that document's buffer has to be. GLB v2
+  output writes them after the BIN chunk in their old order, which moves them
+  when the BIN chunk appears or goes, and names each one it moves in
+  `ExportOutput::moved_glb_chunks`; it refuses one that is a BIN chunk or
+  has a version 3 encoding (`GlbExtraChunk::fits_glb_v2`). `.gltf` output
+  refuses while any remain; `Import::retain_glb_extra_chunks` drops them.
+  Extra chunks count toward `ResourceLimits::max_total_buffer_bytes`.
+- **GLB output of a document without buffer bytes loads again.** A document
+  with no buffers no longer gains an empty buffer it cannot read back, and an
+  empty buffer keeps the empty BIN chunk it is read from.
 - **`EXT_lights_image_based`, `KHR_xmp_json_ld`, `MSFT_lod` and
   `MSFT_texture_dds` join `BINARY_FREE_EXTENSIONS`**, each checked against its
   published specification; `CESIUM_primitive_outline`, which names an accessor,
@@ -46,8 +64,8 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   document stays one buffer; that buffer then loses its URI, which no longer
   names its bytes, so `.gltf` output goes through `to_gltf_output`. A missing
   `mimeType` is taken from the image's
-  signature before a `data:` media type, which counts only when it is
-  `image/*`.
+  signature before a `data:` media type, which counts only when it is one an
+  image may declare (PNG, JPEG, WebP, KTX2 or AVIF, in any case).
 - **3D Tiles Next `EXT_instance_features` and feature-ID quantization guard.**
   `EXT_instance_features` is now registered in `BINARY_FREE_EXTENSIONS` (its
   instance attribute accessors are already tracked and remapped by
