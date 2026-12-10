@@ -4,6 +4,7 @@ pub(super) fn compact_draco_only_resources(
     document: &mut crate::Document,
     buffers: &mut Vec<Vec<u8>>,
     extensions: &crate::ExtensionRegistry,
+    replaced: &[(usize, usize)],
     max_output_bytes: Option<usize>,
 ) -> Result<()> {
     let used_accessors = collect_used_accessors(document.as_value(), extensions, document)?;
@@ -145,17 +146,21 @@ pub(super) fn compact_draco_only_resources(
             crate::JsonValue::from(compacted.len()),
         )])]);
     *buffers = vec![compacted];
-    remap_unique_ids(document.as_value_mut(), &accessor_map, &view_map)
+    remap_unique_ids(document.as_value_mut(), &accessor_map, replaced, &view_map)?;
+    document.check_unique_ids_resolve("Draco-only compression")
 }
 
 /// Compaction renumbers accessors and buffer views, so a glTF 2.1 unique ID
-/// naming one moves with it. One naming a dropped element, or a buffer, which
-/// compaction rebuilds as one new buffer, is refused. One naming a member
-/// Draco takes off a kept accessor, such as its `bufferView`, names nothing
-/// afterwards, and the validation that follows refuses it.
+/// naming one moves with it. An ID naming an accessor the compressed
+/// primitive no longer uses moves to the copy that `replaced` it, as the
+/// accessor of the same attribute; whatever the copy lacks, such as the
+/// source's `bufferView`, names nothing afterwards and is refused by the
+/// caller. One naming another dropped element, or a buffer, which
+/// compaction rebuilds as one new buffer, is refused.
 fn remap_unique_ids(
     root: &mut crate::JsonValue,
     accessors: &[Option<usize>],
+    replaced: &[(usize, usize)],
     views: &[Option<usize>],
 ) -> Result<()> {
     let Some(entries) = root
@@ -182,7 +187,11 @@ fn remap_unique_ids(
                 continue;
             };
             // An index past the array named nothing before either.
-            match map.get(index) {
+            let replacement = (collection == "accessors")
+                .then(|| replaced.iter().find(|(source, _)| *source == index))
+                .flatten()
+                .and_then(|&(_, copy)| map.get(copy).copied().flatten());
+            match map.get(index).map(|kept| kept.or(replacement)) {
                 Some(Some(new_index)) => {
                     *slot = crate::JsonValue::from(format!("/{collection}/{new_index}{rest}"));
                 }

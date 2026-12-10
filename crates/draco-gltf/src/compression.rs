@@ -46,13 +46,16 @@ fn add_extension_name(root: &mut crate::JsonValue, field: &str, name: &str) -> R
     Ok(())
 }
 
+/// Points the primitive at copies of its accessors laid out for the Draco
+/// stream, and says which accessor each copy replaces.
 fn detach_draco_only_accessors(
     root: &mut crate::JsonValue,
     mesh_index: usize,
     primitive_index: usize,
     mapping: &[(String, u32)],
     layout: &DracoGeometryLayout,
-) -> Result<()> {
+) -> Result<Vec<(usize, usize)>> {
+    let mut replaced = Vec::new();
     if mapping.len() != layout.attributes.len() {
         return Err(Error::Extension(
             "decoded Draco attributes do not match the extension".into(),
@@ -65,6 +68,7 @@ fn detach_draco_only_accessors(
         .and_then(|value| usize::try_from(value).ok())
         .ok_or_else(|| Error::Extension(format!("Draco attribute {semantic} has no accessor")))?;
         let accessor = clone_accessor(root, source)?;
+        replaced.push((source, accessor));
         root["meshes"][mesh_index]["primitives"][primitive_index]["attributes"]
             [semantic.as_str()] = crate::JsonValue::from(accessor as u64);
         set_draco_accessor_layout(
@@ -87,7 +91,7 @@ fn detach_draco_only_accessors(
         if let Some(entries) = primitive.as_object_mut() {
             entries.retain(|(name, _)| name != "indices");
         }
-        return Ok(());
+        return Ok(replaced);
     }
 
     let source = root["meshes"][mesh_index]["primitives"][primitive_index]
@@ -95,7 +99,11 @@ fn detach_draco_only_accessors(
         .and_then(crate::JsonValue::as_u64)
         .and_then(|value| usize::try_from(value).ok());
     let accessor = match source {
-        Some(source) => clone_accessor(root, source)?,
+        Some(source) => {
+            let accessor = clone_accessor(root, source)?;
+            replaced.push((source, accessor));
+            accessor
+        }
         None => {
             let accessors = root["accessors"]
                 .as_array_mut()
@@ -115,7 +123,7 @@ fn detach_draco_only_accessors(
         crate::ComponentType::U32,
         None,
     )?;
-    Ok(())
+    Ok(replaced)
 }
 
 /// What one encoded attribute's accessor has to declare.
@@ -1034,6 +1042,7 @@ impl Import {
         }
         let buffer = self.resources.buffers.len();
         let view;
+        let mut replaced = Vec::new();
         {
             let root = self.document_mut().as_value_mut();
             let buffers = root["buffers"]
@@ -1088,7 +1097,7 @@ impl Import {
                 add_extension_name(root, "extensionsRequired", name)?;
             }
             if options.mode == CompressionMode::DracoOnly {
-                detach_draco_only_accessors(root, mesh.0, primitive, &mapping, &layout)?;
+                replaced = detach_draco_only_accessors(root, mesh.0, primitive, &mapping, &layout)?;
             }
         }
         self.resources.buffers.push(bytes.clone());
@@ -1097,6 +1106,7 @@ impl Import {
                 self.checked.get_mut(),
                 &mut self.resources.buffers,
                 &self.extensions,
+                &replaced,
                 options.max_output_bytes,
             )?;
         }

@@ -2629,9 +2629,6 @@ pub fn parse_with_options(
             any_glb_v2_padding: version_2_1,
         });
     }
-    if let Some(layout) = layout.as_ref() {
-        reject_files_in_the_main_json_chunk(&document, &references, layout)?;
-    }
     // Every GLB resolves its buffers from the chunk layout: a 2.1 buffer may
     // name a chunk of any type in either version, and the extra chunks are
     // read from the same layout below.
@@ -2642,6 +2639,9 @@ pub fn parse_with_options(
         )?),
         None => None,
     };
+    if let Some(layout) = layout.as_ref() {
+        reject_files_in_the_main_json_chunk(&document, &references, layout)?;
+    }
     let mut buffers = if let Some(layout) = layout.as_ref() {
         resolve_glb_layout_buffers(
             &references,
@@ -4635,19 +4635,35 @@ mod tests {
     /// A packaged file may live in a JSON chunk, but not in the one that
     /// holds the document.
     #[test]
-    fn glb_v3_files_do_not_read_the_main_json_chunk() {
+    fn glb_files_do_not_read_the_main_json_chunk() {
         const JSON: u32 = 0x4e4f_534a;
-        let glb = |chunk_index: usize, file: &str| {
-            let json = format!(
+        let json = |chunk_index: usize, file: &str| {
+            format!(
                 r#"{{"asset":{{"version":"2.1"}},"buffers":[{{"byteLength":2,"chunk":{chunk_index}}}],"bufferViews":[{{"buffer":0,"byteLength":2}}]{file}}}"#
-            );
+            )
+        };
+        let glb = |chunk_index: usize, file: &str| {
             crate::container::build_glb(
-                &[chunk(JSON, 0, json.as_bytes()), chunk(JSON, 0, b"{}")],
+                &[
+                    chunk(JSON, 0, json(chunk_index, file).as_bytes()),
+                    chunk(JSON, 0, b"{}"),
+                ],
                 GltfContainerFormat::GlbV3,
             )
             .unwrap()
         };
         let file = r#","files":[{"bufferView":0,"mimeType":"model/gltf+json"}]"#;
+        // GLB v2 holds one JSON chunk, which a buffer may name as in v3.
+        let v2 = |file: &str| {
+            let glb = crate::container::build_glb(
+                &[chunk(JSON, 0, json(0, file).as_bytes())],
+                GltfContainerFormat::GlbV2,
+            )
+            .unwrap();
+            parse(&glb, ValidationProfile::Gltf21Draft)
+        };
+        assert!(v2(file).is_err());
+        assert!(v2("").is_ok());
         assert!(parse(&glb(0, file), ValidationProfile::Gltf21Draft).is_err());
         assert!(parse(&glb(1, file), ValidationProfile::Gltf21Draft).is_ok());
         // A buffer alone may name the main chunk.

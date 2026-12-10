@@ -125,15 +125,26 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
         }
         // Sparse values align to the component size, sparse indices to their
         // own, both within their view and the view within its buffer.
+        // The indices are of an unsigned integer type, `uint64` among them in
+        // glTF 2.1.
         let sparse = accessor.get("sparse");
-        let index_width = sparse
-            .and_then(|sparse| sparse.get("indices")?.get("componentType")?.as_u64())
-            .and_then(|component| match component {
-                5121 => Some(1),
-                5123 => Some(2),
-                5125 => Some(4),
-                _ => None,
-            });
+        let index_width = match sparse
+            .and_then(|sparse| sparse.get("indices")?.get("componentType"))
+            .map(|component| component.as_u64())
+        {
+            None => None,
+            Some(Some(5121)) => Some(1),
+            Some(Some(5123)) => Some(2),
+            Some(Some(5125)) => Some(4),
+            Some(Some(5135)) if version_2_1 => Some(8),
+            Some(component) => {
+                return Err(Error::Validation(vec![format!(
+                    "sparse indices componentType {} is not an unsigned integer type {profile:?} \
+                     permits",
+                    component.map_or_else(|| "of a non-integer".into(), |code| code.to_string())
+                )]));
+            }
+        };
         for (name, width) in [("indices", index_width), ("values", Some(width))] {
             let (Some(part), Some(width)) = (sparse.and_then(|sparse| sparse.get(name)), width)
             else {
@@ -459,12 +470,15 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
         for sampler in samplers {
             required_index(sampler, "input", "accessors")?;
             required_index(sampler, "output", "accessors")?;
-            if let Some(interpolation) = sampler.get("interpolation").and_then(JsonRef::as_str) {
-                if !matches!(interpolation, "LINEAR" | "STEP" | "CUBICSPLINE") {
-                    return Err(Error::Validation(vec![format!(
-                        "animation sampler interpolation {interpolation:?} is invalid"
-                    )]));
-                }
+            // Both schemas allow a custom interpolation mode by any name, as
+            // they allow a custom channel path.
+            if sampler
+                .get("interpolation")
+                .is_some_and(|interpolation| interpolation.as_str().is_none())
+            {
+                return Err(Error::Validation(vec![
+                    "animation sampler interpolation is not a string".into(),
+                ]));
             }
         }
         for channel in animation

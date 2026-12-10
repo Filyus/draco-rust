@@ -104,7 +104,7 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `any_glb_v2_padding` for that (**breaking** for struct literals). A 2.0
   document's `chunk` property is ignored as the unknown property it is there.
   A `files` entry that takes its bytes from the document's own JSON chunk
-  refuses, as glTF 2.1 requires, and `parse_glb_json_and_bin` refuses a BIN
+  refuses, as glTF 2.1 requires, in GLB v2 as in v3, and `parse_glb_json_and_bin` refuses a BIN
   chunk that is not the second.
 - **GLB output follows the glTF 2.1 recommendations.** A 2.1 document
   written as GLB v2 names its BIN chunk with `"chunk": 1`, since 2.1 buffers
@@ -140,7 +140,8 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     `byteOffset` and the view's `byteStride` to be multiples of the
     component size, under either profile, as glTF 2.0 and 2.1 both require;
     a sparse accessor's index and value offsets likewise, the indices to
-    their own component size.
+    their own component size. Sparse indices must be of an unsigned integer
+    type, `uint64` included in a 2.1 document, and `uint64` ones are read.
   - UIDs are the keys of the root `uniqueIds` object, whose pointers are
     checked. **Breaking:** the per-object `uid()` accessors are removed in
     favour of `Document::unique_ids` and `Document::unique_id`, and the
@@ -155,8 +156,10 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     does not load. `.gltf` output refuses likewise when an ID names the
     `chunk` a buffer leaves for a companion file. Draco-only compression
     moves an ID's pointer with the accessor or buffer view it renumbers, and
-    refuses one naming an element it drops or a buffer, which it rebuilds;
-    an ID used to name whatever took the old index.
+    from a compressed primitive's accessor to the copy that replaces it; it
+    refuses one naming another element it drops, a member the copy lacks,
+    or a buffer, which it rebuilds. An ID used to name whatever took the old
+    index.
   - With `asset.minVersion` `"2.1"`, the `KHR_mesh_quantization` formats
     need no extension declaration and `TEXCOORD_n` and `COLOR_n` may skip
     indices. `PackedGeometry::validate` under the draft profile allows those
@@ -169,6 +172,7 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - An animation channel's `path` may be any string, as the schema allows:
     an unknown one was refused, losing the asset over an animation a reader
     may skip. `pointer` still needs `KHR_animation_pointer` on the target.
+    A sampler's `interpolation` may likewise be a custom mode by any name.
   - A glTF 2.1 buffer in GLB v2 may name a chunk of any type, the JSON
     chunk included, as in GLB v3, and buffer 0 without `uri` or `chunk`
     reads chunk 1 only when it is BIN, in either version.
@@ -177,8 +181,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     repeat an element, under either profile, as glTF 2.0.2 also requires.
 - **GLB chunks no buffer holds are bounded and kept.** Each counts the record
   the import keeps for it against `ResourceLimits::max_total_buffer_bytes`
-  with its payload, so a file of empty chunks no longer allocates several
-  times its size outside the quota. A GLB v3 chunk 1 that buffer 0 does not
+  with its payload, so the records an import keeps for a file of empty
+  chunks stay within the quota; the chunk table read before any quota
+  applies remains linear in the file. A GLB v3 chunk 1 that buffer 0 does not
   read, because the JSON is not chunk 0, is kept as an extra chunk instead of
   being dropped. A GLB v2 file with no buffer and an unread BIN chunk writes
   back as GLB v2 with that chunk in place.

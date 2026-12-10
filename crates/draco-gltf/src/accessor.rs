@@ -281,6 +281,7 @@ impl<'a> DocumentAccessorSource<'a> {
             5121 => 1,
             5123 => 2,
             5125 => 4,
+            5135 => 8,
             _ => {
                 return Err(Error::Extension(
                     "sparse indices componentType is invalid".into(),
@@ -329,6 +330,11 @@ impl<'a> DocumentAccessorSource<'a> {
                     u32::from_le_bytes(index_buffer[index_start..index_end].try_into().unwrap())
                         as usize
                 }
+                // An index past `usize` is past `count` too, and refused below.
+                5135 => usize::try_from(u64::from_le_bytes(
+                    index_buffer[index_start..index_end].try_into().unwrap(),
+                ))
+                .unwrap_or(usize::MAX),
                 _ => unreachable!(),
             };
             if index >= count || previous.is_some_and(|previous| index <= previous) {

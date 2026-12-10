@@ -594,22 +594,79 @@ fn validation_requires_offsets_aligned_to_the_component_size() {
 #[cfg(feature = "strict-validation")]
 #[test]
 fn validation_requires_sparse_offsets_aligned() {
-    let validate = |indices: &str, values: &str, views: &str| {
+    let validate_typed = |version: &str,
+                          index_type: u32,
+                          indices: &str,
+                          values: &str,
+                          views: &str| {
         let json = format!(
-            r#"{{"asset":{{"version":"2.1"}},"buffers":[{{"byteLength":64}}],
+            r#"{{"asset":{{"version":"{version}"}},"buffers":[{{"byteLength":64}}],
             "bufferViews":[{{"buffer":0,"byteLength":16{views}}},{{"buffer":0,"byteOffset":16,"byteLength":32}}],
-            "accessors":[{{"componentType":5130,"count":4,"type":"SCALAR",
-                "sparse":{{"count":1,"indices":{{"bufferView":0,"componentType":5125{indices}}},
+            "accessors":[{{"componentType":5126,"count":4,"type":"SCALAR",
+                "sparse":{{"count":1,"indices":{{"bufferView":0,"componentType":{index_type}{indices}}},
                           "values":{{"bufferView":1{values}}}}}}}]}}"#
         );
         Document::from_json_bytes(json.as_bytes())
             .unwrap()
             .validate(ValidationProfile::Gltf21Draft)
     };
+    let validate = |indices: &str, values: &str, views: &str| {
+        validate_typed("2.1", 5125, indices, values, views)
+    };
     validate(r#","byteOffset":4"#, r#","byteOffset":8"#, "").unwrap();
     assert!(validate(r#","byteOffset":2"#, "", "").is_err());
-    assert!(validate("", r#","byteOffset":4"#, "").is_err());
+    assert!(validate("", r#","byteOffset":2"#, "").is_err());
     assert!(validate("", "", r#","byteOffset":2"#).is_err());
+    // `uint64` indices are 2.1's and align to eight bytes; a float index
+    // type is no index type at all.
+    validate_typed("2.1", 5135, r#","byteOffset":8"#, "", "").unwrap();
+    assert!(validate_typed("2.1", 5135, r#","byteOffset":4"#, "", "").is_err());
+    assert!(validate_typed("2.0", 5135, "", "", "").is_err());
+    assert!(validate_typed("2.1", 5126, "", "", "").is_err());
+}
+
+/// glTF 2.1 sparse indices may be `uint64`, read like the narrower ones.
+#[cfg(feature = "geometry")]
+#[test]
+fn import_materializes_uint64_sparse_indices() {
+    let input = br#"{"asset":{"version":"2.1"},
+        "buffers":[{"byteLength":20,"uri":"data:application/octet-stream;base64,AgAAAAAAAAAAAIBAAACgQAAAwEA="}],
+        "bufferViews":[{"buffer":0,"byteLength":8},{"buffer":0,"byteOffset":8,"byteLength":12}],
+        "accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[4,5,6],
+            "sparse":{"count":1,"indices":{"bufferView":0,"componentType":5135},"values":{"bufferView":1}}}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0},"mode":0}]}]}"#;
+    let import = parse(input, ValidationProfile::Gltf21Draft).unwrap();
+    let primitive = import
+        .read_primitive(crate::PrimitiveIndex::new(crate::MeshIndex(0), 0))
+        .unwrap();
+    let position = primitive.attributes()[0].bytes();
+    assert_eq!(&position[..24], &[0; 24]);
+    assert_eq!(
+        &position[24..],
+        &[0, 0, 128, 64, 0, 0, 160, 64, 0, 0, 192, 64]
+    );
+}
+
+/// An animation sampler may name a custom interpolation, as both schemas
+/// allow, but not one that is no string.
+#[cfg(feature = "strict-validation")]
+#[test]
+fn validation_accepts_a_custom_interpolation() {
+    let validate = |interpolation: &str| {
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"nodes":[{{}}],
+            "buffers":[{{"byteLength":8}}],"bufferViews":[{{"buffer":0,"byteLength":8}}],
+            "accessors":[{{"bufferView":0,"componentType":5126,"count":1,"type":"SCALAR","min":[0],"max":[0]}},
+                         {{"bufferView":0,"byteOffset":4,"componentType":5126,"count":1,"type":"SCALAR"}}],
+            "animations":[{{"samplers":[{{"input":0,"output":1,"interpolation":{interpolation}}}],
+                "channels":[{{"sampler":0,"target":{{"node":0,"path":"weights"}}}}]}}]}}"#
+        );
+        Document::from_json_bytes(json.as_bytes())
+            .unwrap()
+            .validate(ValidationProfile::Gltf20)
+    };
+    validate(r#""EXT_SMOOTH""#).unwrap();
+    assert!(validate("1").is_err());
 }
 
 #[cfg(feature = "strict-validation")]
@@ -1326,7 +1383,8 @@ mod compression_tests {
             (import, result)
         };
         let (import, result) = compress(
-            r#"{"view":{"pointer":"/bufferViews/1/name"},"accessor":{"pointer":"/accessors/1"}}"#,
+            r#"{"view":{"pointer":"/bufferViews/1/name"},"accessor":{"pointer":"/accessors/1"},
+                "position":{"pointer":"/accessors/0/count"}}"#,
         );
         result.unwrap();
         let document = import.document();
@@ -1336,6 +1394,17 @@ mod compression_tests {
             accessor.get("name").and_then(crate::JsonRef::as_str),
             Some("a1")
         );
+        // The compressed primitive's accessor is replaced by a copy laid out
+        // for the Draco stream, and the ID follows it there; the source's
+        // `bufferView`, which the copy lacks, is refused below.
+        let position = document.as_value()["meshes"][0]["primitives"][0]["attributes"]["POSITION"]
+            .as_u64()
+            .unwrap();
+        let (_, pointer) = document
+            .unique_ids()
+            .find(|(uid, _)| *uid == "position")
+            .unwrap();
+        assert_eq!(pointer, format!("/accessors/{position}/count"));
         for pointer in ["/accessors/3", "/buffers/0/uri", "/accessors/0/bufferView"] {
             let (_, result) = compress(&format!(r#"{{"id":{{"pointer":"{pointer}"}}}}"#));
             assert!(result.is_err(), "{pointer}");
