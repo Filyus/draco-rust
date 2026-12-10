@@ -625,6 +625,25 @@ fn validation_requires_sparse_offsets_aligned() {
     assert!(validate_typed("2.1", 5126, "", "", "").is_err());
 }
 
+/// An integer property may be written with a zero fraction or in exponent
+/// notation, as both glTF versions allow, and reads as the integer it is.
+#[cfg(feature = "geometry")]
+#[test]
+fn import_reads_integers_written_as_decimals() {
+    let input = br#"{"asset":{"version":"2.0"},
+        "buffers":[{"byteLength":36.0,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+        "bufferViews":[{"buffer":0e0,"byteLength":3.6e1}],
+        "accessors":[{"bufferView":0.0,"componentType":5126.0,"count":3e0,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0.0e5},"mode":4.0}]}]}"#;
+    for profile in [ValidationProfile::Gltf20, ValidationProfile::Gltf21Draft] {
+        let import = parse(input, profile).unwrap();
+        let primitive = import
+            .read_primitive(crate::PrimitiveIndex::new(crate::MeshIndex(0), 0))
+            .unwrap();
+        assert_eq!(primitive.attributes()[0].bytes().len(), 36);
+    }
+}
+
 /// glTF 2.1 sparse indices may be `uint64`, read like the narrower ones.
 #[cfg(feature = "geometry")]
 #[test]

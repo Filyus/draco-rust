@@ -351,28 +351,19 @@ impl<'a> JsonRef<'a> {
         let node = self.node();
         (node.kind == Kind::Number).then(|| self.tape.span(node))
     }
-    /// Parses a non-negative integer without changing its stored lexeme.
-    ///
-    /// Indices are most of what a glTF reader parses, so the digits are read
-    /// directly. A lexeme here already follows the JSON grammar, which leaves
-    /// the cases `str::parse` would refuse as a sign, a fraction, an exponent
-    /// or overflow, and each of those is refused here too.
+    /// Parses a non-negative integer without changing its stored lexeme:
+    /// see [`integer_lexeme`].
     pub fn as_u64(self) -> Option<u64> {
         let node = self.node();
         if node.kind != Kind::Number {
             return None;
         }
-        let digits = self
-            .tape
-            .text
-            .as_bytes()
-            .get(node.a as usize..node.b as usize)?;
-        digits.iter().try_fold(0u64, |value, &digit| {
-            if !digit.is_ascii_digit() {
-                return None;
-            }
-            value.checked_mul(10)?.checked_add(u64::from(digit - b'0'))
-        })
+        integer_lexeme(
+            self.tape
+                .text
+                .as_bytes()
+                .get(node.a as usize..node.b as usize)?,
+        )
     }
     /// Parses a JSON number as `f64` without changing its stored lexeme.
     pub fn as_f64(self) -> Option<f64> {
@@ -1309,9 +1300,136 @@ impl Parser<'_> {
     }
 }
 
+/// The non-negative integer a JSON number lexeme spells, exactly. glTF lets
+/// an integer be written "as decimals with a zero fractional part or by using
+/// exponent notation", so `3`, `3.0`, `30e-1` and `0.3e1` are all 3; a value
+/// with a fractional part, a negative one other than zero, or one past `u64`
+/// is `None`. Indices are most of what a glTF reader parses, so plain digits
+/// take a direct path.
+pub(crate) fn integer_lexeme(lexeme: &[u8]) -> Option<u64> {
+    let digits = |bytes: &[u8]| -> Option<u64> {
+        bytes.iter().try_fold(0u64, |value, &digit| {
+            if !digit.is_ascii_digit() {
+                return None;
+            }
+            value.checked_mul(10)?.checked_add(u64::from(digit - b'0'))
+        })
+    };
+    if !lexeme.is_empty() && lexeme.iter().all(u8::is_ascii_digit) {
+        return digits(lexeme);
+    }
+    let (negative, rest) = match lexeme.split_first() {
+        Some((b'-', rest)) => (true, rest),
+        _ => (false, lexeme),
+    };
+    let (mantissa, exponent) = match rest.iter().position(|&byte| matches!(byte, b'e' | b'E')) {
+        Some(at) => (&rest[..at], Some(&rest[at + 1..])),
+        None => (rest, None),
+    };
+    let (whole, fraction) = match mantissa.iter().position(|&byte| byte == b'.') {
+        Some(at) => (&mantissa[..at], &mantissa[at + 1..]),
+        None => (mantissa, &[][..]),
+    };
+    if whole.is_empty()
+        || !whole.iter().chain(fraction).all(u8::is_ascii_digit)
+        || mantissa.contains(&b'.') && fraction.is_empty()
+    {
+        return None;
+    }
+    // The significant digits, without leading or trailing zeros, and the
+    // power of ten they are scaled by.
+    let significant: Vec<u8> = whole.iter().chain(fraction).copied().collect();
+    let start = significant
+        .iter()
+        .position(|&digit| digit != b'0')
+        .unwrap_or(significant.len());
+    let end = significant
+        .iter()
+        .rposition(|&digit| digit != b'0')
+        .map_or(start, |last| last + 1);
+    if start == end {
+        // Zero, however it is spelled; the exponent must still be one.
+        if let Some(exponent) = exponent {
+            let exponent = exponent
+                .strip_prefix(b"+")
+                .or_else(|| exponent.strip_prefix(b"-"))
+                .unwrap_or(exponent);
+            if exponent.is_empty() || !exponent.iter().all(u8::is_ascii_digit) {
+                return None;
+            }
+        }
+        return Some(0);
+    }
+    if negative {
+        return None;
+    }
+    let mut scale =
+        i64::try_from(significant.len() - end).ok()? - i64::try_from(fraction.len()).ok()?;
+    if let Some(exponent) = exponent {
+        let (sign, magnitude) = match exponent.split_first() {
+            Some((b'-', rest)) => (-1, rest),
+            Some((b'+', rest)) => (1, rest),
+            _ => (1, exponent),
+        };
+        if magnitude.is_empty() || !magnitude.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        // Past 40 the value has more than 20 digits, beyond `u64`, or is a
+        // fraction; saturating keeps both answers.
+        let magnitude = magnitude.iter().try_fold(0i64, |value, &digit| {
+            Some((value * 10 + i64::from(digit - b'0')).min(1_000))
+        })?;
+        scale += sign * magnitude;
+    }
+    if !(0..=20).contains(&scale) {
+        return None;
+    }
+    let mut value = digits(&significant[start..end])?;
+    for _ in 0..scale {
+        value = value.checked_mul(10)?;
+    }
+    Some(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An integer may be written with a zero fraction or an exponent, and is
+    /// read exactly; anything with a fractional part, below zero or past
+    /// `u64` is not an integer.
+    #[test]
+    fn integer_lexeme_reads_every_spelling_of_an_integer() {
+        for (lexeme, value) in [
+            ("0", Some(0)),
+            ("5126", Some(5126)),
+            ("5126.0", Some(5126)),
+            ("5126.000", Some(5126)),
+            ("3e0", Some(3)),
+            ("3E+2", Some(300)),
+            ("30e-1", Some(3)),
+            ("0.3e1", Some(3)),
+            ("1.5e1", Some(15)),
+            ("-0", Some(0)),
+            ("-0.0e5", Some(0)),
+            ("0e99999999999999999999", Some(0)),
+            ("18446744073709551615", Some(u64::MAX)),
+            ("1.8446744073709551615e19", Some(u64::MAX)),
+            ("18446744073709551616", None),
+            ("1e20", None),
+            ("1e99999999999999999999", None),
+            ("1.5", None),
+            ("15e-1", None),
+            ("1e-99999999999999999999", None),
+            ("-1", None),
+            ("-3.0", None),
+        ] {
+            assert_eq!(integer_lexeme(lexeme.as_bytes()), value, "{lexeme}");
+            let tape = Tape::parse(format!("[{lexeme}]").as_bytes()).unwrap();
+            let item = tape.root().as_array().unwrap().iter().next().unwrap();
+            assert_eq!(item.as_u64(), value, "{lexeme}");
+        }
+    }
 
     /// The resolver finds what `JsonRef::pointer` finds, for every kind of
     /// pointer, in large objects and small ones alike, and indexes each large

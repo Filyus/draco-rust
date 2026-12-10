@@ -151,10 +151,11 @@ impl Value {
             None
         }
     }
-    /// Parses a non-negative integer without changing its stored lexeme.
+    /// Parses a non-negative integer without changing its stored lexeme;
+    /// glTF allows one with a zero fraction or an exponent, as `3.0` or `3e0`.
     pub fn as_u64(&self) -> Option<u64> {
         match self {
-            Self::Number(v) => v.parse().ok(),
+            Self::Number(v) => tape::integer_lexeme(v.as_bytes()),
             _ => None,
         }
     }
@@ -701,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn tape_integers_read_as_str_parse_reads_them() {
+    fn tape_and_tree_read_integers_alike() {
         let lexemes = [
             "0",
             "7",
@@ -718,8 +719,14 @@ mod tests {
         let source = format!("[{}]", lexemes.join(","));
         let tape = Tape::parse(source.as_bytes()).unwrap();
         let items = tape.root().as_array().unwrap();
-        for (item, lexeme) in items.iter().zip(lexemes) {
-            assert_eq!(item.as_u64(), lexeme.parse().ok(), "{lexeme}");
+        let tree = Value::parse(source.as_bytes()).unwrap();
+        for ((item, value), lexeme) in items.iter().zip(tree.as_array().unwrap()).zip(lexemes) {
+            assert_eq!(item.as_u64(), value.as_u64(), "{lexeme}");
+            assert_eq!(
+                item.as_u64(),
+                super::tape::integer_lexeme(lexeme.as_bytes()),
+                "{lexeme}"
+            );
         }
         assert_eq!(Tape::parse(br#""5""#).unwrap().root().as_u64(), None);
     }

@@ -180,6 +180,10 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - The nine-digit limit on attribute indices applies under both profiles.
   - Scene nodes, node children, skin joints and the extension lists may not
     repeat an element, under either profile, as glTF 2.0.2 also requires.
+- **Integers may be written as decimals.** An index, count, length or other
+  integer property written with a zero fraction or in exponent notation, as
+  `5126.0` or `3e0`, reads as the integer it is, as glTF 2.0 and 2.1 allow;
+  it was refused as missing.
 - **GLB chunks no buffer holds are bounded and kept.** Each counts the record
   the import keeps for it against `ResourceLimits::max_total_buffer_bytes`
   with its payload, so the records an import keeps for a file of empty
