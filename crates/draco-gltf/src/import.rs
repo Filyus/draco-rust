@@ -2459,11 +2459,6 @@ fn infer_image_mime_type<'a>(uri: &'a str, bytes: &[u8]) -> Option<&'a str> {
     }
 }
 
-/// Expands every `EXT_meshopt_compression` buffer view into its target buffer.
-///
-/// The extension stores compressed views in a real buffer and points the plain
-/// glTF view at a zero-filled fallback buffer, so decoding here keeps every
-/// downstream accessor read unaware of the compression.
 /// The compressed ranges of a document's meshopt views, `(buffer, start,
 /// end)` sorted, with the furthest end reached by each prefix of a buffer's
 /// ranges, so an overlap is two searches rather than a scan per view.
@@ -2500,6 +2495,11 @@ impl MeshoptSources {
     }
 }
 
+/// Expands every `EXT_meshopt_compression` buffer view into its target buffer.
+///
+/// The extension stores compressed views in a real buffer and points the plain
+/// glTF view at a zero-filled fallback buffer, so decoding here keeps every
+/// downstream accessor read unaware of the compression.
 fn decode_meshopt_buffer_views(document: &Document, buffers: &mut [Vec<u8>]) -> Result<()> {
     let Some(views) = document
         .as_json()
