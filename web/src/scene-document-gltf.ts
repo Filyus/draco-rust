@@ -261,7 +261,10 @@ export function serializeSceneDocumentToGlb(document: SceneDocument, gltfModule:
  * third, which is the cost of asking for JSON.
  *
  * Nothing is re-encoded on the way: the JSON chunk is the manifest the writer
- * already produced, and the binary chunk is copied as it stands.
+ * already produced, and the binary chunk is copied as it stands. The JSON is
+ * patched as text, only in the first buffer's object, because parsing and
+ * serializing it would round every number past 2^53 -- the exact bounds glTF
+ * 2.1 requires of 64-bit integer accessors among them.
  */
 export function glbToEmbeddedGltf(glb: Uint8Array): string {
   const view = new DataView(glb.buffer, glb.byteOffset, glb.byteLength);
@@ -282,18 +285,80 @@ export function glbToEmbeddedGltf(glb: Uint8Array): string {
   }
   if (!json) throw new Error('GLB has no JSON chunk');
 
+  json = json.trimEnd();
   const document = JSON.parse(json);
   const buffer = document.buffers?.[0];
-  if (binary && buffer && !buffer.uri) {
-    // The chunk is padded to four bytes and the buffer is not, so the declared
-    // length decides how much of it is the buffer.
-    const bytes = binary.subarray(0, buffer.byteLength ?? binary.byteLength);
-    buffer.uri = `data:application/octet-stream;base64,${base64(bytes)}`;
-    // A glTF 2.1 buffer names its GLB chunk, and a `.gltf` file has no chunks:
-    // a buffer with both a `chunk` and a `uri` does not load.
-    delete buffer.chunk;
+  if (!binary || !buffer || buffer.uri) return json;
+  // A glTF 2.1 buffer names its GLB chunk, and a `.gltf` file has no chunks:
+  // the `chunk` goes, and with it anything a unique ID could name there.
+  for (const [uid, entry] of Object.entries(document.uniqueIds ?? {})) {
+    const pointer = (entry as { pointer?: unknown } | null)?.pointer;
+    if (pointer === '/buffers/0/chunk' || (typeof pointer === 'string' && pointer.startsWith('/buffers/0/chunk/'))) {
+      throw new Error(`.gltf output removes ${JSON.stringify(pointer)}, which unique ID ${JSON.stringify(uid)} names`);
+    }
   }
-  return JSON.stringify(document);
+  // The chunk is padded to four bytes and the buffer is not, so the declared
+  // length decides how much of it is the buffer.
+  const bytes = binary.subarray(0, buffer.byteLength ?? binary.byteLength);
+  const buffers = jsonMembers(json, skipJsonSpace(json, 0)).find((member) => member.key === 'buffers');
+  const open = buffers && skipJsonSpace(json, buffers.value + 1);
+  if (open === undefined || json[open] !== '{') throw new Error('GLB JSON has no buffers[0] object');
+  const kept = jsonMembers(json, open)
+    .filter((member) => member.key !== 'chunk')
+    .map((member) => json.slice(member.start, member.end));
+  kept.push(`"uri":"data:application/octet-stream;base64,${base64(bytes)}"`);
+  return `${json.slice(0, open)}{${kept.join(',')}}${json.slice(skipJsonValue(json, open))}`;
+}
+
+function skipJsonSpace(text: string, index: number): number {
+  while (index < text.length && ' \t\r\n'.includes(text[index])) index += 1;
+  return index;
+}
+
+/** The index just past the JSON value that starts at `index`. */
+function skipJsonValue(text: string, index: number): number {
+  index = skipJsonSpace(text, index);
+  if (text[index] === '"') {
+    index += 1;
+    while (index < text.length && text[index] !== '"') index += text[index] === '\\' ? 2 : 1;
+    return index + 1;
+  }
+  if (text[index] === '{' || text[index] === '[') {
+    let depth = 0;
+    while (index < text.length) {
+      const char = text[index];
+      if (char === '"') {
+        index = skipJsonValue(text, index);
+        continue;
+      }
+      if (char === '{' || char === '[') depth += 1;
+      else if (char === '}' || char === ']') {
+        depth -= 1;
+        if (depth === 0) return index + 1;
+      }
+      index += 1;
+    }
+    return index;
+  }
+  while (index < text.length && !',}] \t\r\n'.includes(text[index])) index += 1;
+  return index;
+}
+
+/** The members of the JSON object whose `{` is at `open`, as text spans. */
+function jsonMembers(text: string, open: number): { key: string; start: number; value: number; end: number }[] {
+  const members = [];
+  let index = skipJsonSpace(text, open + 1);
+  while (index < text.length && text[index] !== '}') {
+    const start = index;
+    const keyEnd = skipJsonValue(text, index);
+    const key = JSON.parse(text.slice(index, keyEnd)) as string;
+    const value = skipJsonSpace(text, skipJsonSpace(text, keyEnd) + 1);
+    const end = skipJsonValue(text, value);
+    members.push({ key, start, value, end });
+    index = skipJsonSpace(text, end);
+    if (text[index] === ',') index = skipJsonSpace(text, index + 1);
+  }
+  return members;
 }
 
 /** Base64, in chunks: one `String.fromCharCode` over a megabyte overflows. */
