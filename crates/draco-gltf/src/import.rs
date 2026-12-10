@@ -4103,16 +4103,59 @@ mod tests {
     #[cfg(feature = "write")]
     #[test]
     fn embed_images_in_place_rolls_back_on_failure() {
-        let json = br#"{"asset":{"version":"2.0"},
-            "buffers":[{"byteLength":4,"uri":"data:application/octet-stream;base64,AQIDBA=="}],
-            "images":[{"uri":"data:image/jpeg;base64,/9j/AA=="},{"uri":"missing.png"}]}"#;
-        let mut import = parse(json, ValidationProfile::Gltf20).unwrap();
-        let before = import.document().as_value().clone();
-        assert!(import
-            .embed_images_in_place(None, &ResourceLimits::default())
-            .is_err());
-        assert_eq!(import.document().as_value(), &before);
-        assert_eq!(import.resources.buffers, [vec![1, 2, 3, 4]]);
+        // The final check fails after every image is embedded: a unique ID
+        // names the `uri` embedding removes. Buffer 0 either grows or, with
+        // an extension on it, is joined by a new buffer; both are undone.
+        for extension in ["", r#","extensions":{"VENDOR_tag":{}}"#] {
+            let json = format!(
+                r#"{{"asset":{{"version":"2.1"}},
+                "buffers":[{{"byteLength":4,"uri":"data:application/octet-stream;base64,AQIDBA=="{extension}}}],
+                "images":[{{"uri":"data:image/jpeg;base64,/9j/AA=="}},{{"uri":"data:image/png;base64,iVBORw=="}}],
+                "uniqueIds":{{"image":{{"pointer":"/images/1/uri"}}}}}}"#
+            );
+            let mut import = parse(json.as_bytes(), ValidationProfile::Gltf21Draft).unwrap();
+            let before = import.document().as_value().clone();
+            assert!(import
+                .embed_images_in_place(None, &ResourceLimits::default())
+                .is_err());
+            assert_eq!(import.document().as_value(), &before);
+            assert_eq!(import.resources.buffers, [vec![1, 2, 3, 4]]);
+        }
+    }
+
+    /// Materializing fails at the final check when a unique ID names the
+    /// `uri` the materialized buffer loses; the document comes back whole and
+    /// no buffer changed.
+    #[cfg(feature = "write")]
+    #[test]
+    fn materialize_meshopt_in_place_rolls_back_on_failure() {
+        let encoded = meshopt_vertex_stream();
+        let json = format!(
+            r#"{{"asset":{{"version":"2.1"}},
+            "extensionsUsed":["{EXT_MESHOPT_COMPRESSION}"],
+            "extensionsRequired":["{EXT_MESHOPT_COMPRESSION}"],
+            "buffers":[{{"byteLength":{}}},
+                       {{"byteLength":4,"uri":"data:application/octet-stream;base64,AAAAAA==",
+                         "extensions":{{"{EXT_MESHOPT_COMPRESSION}":{{"fallback":true}}}}}}],
+            "bufferViews":[{{"buffer":1,"byteLength":4,
+                "extensions":{{"{EXT_MESHOPT_COMPRESSION}":{{"buffer":0,"byteOffset":0,"byteLength":{},
+                    "byteStride":4,"count":1,"mode":"ATTRIBUTES"}}}}}}],
+            "uniqueIds":{{"source":{{"pointer":"/buffers/1/uri"}}}}}}"#,
+            encoded.len(),
+            encoded.len(),
+        );
+        let glb = crate::container::build_glb_from_json(
+            json.as_bytes(),
+            &encoded,
+            GltfContainerFormat::GlbV2,
+        )
+        .unwrap();
+        let mut import = parse(&glb, ValidationProfile::Gltf21Draft).unwrap();
+        let document = import.document().as_value().clone();
+        let buffers = import.resources.buffers.clone();
+        assert!(import.materialize_meshopt_in_place().is_err());
+        assert_eq!(import.document().as_value(), &document);
+        assert_eq!(import.resources.buffers, buffers);
     }
 
     #[cfg(feature = "write")]
