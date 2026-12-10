@@ -182,13 +182,34 @@ impl Import {
         location: PrimitiveIndex,
         geometry: &PackedGeometry,
     ) -> Result<usize> {
-        let primitive = self
-            .document()
-            .primitive(location.mesh, location.primitive)
+        let (encoded_bytes, replaced) = self.rewrite_raw_primitive(location, geometry)?;
+        remove_unused_draco_name(self.document_mut().as_value_mut());
+        self.move_unique_ids_to_replacements(&replaced)?;
+        Ok(encoded_bytes)
+    }
+
+    /// Replaces a primitive's geometry with `geometry`, written uncompressed
+    /// into a buffer of its own. Returns the bytes written and the accessors
+    /// it replaced, as `(old, new)`, for
+    /// [`Self::move_unique_ids_to_replacements`]. Only the primitive and the
+    /// arrays it appends to are touched, through the document's tree, so a
+    /// caller rewriting many primitives pays for the document once: what spans
+    /// it -- the extension lists, unique IDs, validation -- is the caller's.
+    pub(crate) fn rewrite_raw_primitive(
+        &mut self,
+        location: PrimitiveIndex,
+        geometry: &PackedGeometry,
+    ) -> Result<(usize, Vec<(usize, usize)>)> {
+        let root = self.document().as_value();
+        let source = root
+            .get("meshes")
+            .and_then(Value::as_array)
+            .and_then(|meshes| meshes.get(location.mesh.0))
+            .and_then(|mesh| mesh.get("primitives"))
+            .and_then(Value::as_array)
+            .and_then(|primitives| primitives.get(location.primitive))
             .ok_or_else(|| Error::Validation(vec!["primitive is out of range".into()]))?;
-        validate_morph_targets(self, primitive, geometry.vertex_count())?;
-        let source = &self.document().as_value()["meshes"][location.mesh.0]["primitives"]
-            [location.primitive];
+        validate_morph_targets(root, source, geometry.vertex_count())?;
         let source_attributes: Vec<(String, usize)> = source
             .get("attributes")
             .and_then(Value::as_object)
@@ -314,7 +335,6 @@ impl Import {
             remove_key(primitive, "indices");
         }
         remove_draco_extension(primitive);
-        remove_unused_draco_name(root);
         self.resources.buffers.push(bytes);
         let mut replaced: Vec<(usize, usize)> = source_attributes
             .iter()
@@ -329,8 +349,7 @@ impl Import {
         if let (Some(source), Some(index)) = (source_indices, index_accessor) {
             replaced.push((source, index));
         }
-        self.move_unique_ids_to_replacements(&replaced)?;
-        Ok(encoded_bytes)
+        Ok((encoded_bytes, replaced))
     }
 
     /// A glTF 2.1 unique ID naming an accessor the rewritten primitive no
@@ -338,7 +357,10 @@ impl Import {
     /// `replaced` it, as the accessor of the same attribute; whatever the new
     /// accessor lacks then names nothing and is refused. An accessor still
     /// used elsewhere keeps its IDs.
-    fn move_unique_ids_to_replacements(&mut self, replaced: &[(usize, usize)]) -> Result<()> {
+    pub(crate) fn move_unique_ids_to_replacements(
+        &mut self,
+        replaced: &[(usize, usize)],
+    ) -> Result<()> {
         if replaced.is_empty() || self.document().unique_ids().next().is_none() {
             return Ok(());
         }
@@ -349,11 +371,13 @@ impl Import {
         let mut views = vec![false; root["bufferViews"].as_array().map_or(0, <[Value]>::len)];
         self.extensions
             .collect_binary_references(document, &mut used, &mut views)?;
-        let moves: Vec<(usize, usize)> = replaced
-            .iter()
-            .copied()
-            .filter(|(source, _)| used.get(*source) == Some(&false))
-            .collect();
+        // The first replacement named for an accessor is the one it moves to.
+        let mut moves = std::collections::HashMap::new();
+        for &(source, new) in replaced {
+            if used.get(source) == Some(&false) {
+                moves.entry(source).or_insert(new);
+            }
+        }
         if !moves.is_empty() {
             let root = self.document_mut().as_value_mut();
             if let Some(entries) = root.get_mut("uniqueIds").and_then(Value::as_object_mut) {
@@ -365,7 +389,7 @@ impl Import {
                         .as_str()
                         .and_then(|pointer| crate::document::pointer_into("accessors", pointer))
                         .and_then(|(index, rest)| {
-                            let (_, new) = moves.iter().find(|(source, _)| *source == index)?;
+                            let new = moves.get(&index)?;
                             Some(format!("/accessors/{new}{rest}"))
                         });
                     if let Some(moved) = moved {
@@ -598,18 +622,25 @@ fn total_bytes(import: &Import) -> Result<usize> {
         })
 }
 
-fn validate_morph_targets(
-    import: &Import,
-    primitive: crate::PrimitiveRef<'_>,
-    vertex_count: usize,
-) -> Result<()> {
-    for target in primitive.morph_targets() {
+fn validate_morph_targets(root: &Value, primitive: &Value, vertex_count: usize) -> Result<()> {
+    let accessors = root
+        .get("accessors")
+        .and_then(Value::as_array)
+        .unwrap_or(&[]);
+    for target in primitive
+        .get("targets")
+        .and_then(Value::as_array)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(Value::as_object)
+    {
         for (_, accessor) in target {
             let count = accessor
                 .as_u64()
                 .and_then(|index| usize::try_from(index).ok())
-                .and_then(|index| import.document().accessor(crate::AccessorIndex(index)))
-                .and_then(|accessor| accessor.count())
+                .and_then(|index| accessors.get(index))
+                .and_then(|accessor| accessor.get("count"))
+                .and_then(Value::as_u64)
                 .and_then(|count| usize::try_from(count).ok())
                 .ok_or_else(|| {
                     Error::Validation(vec!["morph target accessor is invalid".into()])
@@ -683,7 +714,7 @@ fn remove_draco_extension(primitive: &mut Value) {
     }
 }
 
-fn remove_unused_draco_name(root: &mut Value) {
+pub(crate) fn remove_unused_draco_name(root: &mut Value) {
     let mut mesh_draco = false;
     let mut splat_draco = false;
     for primitive in root

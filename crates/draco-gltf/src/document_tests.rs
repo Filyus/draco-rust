@@ -2763,6 +2763,40 @@ mod compression_tests {
         );
     }
 
+    /// Decompression is linear in the Draco primitives: four times as many
+    /// take about four times as long, not sixteen.
+    #[test]
+    fn decompression_is_linear_in_primitives() {
+        let input = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]}"#;
+        let mut compressed = parse(input, ValidationProfile::Gltf20).unwrap();
+        compressed
+            .compress_primitive(crate::MeshIndex(0), 0, crate::CompressionOptions::default())
+            .unwrap();
+        let scene = |count: usize| {
+            let mut import = compressed.clone();
+            let root = import.document_mut().as_value_mut();
+            let primitive = root["meshes"][0]["primitives"][0].clone();
+            root["meshes"][0]["primitives"] = crate::json::Value::Array(vec![primitive; count]);
+            import
+        };
+        let time = |count: usize| {
+            (0..2)
+                .map(|_| {
+                    let mut import = scene(count);
+                    let start = std::time::Instant::now();
+                    import.decompress_in_place().unwrap();
+                    start.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        let (few, many) = (time(300), time(1_200));
+        assert!(
+            many < few * 8,
+            "{many:?} for 1200 primitives, {few:?} for 300"
+        );
+    }
+
     #[test]
     fn decompression_detaches_shared_accessors() {
         let input = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]},{"primitives":[{"attributes":{"POSITION":0}}]}]}"#;

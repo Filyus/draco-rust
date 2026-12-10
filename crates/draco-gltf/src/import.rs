@@ -1108,13 +1108,20 @@ impl Import {
     #[cfg(all(feature = "write", feature = "draco-decode"))]
     pub fn decompress_in_place(&mut self) -> Result<()> {
         let mut candidate = self.clone();
-        candidate.decompress_in_place_inner()?;
+        self.decompress_into(&mut candidate)?;
         *self = candidate;
         Ok(())
     }
 
+    /// Decodes every Draco primitive of this import into `target`, a copy of
+    /// it. The primitives are read from this import, whose document does not
+    /// change, so it is validated once and its tape is never rebuilt; each
+    /// write touches only the target's tree, and what spans the document -- the
+    /// extension lists, unique IDs, validation -- runs once at the end. A
+    /// rewrite per primitive through `write_raw_primitive_inner` is quadratic
+    /// in the primitives.
     #[cfg(all(feature = "write", feature = "draco-decode"))]
-    fn decompress_in_place_inner(&mut self) -> Result<()> {
+    fn decompress_into(&self, target: &mut Self) -> Result<()> {
         let mut primitives = Vec::new();
         for mesh in self.document().meshes() {
             let count = mesh
@@ -1138,17 +1145,31 @@ impl Import {
                 primitives.push(crate::PrimitiveIndex::new(mesh.index(), primitive_index));
             }
         }
+        // An accessor several rewritten primitives used moves its unique IDs
+        // to the replacement of the last of them, as a rewrite at a time
+        // would: until then another primitive still uses it. Within one
+        // primitive the first replacement named wins.
+        let mut replaced = std::collections::HashMap::new();
         // As many primitives at a time as there are threads to decode them, so
         // no more decoded geometry is held at once than there are workers.
         let batch = crate::parallel::resolve_threads(self.draco_decode.threads);
         for primitives in primitives.chunks(batch) {
             let geometries = self.read_primitives(primitives)?;
             for (&primitive, geometry) in primitives.iter().zip(&geometries) {
-                self.write_raw_primitive_inner(primitive, geometry)?;
+                let (_, moves) = target.rewrite_raw_primitive(primitive, geometry)?;
+                let mut seen = std::collections::HashSet::new();
+                for (source, new) in moves {
+                    if seen.insert(source) {
+                        replaced.insert(source, new);
+                    }
+                }
             }
         }
-        self.document().validate(self.profile)?;
-        self.extensions.validate(self.document())?;
+        crate::writer::remove_unused_draco_name(target.document_mut().as_value_mut());
+        let replaced: Vec<(usize, usize)> = replaced.into_iter().collect();
+        target.move_unique_ids_to_replacements(&replaced)?;
+        target.document().validate(target.profile)?;
+        target.extensions.validate(target.document())?;
         Ok(())
     }
 

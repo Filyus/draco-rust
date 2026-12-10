@@ -190,6 +190,12 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of 32 members or more is now searched through a key-sorted index built on
   its first lookup, and validation counts only the root arrays a reference
   can name.
+- **`decompress_in_place` is linear in the Draco primitives.** Each rewritten
+  primitive rebuilt the document's parsed form, and each batch decoded after
+  one validated the whole document again, so 4,000 primitives took 18 s and
+  the web converter's `decompress` stalled on such a scene. The primitives
+  are now read from the unchanged import, validated once, and the extension
+  lists, unique IDs and validation are settled once at the end.
 - **A meshopt view that decodes over a compressed range is refused.** Import
   decodes each view in place, and a target over its own compressed range or
   another view's overwrote the stream the document still names, so the file
