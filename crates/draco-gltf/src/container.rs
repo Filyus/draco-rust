@@ -71,10 +71,14 @@ pub struct GlbExtraChunk {
 }
 
 impl GlbExtraChunk {
-    /// Whether GLB v2 can hold this chunk: it is not a second BIN or JSON
-    /// chunk and has no version 3 encoding.
+    /// Whether GLB v2 can hold this chunk as it is: it is not a second BIN
+    /// or JSON chunk, has no version 3 encoding, and its length is a multiple
+    /// of four, which version 2 would otherwise pad and so change.
     pub fn fits_glb_v2(&self) -> bool {
-        self.kind != GLB_CHUNK_BIN && self.kind != GLB_CHUNK_JSON && self.encoding == 0
+        self.kind != GLB_CHUNK_BIN
+            && self.kind != GLB_CHUNK_JSON
+            && self.encoding == 0
+            && self.data.len().is_multiple_of(4)
     }
 }
 

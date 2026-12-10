@@ -811,8 +811,8 @@ impl Import {
     ///
     /// GLB output writes them back. Version 3 keeps each at its index and
     /// places the BIN chunks around them; version 2 writes them after the BIN
-    /// chunk in their old order, and refuses a second BIN chunk or a version 3
-    /// encoding. `.gltf` output has nowhere to put them and refuses while any
+    /// chunk in their old order, and refuses a second BIN chunk, a version 3
+    /// encoding or a length it would pad. `.gltf` output has nowhere to put them and refuses while any
     /// remain; [`Import::retain_glb_extra_chunks`] drops them first.
     pub fn glb_extra_chunks(&self) -> &[GlbExtraChunk] {
         &self.glb_extra_chunks
@@ -840,6 +840,20 @@ impl Import {
             .iter()
             .position(|&(kind, _)| kind == crate::container::GLB_CHUNK_JSON)
             .unwrap_or(0)
+    }
+
+    /// Where version 3 output puts the document's JSON chunk: right after the
+    /// last extra chunk kept from before it in the source, and first when
+    /// none is. Binary chunks are recommended after the JSON chunk, so it
+    /// moves up rather than leave empty fillers in front of it.
+    fn output_json_chunk(&self) -> usize {
+        let source = self.source_json_chunk();
+        self.glb_extra_chunks
+            .iter()
+            .map(|chunk| chunk.index)
+            .filter(|&index| index < source)
+            .max()
+            .map_or(0, |index| index + 1)
     }
 
     /// The chunk type `buffer`, holding `bytes`, is written back in: that of
@@ -896,14 +910,14 @@ impl Import {
                 self.resources.buffers.len()
             )));
         }
-        let glb_2_1 = format == GltfContainerFormat::GlbV3
-            && self
-                .document()
-                .as_json()
-                .get("asset")
-                .and_then(|asset| asset.get("version"))
-                .and_then(JsonRef::as_str)
-                == Some("2.1");
+        let version_2_1 = self
+            .document()
+            .as_json()
+            .get("asset")
+            .and_then(|asset| asset.get("version"))
+            .and_then(JsonRef::as_str)
+            == Some("2.1");
+        let glb_2_1 = format == GltfContainerFormat::GlbV3 && version_2_1;
         let extras = &self.glb_extra_chunks;
         if glb_2_1 && declared > 1 {
             let preferred: Vec<Option<usize>> = self
@@ -918,7 +932,7 @@ impl Import {
                         .and_then(|chunk| usize::try_from(chunk).ok())
                 })
                 .collect();
-            let placement = place_v3_bin_chunks(extras, &preferred, self.source_json_chunk())?;
+            let placement = place_v3_bin_chunks(extras, &preferred, self.output_json_chunk())?;
             let json = chunked_glb_json(self.document(), &self.resources.buffers, &placement.bins)?;
             let bins: Vec<GlbChunkOut<'_>> = self
                 .document()
@@ -966,7 +980,7 @@ impl Import {
             };
             // A glTF 2.0 document reads its buffer from chunk 1 only when its
             // JSON is chunk 0.
-            let json_chunk = if glb_2_1 { self.source_json_chunk() } else { 0 };
+            let json_chunk = if glb_2_1 { self.output_json_chunk() } else { 0 };
             let placement = place_v3_bin_chunks(extras, &vec![preferred; bins.len()], json_chunk)?;
             let chunk = placement.bins.first().copied();
             if !glb_2_1 && chunk.is_some_and(|chunk| chunk != 1) {
@@ -1004,11 +1018,18 @@ impl Import {
         if let Some(extra) = extras.iter().find(|extra| !extra.fits_glb_v2()) {
             return Err(Error::Extension(format!(
                 "GLB v2 cannot hold chunk {} of the source GLB: it is a second BIN or \
-                 JSON chunk, or has a version 3 encoding",
+                 JSON chunk, has a version 3 encoding, or is not a multiple of four bytes \
+                 long",
                 extra.index
             )));
         }
-        let json = consolidated_glb_json(self.document(), &offsets, bin.len(), None)?;
+        // glTF 2.1 buffers should name their chunk, even the one GLB v2 holds.
+        let json = consolidated_glb_json(
+            self.document(),
+            &offsets,
+            bin.len(),
+            (version_2_1 && !bins.is_empty()).then_some(1),
+        )?;
         let chunks: Vec<GlbChunkOut<'_>> = bins
             .iter()
             .map(|bin| GlbChunkOut::bin(bin))
@@ -3618,10 +3639,7 @@ mod tests {
                 "extras":{"tag":7}}],
             "bufferViews":[{"buffer":0,"byteLength":4}]}"#;
         let import = parse(json, ValidationProfile::Gltf21Draft).unwrap();
-        for (format, expected_chunk) in [
-            (crate::OutputFormat::GlbV2, None),
-            (crate::OutputFormat::GlbV3, Some(1)),
-        ] {
+        for format in [crate::OutputFormat::GlbV2, crate::OutputFormat::GlbV3] {
             let glb = import.to_bytes(format).unwrap();
             let reread = parse(&glb, ValidationProfile::Gltf21Draft).unwrap();
             assert_eq!(reread.resources.buffers, [vec![1, 2, 3, 4]]);
@@ -3633,7 +3651,7 @@ mod tests {
                 Value::Bool(true)
             );
             assert!(buffer.get("uri").is_none());
-            assert_eq!(buffer["chunk"].as_u64(), expected_chunk);
+            assert_eq!(buffer["chunk"].as_u64(), Some(1));
         }
     }
 
@@ -3856,22 +3874,31 @@ mod tests {
         assert_eq!(reread.resources.buffers, [vec![1, 2, 3, 4]]);
         assert_eq!(reread.glb_extra_chunks(), import.glb_extra_chunks());
 
-        // A second buffer goes after the JSON chunk, not into the index the
-        // dropped chunk leaves before it.
+        // Binary chunks are recommended after the JSON chunk: with the chunk
+        // before it dropped, the JSON chunk moves up behind the one kept
+        // rather than leave a filler in front of it, and a second buffer
+        // goes after it.
         import.retain_glb_extra_chunks(|chunk| chunk.index == 0);
+        let mut alone = import.clone();
         import.resources.buffers.push(vec![5]);
         import.document_mut().as_value_mut()["buffers"]
             .as_array_mut()
             .unwrap()
             .push(Value::object([("byteLength", Value::from(1usize))]));
         let glb = import.to_bytes(crate::OutputFormat::GlbV3).unwrap();
-        assert_eq!(kinds(&glb), [XTRA, BIN, JSON, BIN, BIN]);
+        assert_eq!(kinds(&glb), [XTRA, JSON, BIN, BIN]);
         let reread = parse(&glb, ValidationProfile::Gltf21Draft).unwrap();
         assert_eq!(reread.resources.buffers, [vec![1, 2, 3, 4], vec![5]]);
         assert_eq!(
             reread.document().as_value()["buffers"][1]["chunk"].as_u64(),
-            Some(4)
+            Some(2)
         );
+        // With nothing kept before it, the JSON chunk is first again.
+        alone.retain_glb_extra_chunks(|_| false);
+        let glb = alone.to_bytes(crate::OutputFormat::GlbV3).unwrap();
+        assert_eq!(kinds(&glb), [JSON, BIN]);
+        let reread = parse(&glb, ValidationProfile::Gltf21Draft).unwrap();
+        assert_eq!(reread.resources.buffers, [vec![1, 2, 3, 4]]);
 
         // A glTF 2.0 document finds its buffer only behind a JSON chunk 0.
         let json_2_0 = br#"{"asset":{"version":"2.0"},
@@ -3883,6 +3910,45 @@ mod tests {
         .unwrap();
         let import = parse(&source, ValidationProfile::Gltf20).unwrap();
         assert!(import.to_bytes(crate::OutputFormat::GlbV3).is_err());
+    }
+
+    /// glTF 2.1 buffers should name their chunk, so GLB v2 output of a 2.1
+    /// document names chunk 1; a 2.0 document has no `chunk` to write.
+    #[test]
+    fn glb_v2_output_names_the_chunk_of_a_2_1_buffer() {
+        let chunk_of = |version: &str, profile| {
+            let json = format!(
+                r#"{{"asset":{{"version":"{version}"}},"buffers":[{{"byteLength":1,"uri":"data:application/octet-stream;base64,AQ=="}}]}}"#
+            );
+            let import = parse(json.as_bytes(), profile).unwrap();
+            let glb = import.to_bytes(crate::OutputFormat::GlbV2).unwrap();
+            let reread = parse(&glb, profile).unwrap();
+            assert_eq!(reread.resources.buffers, [vec![1]]);
+            reread.document().as_value()["buffers"][0]["chunk"].as_u64()
+        };
+        assert_eq!(chunk_of("2.1", ValidationProfile::Gltf21Draft), Some(1));
+        assert_eq!(chunk_of("2.0", ValidationProfile::Gltf20), None);
+    }
+
+    /// GLB v2 pads a chunk to four bytes, so a version 3 extra chunk of
+    /// another length would change on the way: it does not fit.
+    #[test]
+    fn glb_v2_does_not_take_an_extra_chunk_it_would_pad() {
+        const JSON: u32 = 0x4e4f_534a;
+        let json = br#"{"asset":{"version":"2.1"}}"#;
+        let source = |data: &'static [u8]| {
+            crate::container::build_glb(
+                &[chunk(JSON, 0, json), chunk(XTRA, 0, data)],
+                GltfContainerFormat::GlbV3,
+            )
+            .unwrap()
+        };
+        let odd = parse(&source(b"odd"), ValidationProfile::Gltf21Draft).unwrap();
+        assert!(!odd.glb_extra_chunks()[0].fits_glb_v2());
+        assert!(odd.to_bytes(crate::OutputFormat::GlbV2).is_err());
+        let even = parse(&source(b"four"), ValidationProfile::Gltf21Draft).unwrap();
+        assert!(even.glb_extra_chunks()[0].fits_glb_v2());
+        assert!(even.to_bytes(crate::OutputFormat::GlbV2).is_ok());
     }
 
     /// `buffer.chunk` is glTF 2.1: a 2.0 document's buffer 0 reads chunk 1

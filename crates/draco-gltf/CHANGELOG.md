@@ -37,8 +37,10 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   BIN chunk carries nothing and is not kept. GLB v3 output keeps each at its
   index and places the BIN chunks around them, so a buffer keeps the chunk it
   named while that is free, and fills an index left over with an empty BIN
-  chunk. The document's JSON chunk stays at its index too, since version 3
-  lets other chunks precede it, and a buffer placed anew goes after it. A
+  chunk. The document's JSON chunk stays behind the extra chunks kept from
+  before it, since version 3 lets other chunks precede it, and is first when
+  none is, since binary chunks are recommended after it; a buffer placed anew
+  goes after it. A
   glTF 2.0 document reads its buffer only from chunk 1 behind a JSON chunk
   0, so for one an extra at index 0 or 1 refuses. GLB v2
   output writes them after the BIN chunk in their old order, which moves them
@@ -104,6 +106,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A `files` entry that takes its bytes from the document's own JSON chunk
   refuses, as glTF 2.1 requires, and `parse_glb_json_and_bin` refuses a BIN
   chunk that is not the second.
+- **GLB output follows the glTF 2.1 recommendations.** A 2.1 document
+  written as GLB v2 names its BIN chunk with `"chunk": 1`, since 2.1 buffers
+  should reference their chunk. `GlbExtraChunk::fits_glb_v2` no longer
+  accepts a chunk whose length is not a multiple of four, which GLB v2 would
+  pad.
 
 ## [0.11.1](https://github.com/Filyus/draco-rust/compare/draco-gltf-v0.11.0...draco-gltf-v0.11.1) - 2026-11-26
 
