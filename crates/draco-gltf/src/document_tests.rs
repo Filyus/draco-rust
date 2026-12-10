@@ -1366,6 +1366,58 @@ mod compression_tests {
         assert_eq!(bytes, 1.5f64.to_le_bytes());
     }
 
+    /// Rewriting a primitive's geometry -- the fallback of a compressed one,
+    /// or decompression -- moves a unique ID from an accessor nothing uses any
+    /// more to the one that replaced it; an accessor still used elsewhere
+    /// keeps its ID.
+    #[test]
+    fn rewriting_a_primitive_moves_unique_ids_with_its_accessors() {
+        let input = br#"{"asset":{"version":"2.1"},
+            "buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+            "bufferViews":[{"buffer":0,"byteLength":36}],
+            "accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":3,"min":[0,0,0],"max":[1,1,0]},
+                         {"bufferView":0,"componentType":5126,"type":"VEC3","count":3,"min":[0,0,0],"max":[1,1,0]}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1}}]},
+                      {"primitives":[{"attributes":{"POSITION":1},"mode":0}]}],
+            "uniqueIds":{"position":{"pointer":"/accessors/0/count"},"shared":{"pointer":"/accessors/1"}}}"#;
+        let position = |import: &crate::Import| {
+            let document = import.document();
+            let accessor = document.as_value()["meshes"][0]["primitives"][0]["attributes"]
+                ["POSITION"]
+                .as_u64()
+                .unwrap();
+            let pointers: Vec<(String, String)> = document
+                .unique_ids()
+                .map(|(uid, pointer)| (uid.to_owned(), pointer.to_owned()))
+                .collect();
+            (accessor, pointers)
+        };
+        let fallback = crate::CompressionOptions {
+            mode: crate::CompressionMode::Fallback,
+            ..crate::CompressionOptions::default()
+        };
+        let mut import = parse(input, ValidationProfile::Gltf21Draft).unwrap();
+        import
+            .compress_primitive(crate::MeshIndex(0), 0, fallback)
+            .unwrap();
+        let (accessor, pointers) = position(&import);
+        assert_ne!(accessor, 0);
+        assert_eq!(
+            pointers,
+            [
+                ("position".into(), format!("/accessors/{accessor}/count")),
+                ("shared".into(), "/accessors/1".into())
+            ]
+        );
+        let mut import = parse(input, ValidationProfile::Gltf21Draft).unwrap();
+        import
+            .compress_primitive(crate::MeshIndex(0), 0, crate::CompressionOptions::default())
+            .unwrap();
+        import.decompress_in_place().unwrap();
+        let (accessor, pointers) = position(&import);
+        assert_eq!(pointers[0].1, format!("/accessors/{accessor}/count"));
+    }
+
     /// Compaction keeps `uint64` sparse indices on eight bytes, as glTF 2.1
     /// aligns them, though no accessor has 8-byte components.
     #[test]

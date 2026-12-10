@@ -1,3 +1,4 @@
+use crate::writer::{mark_used, visit_core_accessor_refs};
 use crate::{Error, Result};
 
 pub(super) fn compact_draco_only_resources(
@@ -300,64 +301,6 @@ fn remap_buffer_view_references(root: &mut crate::JsonValue, map: &[Option<usize
     remap_core_buffer_view_refs(root, map)
 }
 
-fn visit_core_accessor_refs(root: &crate::JsonValue, used: &mut [bool]) -> Result<()> {
-    for mesh in root
-        .get("meshes")
-        .and_then(crate::JsonValue::as_array)
-        .unwrap_or(&[])
-    {
-        for primitive in mesh
-            .get("primitives")
-            .and_then(crate::JsonValue::as_array)
-            .unwrap_or(&[])
-        {
-            for (_, value) in primitive
-                .get("attributes")
-                .and_then(crate::JsonValue::as_object)
-                .unwrap_or(&[])
-            {
-                mark_used(value, used, "accessor")?;
-            }
-            if let Some(value) = primitive.get("indices") {
-                mark_used(value, used, "accessor")?;
-            }
-            for target in primitive
-                .get("targets")
-                .and_then(crate::JsonValue::as_array)
-                .unwrap_or(&[])
-            {
-                for (_, value) in target.as_object().unwrap_or(&[]) {
-                    mark_used(value, used, "accessor")?;
-                }
-            }
-        }
-    }
-    for skin in root
-        .get("skins")
-        .and_then(crate::JsonValue::as_array)
-        .unwrap_or(&[])
-    {
-        if let Some(value) = skin.get("inverseBindMatrices") {
-            mark_used(value, used, "accessor")?;
-        }
-    }
-    for animation in root
-        .get("animations")
-        .and_then(crate::JsonValue::as_array)
-        .unwrap_or(&[])
-    {
-        for sampler in animation
-            .get("samplers")
-            .and_then(crate::JsonValue::as_array)
-            .unwrap_or(&[])
-        {
-            mark_used(&sampler["input"], used, "accessor")?;
-            mark_used(&sampler["output"], used, "accessor")?;
-        }
-    }
-    Ok(())
-}
-
 fn visit_core_buffer_view_refs(root: &crate::JsonValue, used: &mut [bool]) -> Result<()> {
     for accessor in root
         .get("accessors")
@@ -477,16 +420,6 @@ fn remap_core_buffer_view_refs(root: &mut crate::JsonValue, map: &[Option<usize>
             }
         }
     }
-    Ok(())
-}
-
-fn mark_used(value: &crate::JsonValue, used: &mut [bool], kind: &str) -> Result<()> {
-    let index = value
-        .as_u64()
-        .and_then(|value| usize::try_from(value).ok())
-        .filter(|index| *index < used.len())
-        .ok_or_else(|| Error::Validation(vec![format!("{kind} reference is invalid")]))?;
-    used[index] = true;
     Ok(())
 }
 

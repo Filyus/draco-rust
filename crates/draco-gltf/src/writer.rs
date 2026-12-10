@@ -187,6 +187,21 @@ impl Import {
             .primitive(location.mesh, location.primitive)
             .ok_or_else(|| Error::Validation(vec!["primitive is out of range".into()]))?;
         validate_morph_targets(self, primitive, geometry.vertex_count())?;
+        let source = &self.document().as_value()["meshes"][location.mesh.0]["primitives"]
+            [location.primitive];
+        let source_attributes: Vec<(String, usize)> = source
+            .get("attributes")
+            .and_then(Value::as_object)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|(semantic, accessor)| {
+                Some((semantic.clone(), usize::try_from(accessor.as_u64()?).ok()?))
+            })
+            .collect();
+        let source_indices = source
+            .get("indices")
+            .and_then(Value::as_u64)
+            .and_then(|index| usize::try_from(index).ok());
 
         let buffer_index = self.resources.buffers.len();
         let mut bytes = Vec::new();
@@ -301,7 +316,66 @@ impl Import {
         remove_draco_extension(primitive);
         remove_unused_draco_name(root);
         self.resources.buffers.push(bytes);
+        let mut replaced: Vec<(usize, usize)> = source_attributes
+            .iter()
+            .filter_map(|(semantic, source)| {
+                let offset = geometry
+                    .attributes()
+                    .iter()
+                    .position(|attribute| attribute.semantic() == semantic)?;
+                Some((*source, first_accessor + offset))
+            })
+            .collect();
+        if let (Some(source), Some(index)) = (source_indices, index_accessor) {
+            replaced.push((source, index));
+        }
+        self.move_unique_ids_to_replacements(&replaced)?;
         Ok(encoded_bytes)
+    }
+
+    /// A glTF 2.1 unique ID naming an accessor the rewritten primitive no
+    /// longer uses, and nothing else does, moves to the accessor that
+    /// `replaced` it, as the accessor of the same attribute; whatever the new
+    /// accessor lacks then names nothing and is refused. An accessor still
+    /// used elsewhere keeps its IDs.
+    fn move_unique_ids_to_replacements(&mut self, replaced: &[(usize, usize)]) -> Result<()> {
+        if replaced.is_empty() || self.document().unique_ids().next().is_none() {
+            return Ok(());
+        }
+        let document = self.document();
+        let root = document.as_value();
+        let mut used = vec![false; root["accessors"].as_array().map_or(0, <[Value]>::len)];
+        visit_core_accessor_refs(root, &mut used)?;
+        let mut views = vec![false; root["bufferViews"].as_array().map_or(0, <[Value]>::len)];
+        self.extensions
+            .collect_binary_references(document, &mut used, &mut views)?;
+        let moves: Vec<(usize, usize)> = replaced
+            .iter()
+            .copied()
+            .filter(|(source, _)| used.get(*source) == Some(&false))
+            .collect();
+        if !moves.is_empty() {
+            let root = self.document_mut().as_value_mut();
+            if let Some(entries) = root.get_mut("uniqueIds").and_then(Value::as_object_mut) {
+                for (_, entry) in entries {
+                    let Some(slot) = entry.get_mut("pointer") else {
+                        continue;
+                    };
+                    let moved = slot
+                        .as_str()
+                        .and_then(|pointer| crate::document::pointer_into("accessors", pointer))
+                        .and_then(|(index, rest)| {
+                            let (_, new) = moves.iter().find(|(source, _)| *source == index)?;
+                            Some(format!("/accessors/{new}{rest}"))
+                        });
+                    if let Some(moved) = moved {
+                        *slot = Value::from(moved);
+                    }
+                }
+            }
+        }
+        self.document()
+            .check_unique_ids_resolve("rewriting a primitive")
     }
 }
 
@@ -642,6 +716,68 @@ fn remove_unused_draco_name(root: &mut Value) {
             }
         }
     }
+}
+
+/// Marks every accessor the core glTF objects reference: primitive
+/// attributes, indices and morph targets, skins and animation samplers.
+pub(crate) fn visit_core_accessor_refs(root: &Value, used: &mut [bool]) -> Result<()> {
+    for mesh in root.get("meshes").and_then(Value::as_array).unwrap_or(&[]) {
+        for primitive in mesh
+            .get("primitives")
+            .and_then(Value::as_array)
+            .unwrap_or(&[])
+        {
+            for (_, value) in primitive
+                .get("attributes")
+                .and_then(Value::as_object)
+                .unwrap_or(&[])
+            {
+                mark_used(value, used, "accessor")?;
+            }
+            if let Some(value) = primitive.get("indices") {
+                mark_used(value, used, "accessor")?;
+            }
+            for target in primitive
+                .get("targets")
+                .and_then(Value::as_array)
+                .unwrap_or(&[])
+            {
+                for (_, value) in target.as_object().unwrap_or(&[]) {
+                    mark_used(value, used, "accessor")?;
+                }
+            }
+        }
+    }
+    for skin in root.get("skins").and_then(Value::as_array).unwrap_or(&[]) {
+        if let Some(value) = skin.get("inverseBindMatrices") {
+            mark_used(value, used, "accessor")?;
+        }
+    }
+    for animation in root
+        .get("animations")
+        .and_then(Value::as_array)
+        .unwrap_or(&[])
+    {
+        for sampler in animation
+            .get("samplers")
+            .and_then(Value::as_array)
+            .unwrap_or(&[])
+        {
+            mark_used(&sampler["input"], used, "accessor")?;
+            mark_used(&sampler["output"], used, "accessor")?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn mark_used(value: &Value, used: &mut [bool], kind: &str) -> Result<()> {
+    let index = value
+        .as_u64()
+        .and_then(|value| usize::try_from(value).ok())
+        .filter(|index| *index < used.len())
+        .ok_or_else(|| Error::Validation(vec![format!("{kind} reference is invalid")]))?;
+    used[index] = true;
+    Ok(())
 }
 
 #[cfg(test)]

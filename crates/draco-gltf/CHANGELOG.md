@@ -160,7 +160,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     from a compressed primitive's accessor to the copy that replaces it; it
     refuses one naming another element it drops, a member the copy lacks,
     or a buffer, which it rebuilds. An ID used to name whatever took the old
-    index.
+    index. Writing a primitive's geometry -- `write_primitive`, the fallback
+    of a compressed primitive, `decompress_in_place` -- moves an ID from an
+    accessor nothing uses any more to the one that replaced it.
   - With `asset.minVersion` `"2.1"`, the `KHR_mesh_quantization` formats
     need no extension declaration and `TEXCOORD_n` and `COLOR_n` may skip
     indices. `PackedGeometry::validate` under the draft profile allows those

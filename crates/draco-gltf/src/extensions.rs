@@ -639,7 +639,7 @@ impl ExtensionRegistry {
         }
         Ok(context)
     }
-    #[cfg(feature = "draco-encode")]
+    #[cfg(feature = "write")]
     pub(crate) fn collect_binary_references(
         &self,
         document: &Document,
