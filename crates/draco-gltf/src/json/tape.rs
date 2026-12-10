@@ -8,9 +8,11 @@
 //! walking a tree. The tree form, [`Value`], is built from a tape only when a
 //! caller asks for it or edits the document.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::mem;
 use std::slice;
+use std::sync::OnceLock;
 
 use super::{write_string, Value};
 
@@ -56,7 +58,17 @@ pub(crate) struct Tape {
     slots: Vec<u32>,
     /// How much of `text` is the source document, unchanged.
     source: usize,
+    /// The members of every object of at least [`INDEXED_OBJECT_LEN`] keys,
+    /// sorted by key, by the node of the object's first member. Built on the
+    /// first lookup in such an object: a scan per lookup is quadratic when a
+    /// reader looks up a few names once per element and a hostile document
+    /// pads the object it looks them up in.
+    index: OnceLock<HashMap<u32, Box<[u32]>>>,
 }
+
+/// The fewest members an object needs before its lookups are indexed; a scan
+/// of fewer is as quick as a search.
+const INDEXED_OBJECT_LEN: u32 = 32;
 
 /// The tape an empty array borrows, so that a missing array and an empty one
 /// read the same.
@@ -65,6 +77,7 @@ static EMPTY: Tape = Tape {
     nodes: Vec::new(),
     slots: Vec::new(),
     source: 0,
+    index: OnceLock::new(),
 };
 
 /// How a string laid out from a tree is stored: one with nothing to escape is
@@ -85,6 +98,33 @@ fn offset(value: usize) -> u32 {
 }
 
 impl Tape {
+    /// The key-sorted members of every large object; see [`Tape::index`].
+    fn member_index(&self) -> &HashMap<u32, Box<[u32]>> {
+        self.index.get_or_init(|| {
+            let text = self.text.as_bytes();
+            let name = |index: u32| {
+                let node = self.nodes[index as usize];
+                &text[node.a as usize..node.b as usize]
+            };
+            let mut index = HashMap::new();
+            for (object, node) in self.nodes.iter().enumerate() {
+                if node.kind != Kind::Object || node.a < INDEXED_OBJECT_LEN {
+                    continue;
+                }
+                let first = object as u32 + 1;
+                let mut members = Vec::with_capacity(node.a as usize);
+                let mut member = first;
+                for _ in 0..node.a {
+                    members.push(member);
+                    member = self.nodes[member as usize].next;
+                }
+                members.sort_by(|&left, &right| name(left).cmp(name(right)));
+                index.insert(first, members.into_boxed_slice());
+            }
+            index
+        })
+    }
+
     /// Parses one complete JSON value.
     ///
     /// Like [`Value::parse`] this keeps open containers on the heap rather than
@@ -109,6 +149,7 @@ impl Tape {
                 nodes: Vec::with_capacity(input.len() / 6 + 1),
                 slots: Vec::new(),
                 source: input.len(),
+                index: OnceLock::new(),
             },
         };
         parser.document()?;
@@ -796,6 +837,24 @@ impl<'a> JsonObject<'a> {
         let nodes = &self.tape.nodes;
         let text = self.tape.text.as_bytes();
         let key = key.as_bytes();
+        if self.len >= INDEXED_OBJECT_LEN {
+            if let Some(sorted) = self.tape.member_index().get(&self.first) {
+                let name = |index: u32| {
+                    let node = nodes[index as usize];
+                    &text[node.a as usize..node.b as usize]
+                };
+                // Sorted stably, so the first of equal keys is the member
+                // that comes first in the object.
+                let at = sorted.partition_point(|&index| name(index) < key);
+                return sorted
+                    .get(at)
+                    .filter(|&&index| name(index) == key)
+                    .map(|&index| JsonRef {
+                        tape: self.tape,
+                        index: index + 1,
+                    });
+            }
+        }
         let mut index = self.first as usize;
         for _ in 0..self.len {
             let Some(name) = nodes.get(index) else {
@@ -1374,10 +1433,14 @@ pub(crate) fn integer_lexeme(lexeme: &[u8]) -> Option<u64> {
         if magnitude.is_empty() || !magnitude.iter().all(u8::is_ascii_digit) {
             return None;
         }
-        // Past 40 the value has more than 20 digits, beyond `u64`, or is a
-        // fraction; saturating keeps both answers.
+        // The digits shift the scale by at most the lexeme's length, so an
+        // exponent past that length plus 40 leaves a value of more than 20
+        // digits, beyond `u64`, or a fraction, whatever the digits are:
+        // saturating there keeps both answers, and below it the exponent is
+        // counted exactly.
+        let bound = i64::try_from(lexeme.len()).ok()? + 40;
         let magnitude = magnitude.iter().try_fold(0i64, |value, &digit| {
-            Some((value * 10 + i64::from(digit - b'0')).min(1_000))
+            Some((value * 10 + i64::from(digit - b'0')).min(bound))
         })?;
         scale += sign * magnitude;
     }
@@ -1394,6 +1457,39 @@ pub(crate) fn integer_lexeme(lexeme: &[u8]) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A lookup in an object large enough to be indexed finds what a scan of
+    /// its members finds: the first of duplicate keys, nothing for a missing
+    /// one, and an escaped key by what it decodes to.
+    #[test]
+    fn indexed_lookup_finds_what_a_scan_finds() {
+        let mut members: Vec<String> = (0..80).rev().map(|i| format!(r#""k{i}":{i}"#)).collect();
+        members.insert(7, r#""k5":"first""#.into());
+        members.push(r#""k5":"last""#.into());
+        members.push(r#""a\u0062":1"#.into());
+        let json = format!("{{{}}}", members.join(","));
+        let tape = Tape::parse(json.as_bytes()).unwrap();
+        let object = tape.root().as_object().unwrap();
+        assert!(object.len() as u32 >= INDEXED_OBJECT_LEN);
+        let scan = |key: &str| {
+            object
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| value.index)
+        };
+        for key in (0..90)
+            .map(|i| format!("k{i}"))
+            .chain(["".into(), "ab".into(), "k".into()])
+        {
+            assert_eq!(
+                object.get(&key).map(|value| value.index),
+                scan(&key),
+                "{key}"
+            );
+        }
+        assert_eq!(object.get("k5").unwrap().as_str(), Some("first"));
+        assert!(object.get("ab").is_some());
+    }
 
     /// An integer may be written with a zero fraction or an exponent, and is
     /// read exactly; anything with a fractional part, below zero or past
@@ -1428,6 +1524,16 @@ mod tests {
             let tape = Tape::parse(format!("[{lexeme}]").as_bytes()).unwrap();
             let item = tape.root().as_array().unwrap().iter().next().unwrap();
             assert_eq!(item.as_u64(), value, "{lexeme}");
+        }
+        // Mantissas longer than any exponent bound a fixed cap would choose.
+        let zeros = |count: usize| "0".repeat(count);
+        for (lexeme, value) in [
+            (format!("0.{}1e1010", zeros(999)), Some(10_000_000_000)),
+            (format!("1{}e-1005", zeros(1005)), Some(1)),
+            (format!("1{}e-1005", zeros(1000)), None),
+            (format!("1{}e-100000", zeros(100_000)), Some(1)),
+        ] {
+            assert_eq!(integer_lexeme(lexeme.as_bytes()), value, "{}", lexeme.len());
         }
     }
 

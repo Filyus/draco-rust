@@ -182,6 +182,13 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - The nine-digit limit on attribute indices applies under both profiles.
   - Scene nodes, node children, skin joints and the extension lists may not
     repeat an element, under either profile, as glTF 2.0.2 also requires.
+- **Parsing is linear in a padded JSON object.** A lookup by name scanned
+  every member of the object, and readers look names up in the root once per
+  element they check, so a root padded with unknown members before its arrays
+  took time quadratic in the file: about three minutes for 16 MB. An object
+  of 32 members or more is now searched through a key-sorted index built on
+  its first lookup, and validation counts only the root arrays a reference
+  can name.
 - **Nested external assets load as the specification draws them.** A file
   embedded in a buffer view that itself embeds one was refused as a cycle,
   since each level named its file by the same view index. A URI an alias

@@ -712,6 +712,60 @@ fn import_materializes_uint64_sparse_indices() {
     );
 }
 
+/// Every root array a reference names is checked against its own length:
+/// a node's camera, mesh and skin, a scene's nodes.
+#[cfg(feature = "strict-validation")]
+#[test]
+fn validation_checks_every_reference_against_its_target() {
+    let document = |camera: u32| {
+        format!(
+            r#"{{"asset":{{"version":"2.0"}},"cameras":[{{"type":"perspective","perspective":{{"yfov":0.5,"znear":0.1}}}}],"nodes":[{{"camera":{camera}}}],"scenes":[{{"nodes":[0]}}],"scene":0}}"#
+        )
+    };
+    for profile in [ValidationProfile::Gltf20, ValidationProfile::Gltf21Draft] {
+        parse(document(0).as_bytes(), profile).unwrap();
+        assert!(parse(document(1).as_bytes(), profile).is_err());
+    }
+}
+
+/// Parsing time does not grow with the product of the root's member
+/// count and the references it checks: a root padded with unknown members
+/// parses about as fast as the same padding one level down.
+#[cfg(feature = "strict-validation")]
+#[test]
+fn parsing_is_linear_in_unknown_root_members() {
+    const N: usize = 20_000;
+    let padding: String = (0..N).map(|i| format!(r#""k{i}":0,"#)).collect();
+    let children: Vec<String> = (1..=N).map(|i| i.to_string()).collect();
+    let arrays = format!(
+        r#""buffers":[{{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}}],"bufferViews":[{{"buffer":0,"byteLength":36}}],"accessors":[{{"bufferView":0,"componentType":5126,"type":"VEC3","count":3,"min":[0,0,0],"max":[1,1,0]}}],"meshes":[{{"primitives":[{}]}}],"files":[{{"uri":"a.gltf","mimeType":"model/gltf+json"}}],"externalAssets":[{}],"nodes":[{{"children":[{}]}}{}]"#,
+        vec![r#"{"attributes":{"POSITION":0}}"#; N / 10].join(","),
+        vec![r#"{"file":0}"#; N / 10].join(","),
+        children.join(","),
+        r#",{}"#.repeat(N),
+    );
+    let before = format!(r#"{{"asset":{{"version":"2.1"}},{padding}{arrays}}}"#);
+    let nested = format!(
+        r#"{{"asset":{{"version":"2.1"}},"extras":{{{}}},{arrays}}}"#,
+        padding.trim_end_matches(',')
+    );
+    let time = |json: &str| {
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                parse(json.as_bytes(), ValidationProfile::Gltf21Draft).unwrap();
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let (before, nested) = (time(&before), time(&nested));
+    assert!(
+        before < nested * 4,
+        "{before:?} with the padding in the root, {nested:?} in extras"
+    );
+}
+
 /// A primitive `mode` is one of the seven topology types: anything else is
 /// refused by validation and read as no mode at all, never as the default.
 #[test]

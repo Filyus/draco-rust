@@ -22,20 +22,17 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
         .unwrap_or_default();
     // Every reference is checked against the length of the root array it
     // points into, and a document makes thousands of references into a dozen
-    // arrays, so the lengths are taken once. The first member of a name is
-    // the one counted, as a lookup by name would find.
-    let lengths: Vec<(&str, usize)> = root
-        .as_object()
-        .unwrap_or_default()
-        .iter()
-        .map(|(name, value)| (name, value.as_array().map_or(0, JsonArray::len)))
-        .collect();
-    let len = |name: &str| -> usize {
+    // arrays, so the lengths are taken once, in one pass over the root, into
+    // a map: a scan of the root members per reference would be quadratic in a
+    // root padded with unknown members. The first member of a name is the one
+    // counted, as a lookup by name would find.
+    let mut lengths: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (name, value) in root.as_object().unwrap_or_default().iter() {
         lengths
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map_or(0, |(_, len)| *len)
-    };
+            .entry(name)
+            .or_insert_with(|| value.as_array().map_or(0, JsonArray::len));
+    }
+    let len = |name: &str| -> usize { lengths.get(name).copied().unwrap_or(0) };
     let check = |value: JsonRef<'_>, field: &str, target: &str| -> Result<()> {
         if let Some(raw) = value.get(field) {
             let index = raw
@@ -267,6 +264,10 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
             }
         }
     }
+    let files = root
+        .get("files")
+        .and_then(JsonRef::as_array)
+        .unwrap_or_default();
     for asset in root
         .get("externalAssets")
         .and_then(JsonRef::as_array)
@@ -279,7 +280,7 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
         }
         check(asset, "file", "files")?;
         let mime = index_value(asset, "file")
-            .and_then(|index| root.get("files")?.as_array()?.get(index))
+            .and_then(|index| files.get(index))
             .and_then(|file| file.get("mimeType"))
             .and_then(JsonRef::as_str);
         if !matches!(mime, Some("model/gltf+json" | "model/gltf-binary")) {
@@ -346,7 +347,7 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
                         mesh_quantization,
                     )?;
                     if semantic == "POSITION" {
-                        validate_position_accessor(root, index)?;
+                        validate_position_accessor(accessors, index)?;
                     }
                 }
             }
@@ -641,11 +642,9 @@ fn validate_attribute_accessor(
 }
 
 #[cfg(feature = "strict-validation")]
-fn validate_position_accessor(root: JsonRef<'_>, index: usize) -> Result<()> {
-    let accessor = root
-        .get("accessors")
-        .and_then(JsonRef::as_array)
-        .and_then(|accessors| accessors.get(index))
+fn validate_position_accessor(accessors: JsonArray<'_>, index: usize) -> Result<()> {
+    let accessor = accessors
+        .get(index)
         .ok_or_else(|| Error::Validation(vec![format!("POSITION accessor {index} is missing")]))?;
     if accessor.get("type").and_then(JsonRef::as_str) != Some("VEC3") {
         return Err(Error::Validation(vec![format!(
@@ -923,6 +922,10 @@ const CORE_SHAPE_TYPES: [&str; 7] = [
 /// parameters then take their defaults, which are valid.
 #[cfg(feature = "strict-validation")]
 fn validate_shapes(root: JsonRef<'_>) -> Result<()> {
+    let meshes = root
+        .get("meshes")
+        .and_then(JsonRef::as_array)
+        .unwrap_or_default();
     for (index, shape) in root
         .get("shapes")
         .and_then(JsonRef::as_array)
@@ -949,7 +952,7 @@ fn validate_shapes(root: JsonRef<'_>) -> Result<()> {
             let mesh = shape
                 .get(kind)
                 .and_then(|definition| index_value(definition, "mesh"))
-                .and_then(|mesh| root.get("meshes")?.as_array()?.get(mesh))
+                .and_then(|mesh| meshes.get(mesh))
                 .ok_or_else(|| fail("must reference an existing mesh"))?;
             let primitive = mesh
                 .get("primitives")
