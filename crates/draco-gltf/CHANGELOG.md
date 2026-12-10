@@ -196,6 +196,12 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the web converter's `decompress` stalled on such a scene. The primitives
   are now read from the unchanged import, validated once, and the extension
   lists, unique IDs and validation are settled once at the end.
+- **An offset or stride that is not a non-negative integer is refused.** A
+  `byteOffset` of a buffer view, an accessor or its sparse indices or values,
+  or a `byteStride`, written as `-12`, `"12"`, `12.5`, `null` or past `u64`,
+  was read as absent, so the view gave out bytes from offset 0 and a GLB
+  written back changed the data; validation now refuses it under every
+  profile, with or without `strict-validation`.
 - **Three more lookups are linear in what a document lists.** The accessors
   a Draco extension exempts from needing a buffer view, the unverified
   extension names a GLB merge reports, and a nested asset's aliases were

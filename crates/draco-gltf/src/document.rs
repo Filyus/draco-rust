@@ -346,6 +346,50 @@ impl Document {
                 }
             }
         }
+        // A reader takes an absent offset as 0 and an absent stride as tight
+        // packing. Present, either is an integer of at least 0: read as absent,
+        // `-12`, `"12"` or `12.5` would move every byte the view gives out.
+        fn offsets_of<'a>(
+            name: &str,
+            object: JsonRef<'a>,
+        ) -> [(&'static str, Option<JsonRef<'a>>); 3] {
+            if name == "bufferViews" {
+                return [
+                    ("byteOffset", Some(object)),
+                    ("byteStride", Some(object)),
+                    ("byteOffset", None),
+                ];
+            }
+            let sparse = object.get("sparse");
+            [
+                ("byteOffset", Some(object)),
+                (
+                    "byteOffset",
+                    sparse.and_then(|sparse| sparse.get("indices")),
+                ),
+                ("byteOffset", sparse.and_then(|sparse| sparse.get("values"))),
+            ]
+        }
+        for name in ["accessors", "bufferViews"] {
+            for (index, object) in root
+                .get(name)
+                .and_then(JsonRef::as_array)
+                .unwrap_or_default()
+                .iter()
+                .enumerate()
+            {
+                for (field, owner) in offsets_of(name, object) {
+                    if owner
+                        .and_then(|owner| owner.get(field))
+                        .is_some_and(|value| value.as_u64().is_none())
+                    {
+                        return Err(Error::Validation(vec![format!(
+                            "{name}[{index}] has a {field} that is not a non-negative integer"
+                        )]));
+                    }
+                }
+            }
+        }
         if profile == ValidationProfile::Gltf20
             && (root.get("externalAssets").is_some()
                 || root.get("files").is_some()

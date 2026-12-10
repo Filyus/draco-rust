@@ -801,6 +801,64 @@ fn draco_validation_is_linear_in_attributes() {
     );
 }
 
+/// An offset or stride that is present but not a non-negative integer is
+/// refused, whatever the profile: a reader would take it as absent and give
+/// out bytes from another place. One that spells an integer is read as it.
+#[test]
+fn offsets_and_strides_are_integers_when_present() {
+    let document = |view: &str, accessor: &str, sparse: &str| {
+        format!(
+            r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":24,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}],"bufferViews":[{{"buffer":0,"byteLength":24{view}}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":1,"type":"SCALAR"{accessor}{sparse}}}]}}"#
+        )
+    };
+    let sparse = |field: &str, value: &str| {
+        let (indices, values) = match field {
+            "indices" => (format!(r#","byteOffset":{value}"#), String::new()),
+            _ => (String::new(), format!(r#","byteOffset":{value}"#)),
+        };
+        format!(
+            r#","sparse":{{"count":1,"indices":{{"bufferView":0,"componentType":5121{indices}}},"values":{{"bufferView":0{values}}}}}"#
+        )
+    };
+    for profile in [ValidationProfile::Gltf20, ValidationProfile::Gltf21Draft] {
+        for value in [
+            "-12",
+            r#""12""#,
+            "12.5",
+            "null",
+            "true",
+            "18446744073709551616",
+        ] {
+            for json in [
+                document(&format!(r#","byteOffset":{value}"#), "", ""),
+                document(&format!(r#","byteStride":{value}"#), "", ""),
+                document("", &format!(r#","byteOffset":{value}"#), ""),
+                document("", "", &sparse("indices", value)),
+                document("", "", &sparse("values", value)),
+            ] {
+                let json = json.replace(
+                    r#""version":"2.0""#,
+                    match profile {
+                        ValidationProfile::Gltf20 => r#""version":"2.0""#,
+                        ValidationProfile::Gltf21Draft => r#""version":"2.1""#,
+                    },
+                );
+                assert!(parse(json.as_bytes(), profile).is_err(), "{json}");
+            }
+        }
+        assert!(parse(
+            document(r#","byteStride":4"#, "", "").as_bytes(),
+            ValidationProfile::Gltf20
+        )
+        .is_ok());
+        assert!(parse(
+            document("", r#","byteOffset":4.0"#, "").as_bytes(),
+            ValidationProfile::Gltf20
+        )
+        .is_ok());
+    }
+}
+
 /// The shortest of two timings of `run(count)`, for growth tests that compare
 /// four times the input with one: linear work takes about four times as long,
 /// quadratic sixteen.
