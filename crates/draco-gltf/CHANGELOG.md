@@ -165,6 +165,13 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - The nine-digit limit on attribute indices applies under both profiles.
   - Scene nodes, node children, skin joints and the extension lists may not
     repeat an element, under either profile, as glTF 2.0.2 also requires.
+- **GLB chunks no buffer holds are bounded and kept.** Each counts the record
+  the import keeps for it against `ResourceLimits::max_total_buffer_bytes`
+  with its payload, so a file of empty chunks no longer allocates several
+  times its size outside the quota. A GLB v3 chunk 1 that buffer 0 does not
+  read, because the JSON is not chunk 0, is kept as an extra chunk instead of
+  being dropped. A GLB v2 file with no buffer and an unread BIN chunk writes
+  back as GLB v2 with that chunk in place.
 
 ## [0.11.1](https://github.com/Filyus/draco-rust/compare/draco-gltf-v0.11.0...draco-gltf-v0.11.1) - 2026-11-26
 

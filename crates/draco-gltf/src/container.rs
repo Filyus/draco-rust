@@ -895,9 +895,15 @@ pub(crate) fn read_extra_glb_chunks(
             *flag = true;
         }
     }
+    // Buffer 0 without `uri` or `chunk` reads chunk 1 only behind a JSON
+    // chunk 0, as the readers do; otherwise chunk 1 is nobody's and kept.
     if references
         .first()
         .is_some_and(|buffer| buffer.uri.is_none() && buffer.chunk.is_none())
+        && layout
+            .chunks
+            .first()
+            .is_some_and(|chunk| chunk.kind == GLB_CHUNK_JSON)
         && layout
             .chunks
             .get(1)
@@ -912,21 +918,34 @@ pub(crate) fn read_extra_glb_chunks(
         .iter()
         .position(|chunk| chunk.kind == GLB_CHUNK_JSON);
     let mut extras = Vec::new();
+    // What the import keeps per chunk no buffer holds counts against the
+    // total along with the payloads: the type and length it records for every
+    // chunk, and the record of each extra one. An empty chunk costs a header
+    // in the file and more than that in memory, so without this a file of
+    // empty chunks would allocate several times its size outside every quota.
     let mut total = 0usize;
+    let mut charge = |bytes: usize| {
+        total = total
+            .checked_add(bytes)
+            .ok_or_else(|| GltfError::ResourceLimitExceeded("GLB extra chunks overflow".into()))?;
+        check_limit(total, max_total, "glTF buffers and GLB extra chunks total")
+    };
     for (index, chunk) in layout.chunks.iter().enumerate() {
-        if Some(index) == main_json
-            || owned[index]
-            || (chunk.kind == GLB_CHUNK_BIN && chunk.encoding == 0 && chunk.length == 0)
-        {
+        if Some(index) == main_json || owned[index] {
+            continue;
+        }
+        charge(std::mem::size_of::<(u32, u64)>())?;
+        if chunk.kind == GLB_CHUNK_BIN && chunk.encoding == 0 && chunk.length == 0 {
             continue;
         }
         // inspect_glb established that both ends lie inside this byte slice.
         let bytes = &data[chunk.offset as usize..(chunk.offset + chunk.length) as usize];
         check_limit(bytes.len(), max_bytes, "GLB extra chunk")?;
-        total = total
-            .checked_add(bytes.len())
-            .ok_or_else(|| GltfError::ResourceLimitExceeded("GLB extra chunks overflow".into()))?;
-        check_limit(total, max_total, "glTF buffers and GLB extra chunks total")?;
+        charge(
+            bytes
+                .len()
+                .saturating_add(std::mem::size_of::<GlbExtraChunk>()),
+        )?;
         let mut copy = Vec::new();
         copy.try_reserve_exact(bytes.len()).map_err(|_| {
             GltfError::ResourceLimitExceeded("GLB extra chunk allocation failed".into())

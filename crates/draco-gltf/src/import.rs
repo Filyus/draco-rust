@@ -1016,8 +1016,26 @@ impl Import {
             });
         }
         // Version 2 has one BIN chunk and no chunk index in the JSON;
-        // chunks of other types follow the first two in their old order.
-        if let Some(extra) = extras.iter().find(|extra| !extra.fits_glb_v2()) {
+        // chunks of other types follow the first two in their old order. With
+        // no buffer to fill it, the BIN chunk may be a lone extra one -- a
+        // version 2 source can carry a BIN chunk no buffer reads -- which then
+        // goes first, where version 2 keeps its BIN chunk.
+        let lone_bin = bins.is_empty()
+            && extras
+                .iter()
+                .filter(|extra| extra.kind == crate::container::GLB_CHUNK_BIN)
+                .count()
+                == 1;
+        let fits = |extra: &GlbExtraChunk| {
+            extra.fits_glb_v2()
+                || lone_bin
+                    && extra.kind == crate::container::GLB_CHUNK_BIN
+                    && extra.encoding == 0
+                    && extra.data.len().is_multiple_of(4)
+        };
+        let mut extras: Vec<&GlbExtraChunk> = extras.iter().collect();
+        extras.sort_by_key(|extra| extra.kind != crate::container::GLB_CHUNK_BIN);
+        if let Some(extra) = extras.iter().find(|extra| !fits(extra)) {
             return Err(Error::Extension(format!(
                 "GLB v2 cannot hold chunk {} of the source GLB: it is a second BIN or \
                  JSON chunk, has a version 3 encoding, or is not a multiple of four bytes \
@@ -1036,7 +1054,7 @@ impl Import {
         let chunks: Vec<GlbChunkOut<'_>> = bins
             .iter()
             .map(|bin| GlbChunkOut::bin(bin))
-            .chain(extras.iter().map(GlbChunkOut::extra))
+            .chain(extras.iter().map(|extra| GlbChunkOut::extra(extra)))
             .collect();
         let first = bins.len() + 1;
         let moved_glb_chunks = extras
@@ -4409,6 +4427,93 @@ mod tests {
         assert_eq!(v20.resources.buffers, [b"one!".to_vec()]);
         let v21 = parse(&source("2.1"), ValidationProfile::Gltf21Draft).unwrap();
         assert_eq!(v21.resources.buffers, [b"two!".to_vec()]);
+    }
+
+    /// Each chunk no buffer holds costs a record in memory however empty it
+    /// is, and that counts against the total quota with the payloads.
+    #[test]
+    fn empty_glb_chunks_count_against_the_total_quota() {
+        const JSON: u32 = 0x4e4f_534a;
+        let glb = |count: usize| {
+            let mut chunks = vec![chunk(JSON, 0, br#"{"asset":{"version":"2.0"}}"#)];
+            chunks.extend((0..count).map(|_| chunk(XTRA, 0, b"")));
+            crate::container::build_glb(&chunks, GltfContainerFormat::GlbV2).unwrap()
+        };
+        let parse_limited = |bytes: &[u8]| {
+            parse_with_options(
+                bytes,
+                None,
+                None,
+                &ResourceLimits {
+                    max_total_buffer_bytes: Some(1000),
+                    ..ResourceLimits::default()
+                },
+                &crate::DracoDecodeOptions::default(),
+                ValidationProfile::Gltf20,
+                &ExtensionRegistry::default(),
+            )
+        };
+        assert_eq!(parse_limited(&glb(3)).unwrap().glb_extra_chunks().len(), 3);
+        assert!(parse_limited(&glb(100)).is_err());
+    }
+
+    /// Buffer 0 without `uri` or `chunk` reads chunk 1 only behind a JSON
+    /// chunk 0; elsewhere that chunk is nobody's, so it is kept as an extra
+    /// rather than dropped.
+    #[test]
+    fn glb_v3_keeps_chunk_1_that_buffer_0_does_not_read() {
+        const JSON: u32 = 0x4e4f_534a;
+        let json = format!(
+            r#"{{"asset":{{"version":"2.1"}},"extensionsUsed":["{EXT_MESHOPT_COMPRESSION}"],"buffers":[{{"byteLength":4,"extensions":{{"{EXT_MESHOPT_COMPRESSION}":{{"fallback":true}}}}}}]}}"#
+        );
+        let glb = crate::container::build_glb(
+            &[
+                chunk(XTRA, 0, b"xtra"),
+                chunk(BIN, 0, b"data"),
+                chunk(JSON, 0, json.as_bytes()),
+            ],
+            GltfContainerFormat::GlbV3,
+        )
+        .unwrap();
+        let import = parse(&glb, ValidationProfile::Gltf21Draft).unwrap();
+        assert_eq!(
+            import
+                .glb_extra_chunks()
+                .iter()
+                .map(|extra| (extra.index, extra.data.as_slice()))
+                .collect::<Vec<_>>(),
+            [(0, &b"xtra"[..]), (1, &b"data"[..])]
+        );
+    }
+
+    /// A GLB v2 file whose BIN chunk no buffer reads loads, and writes back
+    /// as GLB v2 with that chunk where it was.
+    #[test]
+    fn glb_v2_without_buffers_keeps_its_bin_chunk() {
+        const JSON: u32 = 0x4e4f_534a;
+        let glb = crate::container::build_glb(
+            &[
+                chunk(JSON, 0, br#"{"asset":{"version":"2.0"}}"#),
+                chunk(BIN, 0, b"data"),
+                chunk(XTRA, 0, b"xtra"),
+            ],
+            GltfContainerFormat::GlbV2,
+        )
+        .unwrap();
+        let import = parse(&glb, ValidationProfile::Gltf20).unwrap();
+        let output = import
+            .to_bytes_with_options(crate::OutputFormat::GlbV2, &crate::ExportOptions::default())
+            .unwrap();
+        assert!(output.moved_glb_chunks.is_empty());
+        let reread = parse(&output.bytes, ValidationProfile::Gltf20).unwrap();
+        assert_eq!(
+            reread
+                .glb_extra_chunks()
+                .iter()
+                .map(|extra| (extra.index, extra.data.as_slice()))
+                .collect::<Vec<_>>(),
+            [(1, &b"data"[..]), (2, &b"xtra"[..])]
+        );
     }
 
     /// The chunk a 2.1 buffer names may be of any type, in GLB v2 as in v3,
