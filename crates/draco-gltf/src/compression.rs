@@ -276,8 +276,9 @@ fn decoded_position_bounds(
                 .checked_mul(stride)
                 .and_then(|start| start.checked_add(component * width))
                 .ok_or_else(|| Error::Extension("decoded POSITION is out of bounds".into()))?;
-            let bytes = data
-                .get(start..start + width)
+            let bytes = start
+                .checked_add(width)
+                .and_then(|end| data.get(start..end))
                 .ok_or_else(|| Error::Extension("decoded POSITION is truncated".into()))?;
             let value = scalar_as_f64(attribute.data_type(), bytes)?;
             min[component] = min[component].min(value);

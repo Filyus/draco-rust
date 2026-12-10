@@ -128,7 +128,8 @@ pub(super) fn compact_draco_only_resources(
             .get(block_for_view[index])
             .ok_or_else(|| Error::Validation(vec!["bufferView range was not planned".into()]))?;
         view["buffer"] = crate::JsonValue::from(0usize);
-        view["byteOffset"] = crate::JsonValue::from(block.output_offset + start - block.start);
+        // The view lies in its block, so `start - block.start` cannot wrap.
+        view["byteOffset"] = crate::JsonValue::from(block.output_offset + (start - block.start));
         view_map[index] = Some(new_views.len());
         new_views.push(view);
     }
@@ -170,6 +171,11 @@ fn remap_unique_ids(
     else {
         return Ok(());
     };
+    // The first copy named for an accessor, looked up once per unique ID.
+    let mut replaced_by = std::collections::HashMap::new();
+    for &(source, copy) in replaced {
+        replaced_by.entry(source).or_insert(copy);
+    }
     for (uid, entry) in entries {
         let Some(slot) = entry.get_mut("pointer") else {
             continue;
@@ -189,9 +195,9 @@ fn remap_unique_ids(
             };
             // An index past the array named nothing before either.
             let replacement = (collection == "accessors")
-                .then(|| replaced.iter().find(|(source, _)| *source == index))
+                .then(|| replaced_by.get(&index))
                 .flatten()
-                .and_then(|&(_, copy)| map.get(copy).copied().flatten());
+                .and_then(|&copy| map.get(copy).copied().flatten());
             match map.get(index).map(|kept| kept.or(replacement)) {
                 Some(Some(new_index)) => {
                     *slot = crate::JsonValue::from(format!("/{collection}/{new_index}{rest}"));

@@ -1057,9 +1057,12 @@ fn validate_bounding_volume_transform(node: usize, volume: JsonRef<'_>) -> Resul
                     "nodes[{node}].boundingVolume.{name} is not an array of {length} numbers"
                 )])
             })?;
+        // The schema's bound on each component. The specification's prose
+        // calls the quaternion unit, but, as for a node's own rotation, its
+        // norm is left unchecked.
         if name == "rotation" && components.iter().any(|value| value.abs() > 1.0) {
             return Err(Error::Validation(vec![format!(
-                "nodes[{node}].boundingVolume.rotation is not a unit quaternion"
+                "nodes[{node}].boundingVolume.rotation has a component outside [-1, 1]"
             )]));
         }
     }
