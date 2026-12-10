@@ -211,6 +211,10 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   morph target index of that kind, and a morph target that is not an object:
   without `strict-validation` they read as zeros, an unindexed draw or a
   missing attribute.
+- **`strict-validation` follows the references it had skipped.** A
+  material's texture `index`, a sparse part's `bufferView` and an
+  `extensionsRequired` name missing from `extensionsUsed` were accepted;
+  they are refused, and the docs say which indices the check covers.
 - **Three more lookups are linear in what a document lists.** The accessors
   a Draco extension exempts from needing a buffer view, the unverified
   extension names a GLB merge reports, and a nested asset's aliases were

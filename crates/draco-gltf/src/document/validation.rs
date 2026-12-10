@@ -16,6 +16,27 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
             unique_elements(names, field)?;
         }
     }
+    // "All glTF extensions required to load and render this asset MUST be
+    // listed in extensionsUsed" as well.
+    let used: std::collections::HashSet<&str> = root
+        .get("extensionsUsed")
+        .and_then(JsonRef::as_array)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(JsonRef::as_str)
+        .collect();
+    for name in root
+        .get("extensionsRequired")
+        .and_then(JsonRef::as_array)
+        .unwrap_or_default()
+        .iter()
+    {
+        if let Some(name) = name.as_str().filter(|name| !used.contains(name)) {
+            return Err(Error::Validation(vec![format!(
+                "extension {name:?} is required but not listed in extensionsUsed"
+            )]));
+        }
+    }
     let accessors = root
         .get("accessors")
         .and_then(JsonRef::as_array)
@@ -69,6 +90,13 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
         .unwrap_or_default()
     {
         check(accessor, "bufferView", "bufferViews")?;
+        if let Some(sparse) = accessor.get("sparse") {
+            for part in ["indices", "values"] {
+                if let Some(part) = sparse.get(part) {
+                    required_index(part, "bufferView", "bufferViews")?;
+                }
+            }
+        }
         let component = accessor
             .get("componentType")
             .and_then(JsonRef::as_u64)
@@ -296,6 +324,24 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
     {
         check(texture, "sampler", "samplers")?;
         check(texture, "source", "images")?;
+    }
+    for material in root
+        .get("materials")
+        .and_then(JsonRef::as_array)
+        .unwrap_or_default()
+    {
+        let pbr = material.get("pbrMetallicRoughness");
+        for (owner, field) in [
+            (pbr, "baseColorTexture"),
+            (pbr, "metallicRoughnessTexture"),
+            (Some(material), "normalTexture"),
+            (Some(material), "occlusionTexture"),
+            (Some(material), "emissiveTexture"),
+        ] {
+            if let Some(info) = owner.and_then(|owner| owner.get(field)) {
+                required_index(info, "index", "textures")?;
+            }
+        }
     }
     for mesh in root
         .get("meshes")

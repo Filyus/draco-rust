@@ -2654,7 +2654,8 @@ fn decode_meshopt_buffer_views(document: &Document, buffers: &mut [Vec<u8>]) -> 
 
 /// Parses glTF or GLB bytes and applies the selected profile's basic checks.
 ///
-/// Enable `strict-validation` to validate all cross-references before loading.
+/// Enable `strict-validation` to check every core index against its array
+/// before loading.
 pub fn parse(bytes: &[u8], profile: ValidationProfile) -> Result<Import> {
     parse_with_options(
         bytes,

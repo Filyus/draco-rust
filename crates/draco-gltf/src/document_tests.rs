@@ -859,6 +859,65 @@ fn offsets_and_strides_are_integers_when_present() {
     }
 }
 
+/// Strict validation follows a material's texture references and a sparse
+/// part's buffer view to their arrays, and holds `extensionsRequired` to the
+/// names `extensionsUsed` lists.
+#[cfg(feature = "strict-validation")]
+#[test]
+fn strict_validation_follows_texture_and_sparse_references() {
+    let document = |extra: &str| {
+        format!(
+            r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":8,"uri":"data:application/octet-stream;base64,AAAAAAAAAAA="}}],"bufferViews":[{{"buffer":0,"byteLength":8}}],"images":[{{"uri":"a.png"}}],"textures":[{{"source":0}}]{extra}}}"#
+        )
+    };
+    let sparse = |indices: &str, values: &str| {
+        format!(
+            r#","accessors":[{{"componentType":5126,"count":2,"type":"SCALAR","sparse":{{"count":1,"indices":{{"bufferView":{indices},"componentType":5121}},"values":{{"bufferView":{values},"byteOffset":4}}}}}}]"#
+        )
+    };
+    let valid = [
+        document(
+            r#","materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"normalTexture":{"index":0}}]"#,
+        ),
+        document(&sparse("0", "0")),
+        document(r#","extensionsUsed":["X"],"extensionsRequired":["X"]"#),
+    ];
+    for json in &valid {
+        assert!(
+            parse(json.as_bytes(), ValidationProfile::Gltf20).is_ok(),
+            "{json}"
+        );
+    }
+    let mut invalid = vec![
+        document(&sparse("7", "0")),
+        document(&sparse("0", "8")),
+        document(r#","extensionsRequired":["X"]"#),
+        document(r#","extensionsUsed":["Y"],"extensionsRequired":["X"]"#),
+        document(r#","materials":[{"pbrMetallicRoughness":{"baseColorTexture":{}}}]"#),
+    ];
+    for (owner, field) in [
+        ("pbrMetallicRoughness", "baseColorTexture"),
+        ("pbrMetallicRoughness", "metallicRoughnessTexture"),
+        ("", "normalTexture"),
+        ("", "occlusionTexture"),
+        ("", "emissiveTexture"),
+    ] {
+        let info = format!(r#""{field}":{{"index":99}}"#);
+        let material = if owner.is_empty() {
+            info
+        } else {
+            format!(r#""{owner}":{{{info}}}"#)
+        };
+        invalid.push(document(&format!(r#","materials":[{{{material}}}]"#)));
+    }
+    for json in &invalid {
+        assert!(
+            parse(json.as_bytes(), ValidationProfile::Gltf20).is_err(),
+            "{json}"
+        );
+    }
+}
+
 /// A reference a reader would take as absent when it is not an index -- an
 /// accessor's or sparse part's bufferView, a primitive's indices, attribute
 /// or morph target -- is refused by the validation every build runs, so a
