@@ -2625,19 +2625,34 @@ pub fn parse_with_options(
     if let Some(layout) = layout.as_ref() {
         reject_files_in_the_main_json_chunk(&document, &references, layout)?;
     }
+    // A 2.1 buffer in GLB v2 may name a chunk of any type, so its candidates
+    // are every chunk after the JSON, not only the BIN chunk.
+    let v2_layout = if container.format == GltfContainerFormat::GlbV2
+        && references.iter().any(|reference| reference.chunk.is_some())
+    {
+        Some(crate::container::inspect_glb(&mut std::io::Cursor::new(
+            bytes,
+        ))?)
+    } else {
+        None
+    };
     let mut buffers = if let Some(layout) = layout.as_ref() {
         resolve_glb_v3_buffers(&references, bytes, layout, resolver, limits)?
     } else {
+        let v2_chunks = v2_layout
+            .as_ref()
+            .map(|layout| crate::container::glb_v2_buffer_chunks(bytes, layout))
+            .transpose()?;
         resolve_gltf_buffers(
             &references,
             container.format,
-            &container.bin_chunks,
+            v2_chunks.as_deref().unwrap_or(&container.bin_chunks),
             resolver,
             limits,
         )?
     };
     let (glb_extra_chunks, glb_chunk_kinds) = if container.format.is_glb() {
-        let layout = match layout {
+        let layout = match layout.or(v2_layout) {
             Some(layout) => layout,
             None => crate::container::inspect_glb(&mut std::io::Cursor::new(bytes))?,
         };
@@ -4394,6 +4409,33 @@ mod tests {
         assert_eq!(v20.resources.buffers, [b"one!".to_vec()]);
         let v21 = parse(&source("2.1"), ValidationProfile::Gltf21Draft).unwrap();
         assert_eq!(v21.resources.buffers, [b"two!".to_vec()]);
+    }
+
+    /// The chunk a 2.1 buffer names may be of any type, in GLB v2 as in v3,
+    /// and the chunk it holds is not kept a second time as an extra.
+    #[test]
+    fn glb_v2_buffer_reads_a_chunk_of_any_type() {
+        const JSON: u32 = 0x4e4f_534a;
+        let json = br#"{"asset":{"version":"2.1"},"buffers":[{"byteLength":4,"chunk":2}]}"#;
+        let glb = crate::container::build_glb(
+            &[
+                chunk(JSON, 0, json),
+                chunk(BIN, 0, b"bin!"),
+                chunk(XTRA, 0, b"xtra"),
+            ],
+            GltfContainerFormat::GlbV2,
+        )
+        .unwrap();
+        let import = parse(&glb, ValidationProfile::Gltf21Draft).unwrap();
+        assert_eq!(import.resources.buffers, [b"xtra".to_vec()]);
+        assert_eq!(
+            import
+                .glb_extra_chunks()
+                .iter()
+                .map(|extra| extra.index)
+                .collect::<Vec<_>>(),
+            [1]
+        );
     }
 
     /// A packaged file may live in a JSON chunk, but not in the one that

@@ -942,6 +942,27 @@ pub(crate) fn read_extra_glb_chunks(
     Ok(extras)
 }
 
+/// Every chunk of a GLB v2 `layout` after its JSON chunk, as the chunks a
+/// glTF 2.1 `buffer.chunk` may name: the draft lets it name a chunk of any
+/// type, not only the BIN chunk.
+pub(crate) fn glb_v2_buffer_chunks<'a>(
+    data: &'a [u8],
+    layout: &GlbLayout,
+) -> Result<Vec<GlbBinChunk<'a>>> {
+    layout
+        .chunks
+        .iter()
+        .enumerate()
+        .skip(1)
+        .map(|(index, &chunk)| {
+            Ok(GlbBinChunk {
+                index,
+                data: read_chunk_slice(data, chunk)?,
+            })
+        })
+        .collect()
+}
+
 fn read_chunk_slice(data: &[u8], chunk: GlbChunkDescriptor) -> Result<&[u8]> {
     if chunk.encoding != 0 {
         return Err(unsupported_chunk_encoding());

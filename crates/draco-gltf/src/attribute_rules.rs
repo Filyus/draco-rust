@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::{json::JsonRef, ComponentType, ValidationProfile};
+use crate::{json::JsonRef, ComponentType};
 
 pub(crate) const MESH_QUANTIZATION: &str = "KHR_mesh_quantization";
 
@@ -44,7 +44,6 @@ pub(crate) fn min_version_2_1(root: JsonRef<'_>) -> bool {
 /// `JOINTS_n` and `WEIGHTS_n` stay consecutive.
 pub(crate) fn invalid_attribute_semantic<'a>(
     names: impl IntoIterator<Item = &'a str>,
-    profile: ValidationProfile,
     gaps: bool,
 ) -> Option<&'a str> {
     let mut indices = BTreeMap::new();
@@ -58,7 +57,7 @@ pub(crate) fn invalid_attribute_semantic<'a>(
         if suffix.is_empty()
             || suffix.len() > 1 && suffix.starts_with('0')
             || !suffix.bytes().all(|byte| byte.is_ascii_digit())
-            || profile == ValidationProfile::Gltf21Draft && suffix.len() > 9
+            || suffix.len() > 9
         {
             return Some(name);
         }

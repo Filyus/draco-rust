@@ -142,16 +142,27 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - UIDs are the keys of the root `uniqueIds` object, whose pointers are
     checked. **Breaking:** the per-object `uid()` accessors are removed in
     favour of `Document::unique_ids` and `Document::unique_id`, and the
-    per-object `uid` property is no longer checked.
+    per-object `uid` property is no longer checked. The `Gltf20` profile
+    refuses `uniqueIds`, as it does the other 2.1 root fields.
     `materialize_meshopt_in_place` keeps a buffer a unique ID names and
     moves the ID's pointer with the buffers it renumbers; GLB output refuses
     when it would remove what an ID names, a buffer folded into the first or
     a `uri` whose bytes move into a chunk, instead of writing a file that
     does not load.
   - With `asset.minVersion` `"2.1"`, the `KHR_mesh_quantization` formats
-    need no extension declaration, `TEXCOORD_n` and `COLOR_n` may skip
-    indices, and `node.visible` and its `STEP`-only `visible` animation
-    path are accepted.
+    need no extension declaration and `TEXCOORD_n` and `COLOR_n` may skip
+    indices. `PackedGeometry::validate` under the draft profile allows those
+    gaps whatever the document's `minVersion`, which geometry does not know;
+    document validation holds the rest.
+  - In a 2.1 document `node.visible` must be a boolean and a channel
+    animating it, by the `visible` path or a `KHR_animation_pointer` to
+    `/nodes/<n>/visible`, must use `STEP`. A 2.0 document's `visible` is an
+    unknown property and accepted under either profile.
+  - An animation channel's `path` may be any string, as the schema allows:
+    an unknown one was refused, losing the asset over an animation a reader
+    may skip. `pointer` still needs `KHR_animation_pointer` on the target.
+  - A glTF 2.1 buffer in GLB v2 may name a chunk of any type, as in GLB v3.
+  - The nine-digit limit on attribute indices applies under both profiles.
   - Scene nodes, node children, skin joints and the extension lists may not
     repeat an element, under either profile, as glTF 2.0.2 also requires.
 

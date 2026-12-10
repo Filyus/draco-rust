@@ -690,10 +690,69 @@ fn draft_validation_follows_minimum_version_promotions() {
                 "channels":[{{"sampler":0,"target":{{"node":0,"path":"visible"}}}}]}}]"#
         )
     };
-    assert!(validate(false, &visibility("STEP")).is_err());
+    // `visible` is a property of every 2.1 node, so its path is valid
+    // without minVersion too, and only a step sampler drives it.
+    validate(false, &visibility("STEP")).unwrap();
     validate(true, &visibility("STEP")).unwrap();
+    assert!(validate(false, &visibility("LINEAR")).is_err());
     assert!(validate(true, &visibility("LINEAR")).is_err());
-    assert!(validate(true, r#""nodes":[{"visible":0}]"#).is_err());
+    assert!(validate(false, r#""nodes":[{"visible":0}]"#).is_err());
+    // Through KHR_animation_pointer as well.
+    let pointed = visibility("LINEAR").replace(
+        r#""node":0,"path":"visible""#,
+        r#""path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":"/nodes/0/visible"}}"#,
+    );
+    assert!(validate(true, &pointed).is_err());
+    validate(true, &pointed.replace("LINEAR", "STEP")).unwrap();
+}
+
+/// A glTF 2.0 document knows neither `node.visible` nor a `visible` path:
+/// both are unknown names, which do not make an asset invalid, and the
+/// schema lets a channel's `path` be any string.
+#[cfg(feature = "strict-validation")]
+#[test]
+fn validation_accepts_unknown_animation_paths_and_node_properties() {
+    let animation = |version: &str, path: &str| {
+        format!(
+            r#"{{"asset":{{"version":"{version}"}},"nodes":[{{"visible":"yes"}}],
+            "accessors":[{{"componentType":5126,"count":1,"type":"SCALAR","min":[0],"max":[0]}}],
+            "animations":[{{"samplers":[{{"input":0,"output":0}}],
+                "channels":[{{"sampler":0,"target":{{"node":0,"path":"{path}"}}}}]}}]}}"#
+        )
+    };
+    for profile in [ValidationProfile::Gltf20, ValidationProfile::Gltf21Draft] {
+        for path in ["visible", "_vendor_opacity"] {
+            Document::from_json_bytes(animation("2.0", path).as_bytes())
+                .unwrap()
+                .validate(profile)
+                .unwrap();
+        }
+    }
+    // In a 2.1 document `visible` is the node's boolean.
+    assert!(
+        Document::from_json_bytes(animation("2.1", "_vendor_opacity").as_bytes())
+            .unwrap()
+            .validate(ValidationProfile::Gltf21Draft)
+            .is_err()
+    );
+}
+
+/// An indexed semantic has at most nine digits whether or not gaps are
+/// allowed, as glTF 2.0 already says.
+#[cfg(feature = "strict-validation")]
+#[test]
+fn attribute_indices_have_at_most_nine_digits() {
+    use crate::attribute_rules::invalid_attribute_semantic;
+    for gaps in [false, true] {
+        assert_eq!(
+            invalid_attribute_semantic(["TEXCOORD_1234567890"], gaps),
+            Some("TEXCOORD_1234567890")
+        );
+    }
+    assert_eq!(
+        invalid_attribute_semantic(["TEXCOORD_123456789"], true),
+        None
+    );
 }
 
 /// Elements of these arrays must be unique, as glTF 2.0.2 and 2.1 say.

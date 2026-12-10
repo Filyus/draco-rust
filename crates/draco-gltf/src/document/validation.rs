@@ -248,7 +248,6 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
             if let Some(attributes) = primitive.get("attributes").and_then(JsonRef::as_object) {
                 if let Some(name) = crate::attribute_rules::invalid_attribute_semantic(
                     attributes.iter().map(|(name, _)| name),
-                    profile,
                     promoted,
                 ) {
                     return Err(Error::Validation(vec![format!(
@@ -299,7 +298,9 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
             check(node, field, target)?;
         }
         check(node, "externalAsset", "externalAssets")?;
-        if profile == ValidationProfile::Gltf21Draft
+        // `visible` is a property of a glTF 2.1 node; in a 2.0 document it is
+        // an unknown one, which does not make the asset invalid.
+        if version_2_1
             && node
                 .get("visible")
                 .is_some_and(|visible| visible.as_bool().is_none())
@@ -456,29 +457,47 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
                     .ok_or_else(|| {
                         Error::Validation(vec!["animation channel target path is missing".into()])
                     })?;
-                // `pointer` is the path KHR_animation_pointer defines, and it
-                // targets a JSON pointer rather than a node, which is why the
-                // node index is absent on such a channel. The extension is
-                // ratified, so a file using it is valid whether or not a
-                // reader animates it: rejecting the document would lose the
-                // geometry over an animation the reader was free to skip.
-                let pointed = path == "pointer"
+                // The schema lets `path` be any string: the core paths, the
+                // `pointer` path of KHR_animation_pointer, glTF 2.1's
+                // `visible`, or one an extension or application defines and a
+                // reader is free to skip. Refusing an unknown one would lose
+                // the whole asset over an animation nobody had to play.
+                //
+                // `visible` drives glTF 2.1's `node.visible`, which switches,
+                // so only a step sampler may animate it -- by path or, through
+                // KHR_animation_pointer, by `/nodes/<n>/visible`.
+                let pointer = (path == "pointer")
+                    .then(|| {
+                        target
+                            .get("extensions")?
+                            .get(crate::KHR_ANIMATION_POINTER)?
+                            .get("pointer")?
+                            .as_str()
+                    })
+                    .flatten();
+                // The extension defines `pointer` as the path of a channel that
+                // carries it; without it the path names nothing to write.
+                if path == "pointer"
                     && target
                         .get("extensions")
                         .and_then(|extensions| extensions.get(crate::KHR_ANIMATION_POINTER))
-                        .is_some();
-                // `visible` is the path of `node.visible`, which glTF 2.1
-                // promotes from KHR_node_visibility; it switches, so only a
-                // step sampler can drive it.
-                let visible = promoted && path == "visible";
-                if !pointed
-                    && !visible
-                    && !matches!(path, "translation" | "rotation" | "scale" | "weights")
+                        .is_none()
                 {
-                    return Err(Error::Validation(vec![format!(
-                        "animation channel target path {path:?} is invalid"
-                    )]));
+                    return Err(Error::Validation(vec![
+                        "animation channel path \"pointer\" has no KHR_animation_pointer".into(),
+                    ]));
                 }
+                let visible = version_2_1
+                    && (path == "visible"
+                        || pointer.is_some_and(|pointer| {
+                            pointer
+                                .strip_prefix("/nodes/")
+                                .and_then(|rest| rest.strip_suffix("/visible"))
+                                .is_some_and(|index| {
+                                    !index.is_empty()
+                                        && index.bytes().all(|byte| byte.is_ascii_digit())
+                                })
+                        }));
                 if visible {
                     let interpolation = channel
                         .get("sampler")

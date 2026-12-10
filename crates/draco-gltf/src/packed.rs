@@ -437,7 +437,6 @@ impl PackedGeometry {
         // validation holds the rest.
         if let Some(name) = crate::attribute_rules::invalid_attribute_semantic(
             self.attributes.iter().map(PackedAttribute::semantic),
-            profile,
             profile == ValidationProfile::Gltf21Draft,
         ) {
             return Err(GeometryError::InvalidAttributeSemantic(name.into()));
