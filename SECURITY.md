@@ -128,12 +128,14 @@ to relitigate the policy to land; it is not an invitation to reach for it first.
 Safe Rust that measures the same wins. When the first block lands, it is listed
 here.
 
-One *test* uses it, and it is listed because a policy whose table is
+Tests use it, and they are listed because a policy whose table is
 selectively complete is worth nothing:
 
 | path | what | why it is sound |
 |---|---|---|
 | `crates/draco-io/tests/reader_hardening_test.rs` | a counting `GlobalAlloc`, so a test can assert on what a reader *reserves* rather than on how long it takes to fail | every method forwards to `System` with the layout and pointer unchanged; the only addition is an atomic counter that allocates nothing |
+| `crates/draco-io/tests/draco_decode_allocation_test.rs` | a counting `GlobalAlloc`, so a test can assert on what a Draco decode allocates | the same forwarding to `System`, with an atomic counter beside it |
+| `crates/draco-gltf/tests/transform_peak_memory.rs` | a counting `GlobalAlloc` that tracks the peak, so a test can assert that an in-place transform copies no buffer it leaves alone | the same forwarding to `System`, with atomic counters beside it |
 
 ## Bounding what a decode allocates
 

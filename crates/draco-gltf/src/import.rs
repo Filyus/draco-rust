@@ -1131,12 +1131,14 @@ impl Import {
     /// recompressed with Draco via `compress_in_place`.
     #[cfg(feature = "write")]
     pub fn materialize_meshopt_in_place(&mut self) -> Result<bool> {
-        let mut candidate = self.clone();
-        if !candidate.materialize_meshopt_in_place_inner()? {
-            return Ok(false);
+        // Only the document is kept to roll back to: the buffers change after
+        // the last check that can fail, and they are most of an import.
+        let checked = self.checked.clone();
+        let result = self.materialize_meshopt_in_place_inner();
+        if result.is_err() {
+            self.checked = checked;
         }
-        *self = candidate;
-        Ok(true)
+        result
     }
 
     #[cfg(feature = "write")]
@@ -1155,6 +1157,28 @@ impl Import {
 
         let preserve_buffer_indices =
             !can_compact_buffers_safely(self.document().as_json(), &self.extensions);
+        // Buffers that hold compressed ranges, which nothing reads once their
+        // views are materialized.
+        let mut held_compressed = vec![false; declared];
+        if let Some(views) = self
+            .document()
+            .as_json()
+            .get("bufferViews")
+            .and_then(JsonRef::as_array)
+        {
+            for view in views {
+                if let Some(flag) = meshopt_extension(view.get("extensions"))
+                    .and_then(|(_, extension)| extension.get("buffer"))
+                    .and_then(JsonRef::as_u64)
+                    .and_then(|index| usize::try_from(index).ok())
+                    .and_then(|index| held_compressed.get_mut(index))
+                {
+                    *flag = true;
+                }
+            }
+        }
+        let lengths: Vec<usize> = self.resources.buffers.iter().map(Vec::len).collect();
+        let mut compactions = Vec::new();
         let mut keep_buffers: Option<Vec<bool>> = None;
         {
             let root = self.document_mut().as_value_mut();
@@ -1196,6 +1220,24 @@ impl Import {
                     });
                     if values.is_empty() {
                         remove_json_key(root, field);
+                    }
+                }
+            }
+
+            if !preserve_buffer_indices {
+                for (buffer, _) in held_compressed
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, held)| **held)
+                {
+                    if let Some((moves, length)) =
+                        compact_buffer_views(root, buffer, lengths[buffer])
+                    {
+                        let entry = &mut root["buffers"][buffer];
+                        entry["byteLength"] = Value::from(length);
+                        remove_json_key(entry, "uri");
+                        remove_json_key(entry, "chunk");
+                        compactions.push((buffer, moves, length));
                     }
                 }
             }
@@ -1254,6 +1296,18 @@ impl Import {
                 }
             }
         }
+        self.document().validate(self.profile)?;
+        self.extensions.validate(self.document())?;
+
+        // Nothing past this point fails, so the buffers change only once the
+        // document is known to be good.
+        for (buffer, moves, length) in compactions {
+            let bytes = &mut self.resources.buffers[buffer];
+            for (start, end, new_start) in moves {
+                bytes.copy_within(start..end, new_start);
+            }
+            bytes.truncate(length);
+        }
         if let Some(used_buffers) = keep_buffers {
             let old_resources = std::mem::take(&mut self.resources.buffers);
             for (old_index, bytes) in old_resources.into_iter().enumerate() {
@@ -1262,9 +1316,6 @@ impl Import {
                 }
             }
         }
-
-        self.document().validate(self.profile)?;
-        self.extensions.validate(self.document())?;
         Ok(true)
     }
 
@@ -1293,12 +1344,21 @@ impl Import {
         resolver: Option<&dyn ResourceResolver>,
         limits: &ResourceLimits,
     ) -> Result<usize> {
-        let mut candidate = self.clone();
-        let embedded = candidate.embed_images_in_place_inner(resolver, limits)?;
-        if embedded > 0 {
-            *self = candidate;
+        // Only what the inner step changes is kept to roll back to: the
+        // document, and where the buffers ended.
+        let checked = self.checked.clone();
+        let buffer_count = self.resources.buffers.len();
+        let first_length = self.resources.buffers.first().map(Vec::len);
+        let result = self.embed_images_in_place_inner(resolver, limits);
+        if result.is_err() {
+            self.checked = checked;
+            self.resources.buffers.truncate(buffer_count);
+            if let (Some(first), Some(length)) = (self.resources.buffers.first_mut(), first_length)
+            {
+                first.truncate(length);
+            }
         }
-        Ok(embedded)
+        result
     }
 
     #[cfg(feature = "write")]
@@ -1378,8 +1438,23 @@ impl Import {
         }
 
         let mut image_buffer = Vec::new();
-        let mut new_views = Vec::with_capacity(image_uris.len());
+        // One view per distinct URI, with the type its bytes show; images
+        // that share a URI share its view.
+        let mut views: Vec<(usize, usize, Option<String>)> = Vec::new();
+        let mut view_of_uri = std::collections::HashMap::<String, usize>::new();
+        let mut new_images = Vec::with_capacity(image_uris.len());
         for (image_index, uri, declared_mime) in image_uris {
+            if let Some(&slot) = view_of_uri.get(&uri) {
+                let mime = declared_mime
+                    .or_else(|| views[slot].2.clone())
+                    .ok_or_else(|| {
+                        Error::Extension(format!(
+                            "images[{image_index}]: cannot determine mimeType for embedded image {uri:?}"
+                        ))
+                    })?;
+                new_images.push((image_index, slot, mime));
+                continue;
+            }
             let padding = (4 - (image_buffer.len() % 4)) % 4;
             let used_before = existing_bytes
                 .checked_add(image_buffer.len())
@@ -1401,13 +1476,12 @@ impl Import {
             };
 
             let bytes = resolve_resource_uri(&uri, resolver, effective_limit)?;
-            let mime = declared_mime
-                .or_else(|| infer_image_mime_type(&uri, &bytes).map(str::to_owned))
-                .ok_or_else(|| {
-                    Error::Extension(format!(
-                        "images[{image_index}]: cannot determine mimeType for embedded image {uri:?}"
-                    ))
-                })?;
+            let inferred = infer_image_mime_type(&uri, &bytes).map(str::to_owned);
+            let mime = declared_mime.or_else(|| inferred.clone()).ok_or_else(|| {
+                Error::Extension(format!(
+                    "images[{image_index}]: cannot determine mimeType for embedded image {uri:?}"
+                ))
+            })?;
 
             let byte_length = bytes.len();
             if remaining_total.is_some_and(|rem| byte_length > rem) {
@@ -1424,10 +1498,13 @@ impl Import {
             image_buffer.resize(image_buffer.len() + padding, 0);
             let byte_offset = image_buffer.len();
             image_buffer.extend_from_slice(&bytes);
-            new_views.push((image_index, byte_offset, byte_length, mime));
+            view_of_uri.insert(uri, views.len());
+            new_images.push((image_index, views.len(), mime));
+            views.push((byte_offset, byte_length, inferred));
         }
 
-        let embedded_count = new_views.len();
+        let embedded_count = new_images.len();
+        let new_views = views;
         let (target_buffer, base_offset) = if append_to_first {
             let first = &mut self.resources.buffers[0];
             first
@@ -1470,7 +1547,7 @@ impl Import {
                 .and_then(Value::as_array)
                 .map_or(0, <[Value]>::len);
             if let Some(views) = root.get_mut("bufferViews").and_then(Value::as_array_mut) {
-                for &(_, byte_offset, byte_length, _) in &new_views {
+                for &(byte_offset, byte_length, _) in &new_views {
                     views.push(Value::object([
                         ("buffer", Value::from(target_buffer)),
                         ("byteOffset", Value::from(base_offset + byte_offset)),
@@ -1479,10 +1556,10 @@ impl Import {
                 }
             }
             if let Some(images) = root.get_mut("images").and_then(Value::as_array_mut) {
-                for (offset, (image_index, _, _, mime)) in new_views.into_iter().enumerate() {
+                for (image_index, slot, mime) in new_images {
                     if let Some(image) = images.get_mut(image_index) {
                         remove_json_key(image, "uri");
-                        image["bufferView"] = Value::from(base_view_index + offset);
+                        image["bufferView"] = Value::from(base_view_index + slot);
                         image["mimeType"] = Value::from(mime.as_str());
                     }
                 }
@@ -1977,6 +2054,80 @@ fn extension_supports_buffer_reindexing(name: &str, registry: &ExtensionRegistry
             | CESIUM_PRIMITIVE_OUTLINE
     ) || crate::BINARY_FREE_EXTENSIONS.contains(&name)
         || registry.allows_glb_buffer_consolidation(name)
+}
+
+/// A range of a buffer moved towards its start: `(start, end, new start)`.
+#[cfg(feature = "write")]
+type ByteMove = (usize, usize, usize);
+
+/// Plans moving the bytes of `buffer` its views still read to the front of
+/// it, and rebases those views. Each range keeps its offset modulo eight, so
+/// no accessor loses its alignment, and moves only towards the start, so the
+/// moves can be made in place in order. Returns the moves, as `(start, end,
+/// new start)`, and the new length, or `None` when nothing would shrink.
+#[cfg(feature = "write")]
+fn compact_buffer_views(
+    root: &mut Value,
+    buffer: usize,
+    length: usize,
+) -> Option<(Vec<ByteMove>, usize)> {
+    let views = root.get_mut("bufferViews").and_then(Value::as_array_mut)?;
+    let span = |view: &Value| {
+        let index = view
+            .get("buffer")
+            .and_then(Value::as_u64)
+            .and_then(|index| usize::try_from(index).ok())?;
+        if index != buffer {
+            return None;
+        }
+        let offset = match view.get("byteOffset") {
+            None => 0,
+            Some(offset) => offset
+                .as_u64()
+                .and_then(|offset| usize::try_from(offset).ok())?,
+        };
+        let byte_length = view
+            .get("byteLength")
+            .and_then(Value::as_u64)
+            .and_then(|length| usize::try_from(length).ok())?;
+        Some((offset, offset.checked_add(byte_length)?))
+    };
+    let mut ranges: Vec<(usize, usize)> = views.iter().filter_map(span).collect();
+    ranges.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    // A buffer no view reads is dropped whole, and one a view overruns is
+    // left for validation to refuse.
+    if merged.is_empty() || merged.last().is_some_and(|range| range.1 > length) {
+        return None;
+    }
+    let mut moves = Vec::with_capacity(merged.len());
+    let mut cursor = 0usize;
+    for (start, end) in merged {
+        // The ranges are disjoint and sorted, so `cursor <= start`, and the
+        // first offset from `cursor` congruent to `start` is at most `start`.
+        let new_start = cursor + (start % 8 + 8 - cursor % 8) % 8;
+        moves.push((start, end, new_start));
+        cursor = new_start + (end - start);
+    }
+    if cursor >= length {
+        return None;
+    }
+    for view in views.iter_mut() {
+        let Some((start, _)) = span(view) else {
+            continue;
+        };
+        let (range_start, _, new_start) = moves[moves.partition_point(|m| m.0 <= start) - 1];
+        if range_start != new_start {
+            view["byteOffset"] = Value::from(start - (range_start - new_start));
+        }
+    }
+    Some((moves, cursor))
 }
 
 #[cfg(feature = "write")]
@@ -2770,6 +2921,55 @@ mod tests {
                 .get("extensionsRequired")
                 .is_none());
         }
+    }
+
+    /// The compressed range is dead once its view is materialized: a buffer
+    /// that also holds live bytes sheds it, and what is left keeps its offset
+    /// modulo eight.
+    #[cfg(feature = "write")]
+    #[test]
+    fn materialize_meshopt_in_place_drops_the_compressed_bytes() {
+        let mut bin = meshopt_vertex_stream();
+        let kept_offset = bin.len().next_multiple_of(8) + 3;
+        bin.resize(kept_offset, 0);
+        bin.extend_from_slice(b"kept!!");
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},
+            "extensionsUsed":["{EXT_MESHOPT_COMPRESSION}"],
+            "extensionsRequired":["{EXT_MESHOPT_COMPRESSION}"],
+            "buffers":[{{"byteLength":{}}},
+                       {{"byteLength":4,"extensions":{{"{EXT_MESHOPT_COMPRESSION}":{{"fallback":true}}}}}}],
+            "bufferViews":[{{"buffer":1,"byteLength":4,
+                "extensions":{{"{EXT_MESHOPT_COMPRESSION}":{{"buffer":0,"byteOffset":0,"byteLength":{},
+                    "byteStride":4,"count":1,"mode":"ATTRIBUTES"}}}}}},
+                {{"buffer":0,"byteOffset":{kept_offset},"byteLength":6}}]}}"#,
+            bin.len(),
+            meshopt_vertex_stream().len(),
+        );
+        let glb = crate::container::build_glb_from_json(
+            json.as_bytes(),
+            &bin,
+            GltfContainerFormat::GlbV2,
+        )
+        .unwrap();
+        let mut import = parse(&glb, ValidationProfile::Gltf20).unwrap();
+        assert!(import.materialize_meshopt_in_place().unwrap());
+        let root = import.document().as_value();
+        assert_eq!(root["bufferViews"][1]["byteOffset"].as_u64(), Some(3));
+        assert_eq!(root["buffers"][0]["byteLength"].as_u64(), Some(9));
+        assert_eq!(import.resources.buffers[0].len(), 9);
+        assert_eq!(&import.resources.buffers[0][3..], b"kept!!");
+        assert_eq!(import.resources.buffers[1], [1, 2, 3, 4]);
+
+        let reread = parse(
+            &import.to_bytes(crate::OutputFormat::GlbV2).unwrap(),
+            ValidationProfile::Gltf20,
+        )
+        .unwrap();
+        let view = reread.document().as_value()["bufferViews"][1].clone();
+        let buffer = &reread.resources.buffers[view["buffer"].as_u64().unwrap() as usize];
+        let start = view["byteOffset"].as_u64().unwrap() as usize;
+        assert_eq!(&buffer[start..start + 6], b"kept!!");
     }
 
     #[cfg(feature = "write")]
@@ -3702,6 +3902,59 @@ mod tests {
         assert!(root["buffers"][0]["uri"].as_str().is_some());
         assert_eq!(root["bufferViews"][1]["buffer"].as_u64(), Some(1));
         assert_eq!(root["bufferViews"][1]["byteOffset"].as_u64(), Some(0));
+    }
+
+    /// Images that share a URI share one embedded copy of its bytes, and
+    /// each keeps the type it declares.
+    #[cfg(feature = "write")]
+    #[test]
+    fn embed_images_in_place_embeds_a_shared_uri_once() {
+        let json = br#"{"asset":{"version":"2.0"},
+            "images":[
+                {"uri":"data:image/jpeg;base64,/9j/AA=="},
+                {"uri":"data:image/png;base64,iVBORw0KGgo="},
+                {"uri":"data:image/jpeg;base64,/9j/AA==","mimeType":"image/jpeg"}
+            ]}"#;
+        let mut import = parse(json, ValidationProfile::Gltf20).unwrap();
+        assert_eq!(
+            import
+                .embed_images_in_place(None, &ResourceLimits::default())
+                .unwrap(),
+            3
+        );
+        let root = import.document().as_value();
+        assert_eq!(root["bufferViews"].as_array().map(<[Value]>::len), Some(2));
+        assert_eq!(root["images"][0]["bufferView"].as_u64(), Some(0));
+        assert_eq!(root["images"][1]["bufferView"].as_u64(), Some(1));
+        assert_eq!(root["images"][2]["bufferView"].as_u64(), Some(0));
+        assert_eq!(root["images"][0]["mimeType"].as_str(), Some("image/jpeg"));
+        assert_eq!(root["images"][2]["mimeType"].as_str(), Some("image/jpeg"));
+        // Four bytes of JPEG and eight of PNG, nothing twice.
+        assert_eq!(
+            import.resources.buffers,
+            [{
+                let mut bytes = vec![0xff, 0xd8, 0xff, 0x00];
+                bytes.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+                bytes
+            }]
+        );
+    }
+
+    /// An image that cannot be embedded leaves the import as it was, the
+    /// buffer an earlier image grew included.
+    #[cfg(feature = "write")]
+    #[test]
+    fn embed_images_in_place_rolls_back_on_failure() {
+        let json = br#"{"asset":{"version":"2.0"},
+            "buffers":[{"byteLength":4,"uri":"data:application/octet-stream;base64,AQIDBA=="}],
+            "images":[{"uri":"data:image/jpeg;base64,/9j/AA=="},{"uri":"missing.png"}]}"#;
+        let mut import = parse(json, ValidationProfile::Gltf20).unwrap();
+        let before = import.document().as_value().clone();
+        assert!(import
+            .embed_images_in_place(None, &ResourceLimits::default())
+            .is_err());
+        assert_eq!(import.document().as_value(), &before);
+        assert_eq!(import.resources.buffers, [vec![1, 2, 3, 4]]);
     }
 
     #[cfg(feature = "write")]

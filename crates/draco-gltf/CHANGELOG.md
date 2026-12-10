@@ -111,6 +111,21 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   should reference their chunk. `GlbExtraChunk::fits_glb_v2` no longer
   accepts a chunk whose length is not a multiple of four, which GLB v2 would
   pad.
+- **In-place transforms copy only what they change.**
+  `materialize_meshopt_in_place` and `embed_images_in_place` used to clone the
+  whole import to roll back to, doubling the peak memory of a large scene;
+  they now keep the document and the length of the buffers they grow, and
+  change the buffers only after the last check that can fail.
+  `materialize_meshopt_in_place` also drops the compressed bytes of a buffer
+  that keeps other live data, moving what is left to the front with each
+  view's offset modulo eight kept, so no accessor loses alignment; it does so
+  only where buffer indices may change too. `embed_images_in_place` embeds the
+  bytes of a URI that several images share once, in one buffer view.
+- **`to_bytes(OutputFormat::SameAsInput)` of a `.gltf` import refuses like
+  `GltfJson`** when a buffer holds bytes no URI names, as after
+  `materialize_meshopt_in_place` or `embed_images_in_place`, instead of
+  writing JSON whose buffers have no data; `to_gltf_output` writes them as
+  companion files.
 
 ## [0.11.1](https://github.com/Filyus/draco-rust/compare/draco-gltf-v0.11.0...draco-gltf-v0.11.1) - 2026-11-26
 
