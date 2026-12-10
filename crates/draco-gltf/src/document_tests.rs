@@ -766,27 +766,27 @@ fn parsing_is_linear_in_unknown_root_members() {
     );
 }
 
-/// Validating a Draco extension is linear in the attributes it maps: a
-/// primitive with many attributes validates about as fast with all of them
-/// mapped as with the same mapping moved into `extras`.
+/// Validating a Draco extension is linear in the attributes it maps: four
+/// times as many take about four times as long, not sixteen.
 #[cfg(feature = "strict-validation")]
 #[test]
 fn draco_validation_is_linear_in_attributes() {
-    const N: usize = 20_000;
-    let attributes: String = (0..N).map(|i| format!(r#","_A{i}":0"#)).collect();
-    let mapping: String = (0..N)
-        .map(|i| format!(r#""_A{i}":{i}"#))
-        .collect::<Vec<_>>()
-        .join(",");
-    let document = |extension: &str, extras: &str| {
+    let document = |count: usize| {
+        let attributes: String = (0..count).map(|i| format!(r#","_A{i}":0"#)).collect();
+        let mapping = (0..count)
+            .map(|i| format!(r#""_A{i}":{i}"#))
+            .collect::<Vec<_>>()
+            .join(",");
         let json = format!(
-            r#"{{"asset":{{"version":"2.0"}},"extensionsUsed":["KHR_draco_mesh_compression"],"buffers":[{{"byteLength":0}}],"bufferViews":[{{"buffer":0,"byteLength":0}}],"accessors":[{{"componentType":5126,"count":0,"type":"VEC3","min":[0,0,0],"max":[0,0,0]}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0{attributes}}},"extras":{{{extras}}},"extensions":{{"KHR_draco_mesh_compression":{{"bufferView":0,"attributes":{{{extension}}}}}}}}}]}}]}}"#
+            r#"{{"asset":{{"version":"2.0"}},"extensionsUsed":["KHR_draco_mesh_compression"],"buffers":[{{"byteLength":0}}],"bufferViews":[{{"buffer":0,"byteLength":0}}],"accessors":[{{"componentType":5126,"count":0,"type":"VEC3","min":[0,0,0],"max":[0,0,0]}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0{attributes}}},"extensions":{{"KHR_draco_mesh_compression":{{"bufferView":0,"attributes":{{{mapping}}}}}}}}}]}}]}}"#
         );
         Document::from_json_bytes(json.as_bytes()).unwrap()
     };
-    let time = |document: &Document| {
+    // A fresh document per run, so each one pays for its member index too.
+    let time = |count: usize| {
         (0..3)
             .map(|_| {
+                let document = document(count);
                 let start = std::time::Instant::now();
                 document.validate(ValidationProfile::Gltf20).unwrap();
                 start.elapsed()
@@ -794,10 +794,48 @@ fn draco_validation_is_linear_in_attributes() {
             .min()
             .unwrap()
     };
-    let (mapped, extras) = (time(&document(&mapping, "")), time(&document("", &mapping)));
+    let (few, many) = (time(4_000), time(16_000));
     assert!(
-        mapped < extras * 4,
-        "{mapped:?} with the attributes mapped, {extras:?} in extras"
+        many < few * 8,
+        "{many:?} for 16000 attributes, {few:?} for 4000"
+    );
+}
+
+/// Rewriting a primitive reads each morph target's accessor count through
+/// the tape, so a count padded to any length and named by many targets costs
+/// its length once, not once per target.
+#[cfg(feature = "write")]
+#[test]
+fn morph_target_counts_are_read_once_however_long() {
+    const TARGETS: usize = 2_000;
+    let scene = |count: &str| {
+        let targets = vec![r#"{"POSITION":1}"#; TARGETS].join(",");
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}}],"bufferViews":[{{"buffer":0,"byteLength":36}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},{{"bufferView":0,"componentType":5126,"count":{count},"type":"VEC3"}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"targets":[{targets}]}}]}}]}}"#
+        );
+        parse(json.as_bytes(), ValidationProfile::Gltf20).unwrap()
+    };
+    let location = crate::PrimitiveIndex::new(crate::MeshIndex(0), 0);
+    let time = |count: &str| {
+        let import = scene(count);
+        let geometry = import.read_primitive(location).unwrap();
+        (0..2)
+            .map(|_| {
+                let mut import = import.clone();
+                let start = std::time::Instant::now();
+                import
+                    .write_primitive(location, &geometry, crate::GeometryWriteOptions::default())
+                    .unwrap();
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let padded = format!("3.{}", "0".repeat(100_000));
+    let (padded, plain) = (time(&padded), time("3"));
+    assert!(
+        padded < plain * 4 + std::time::Duration::from_millis(20),
+        "{padded:?} with a padded count, {plain:?} with a plain one"
     );
 }
 

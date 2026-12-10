@@ -1156,6 +1156,17 @@ impl Import {
         for primitives in primitives.chunks(batch) {
             let geometries = self.read_primitives(primitives)?;
             for (&primitive, geometry) in primitives.iter().zip(&geometries) {
+                // The targets and their accessors are the same in both
+                // documents; this one's tape is never rebuilt.
+                crate::writer::validate_morph_targets(
+                    self,
+                    self.document()
+                        .primitive(primitive.mesh, primitive.primitive)
+                        .ok_or_else(|| {
+                            Error::Validation(vec!["primitive is out of range".into()])
+                        })?,
+                    geometry.vertex_count(),
+                )?;
                 let (_, moves) = target.rewrite_raw_primitive(primitive, geometry)?;
                 let mut seen = std::collections::HashSet::new();
                 for (source, new) in moves {

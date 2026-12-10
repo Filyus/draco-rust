@@ -182,6 +182,11 @@ impl Import {
         location: PrimitiveIndex,
         geometry: &PackedGeometry,
     ) -> Result<usize> {
+        let primitive = self
+            .document()
+            .primitive(location.mesh, location.primitive)
+            .ok_or_else(|| Error::Validation(vec!["primitive is out of range".into()]))?;
+        validate_morph_targets(self, primitive, geometry.vertex_count())?;
         let (encoded_bytes, replaced) = self.rewrite_raw_primitive(location, geometry)?;
         remove_unused_draco_name(self.document_mut().as_value_mut());
         self.move_unique_ids_to_replacements(&replaced)?;
@@ -194,7 +199,9 @@ impl Import {
     /// [`Self::move_unique_ids_to_replacements`]. Only the primitive and the
     /// arrays it appends to are touched, through the document's tree, so a
     /// caller rewriting many primitives pays for the document once: what spans
-    /// it -- the extension lists, unique IDs, validation -- is the caller's.
+    /// it -- the extension lists, unique IDs, validation -- is the caller's,
+    /// and so is [`validate_morph_targets`], which reads through a tape: the
+    /// tree reads a number's lexeme in full on every read.
     pub(crate) fn rewrite_raw_primitive(
         &mut self,
         location: PrimitiveIndex,
@@ -209,7 +216,6 @@ impl Import {
             .and_then(Value::as_array)
             .and_then(|primitives| primitives.get(location.primitive))
             .ok_or_else(|| Error::Validation(vec!["primitive is out of range".into()]))?;
-        validate_morph_targets(root, source, geometry.vertex_count())?;
         let source_attributes: Vec<(String, usize)> = source
             .get("attributes")
             .and_then(Value::as_object)
@@ -622,25 +628,22 @@ fn total_bytes(import: &Import) -> Result<usize> {
         })
 }
 
-fn validate_morph_targets(root: &Value, primitive: &Value, vertex_count: usize) -> Result<()> {
-    let accessors = root
-        .get("accessors")
-        .and_then(Value::as_array)
-        .unwrap_or(&[]);
-    for target in primitive
-        .get("targets")
-        .and_then(Value::as_array)
-        .unwrap_or(&[])
-        .iter()
-        .filter_map(Value::as_object)
-    {
+/// Refuses `vertex_count` vertices for a primitive whose morph targets hold
+/// another count. Read through the tape, whose long number lexemes are decided
+/// once, so a count padded to any length and named by many targets costs its
+/// length once.
+pub(crate) fn validate_morph_targets(
+    import: &Import,
+    primitive: crate::PrimitiveRef<'_>,
+    vertex_count: usize,
+) -> Result<()> {
+    for target in primitive.morph_targets() {
         for (_, accessor) in target {
             let count = accessor
                 .as_u64()
                 .and_then(|index| usize::try_from(index).ok())
-                .and_then(|index| accessors.get(index))
-                .and_then(|accessor| accessor.get("count"))
-                .and_then(Value::as_u64)
+                .and_then(|index| import.document().accessor(crate::AccessorIndex(index)))
+                .and_then(|accessor| accessor.count())
                 .and_then(|count| usize::try_from(count).ok())
                 .ok_or_else(|| {
                     Error::Validation(vec!["morph target accessor is invalid".into()])
