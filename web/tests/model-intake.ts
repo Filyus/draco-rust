@@ -307,6 +307,13 @@ for (const ascii of [false, true]) {
     assert.deepEqual(Object.keys(read.resources), ['b.bin', 'a.png', 'c.gltf'], `GLB ${label}`);
     assert.deepEqual(read.missing, [], `GLB ${label}`);
   }
+  // A GLB v2 header cut short of its chunk length reads as no document, not
+  // as a read past the end.
+  const cut = new Uint8Array(14);
+  cut.set(new TextEncoder().encode('glTF'));
+  new DataView(cut.buffer).setUint32(4, 2, true);
+  const truncated = bytesEntry('cut.glb', cut);
+  assert.deepEqual((await readModel(truncated, [truncated, ...companions])).missing, []);
 }
 
 console.log('model-intake: OK');

@@ -113,7 +113,8 @@ function documentJson(data: Uint8Array): Record<string, unknown> | null {
   let json: Uint8Array | null = data;
   if (data.length >= 12 && String.fromCharCode(data[0], data[1], data[2], data[3]) === 'glTF') {
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    json = view.getUint32(4, true) === 3 ? glbV3Json(view) : data.subarray(20, 20 + view.getUint32(12, true));
+    if (view.getUint32(4, true) === 3) json = glbV3Json(view);
+    else json = data.length >= 20 ? data.subarray(20, 20 + view.getUint32(12, true)) : null;
   }
   if (!json) return null;
   try {
