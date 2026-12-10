@@ -92,6 +92,18 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and component types, and the declared POSITION bounds. The extension is a
   draft and its name is provisional. `allow_points` remains for existing
   callers.
+- **GLB import accepts every container layout the specifications allow.**
+  A GLB v2 BIN chunk may be longer than its buffer by more than the three
+  bytes of alignment, may go unread because buffer 0 has a URI, and may sit
+  in a file that declares no buffer; each used to refuse, and an unread BIN
+  chunk is now kept as an extra chunk. Zero padding is required only of a
+  glTF 2.0 document and only within the alignment; glTF 2.1 lets it hold any
+  bytes, so two buffers may share one chunk. `GltfBufferReference` gains
+  `any_glb_v2_padding` for that (**breaking** for struct literals). A 2.0
+  document's `chunk` property is ignored as the unknown property it is there.
+  A `files` entry that takes its bytes from the document's own JSON chunk
+  refuses, as glTF 2.1 requires, and `parse_glb_json_and_bin` refuses a BIN
+  chunk that is not the second.
 
 ## [0.11.1](https://github.com/Filyus/draco-rust/compare/draco-gltf-v0.11.0...draco-gltf-v0.11.1) - 2026-11-26
 

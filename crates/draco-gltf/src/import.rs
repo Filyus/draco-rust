@@ -2272,6 +2272,42 @@ pub fn open(path: impl AsRef<Path>, profile: ValidationProfile) -> Result<Import
     )
 }
 
+/// A `files` entry may take its bytes from a JSON chunk through a buffer, but
+/// never from the first one, which holds the document itself (glTF 2.1, File
+/// References).
+fn reject_files_in_the_main_json_chunk(
+    document: &Document,
+    references: &[GltfBufferReference<'_>],
+    layout: &crate::container::GlbLayout,
+) -> Result<()> {
+    let Some(main_json) = layout
+        .chunks
+        .iter()
+        .position(|chunk| chunk.kind == crate::container::GLB_CHUNK_JSON)
+    else {
+        return Ok(());
+    };
+    for file in document.files() {
+        let Some(chunk) = document
+            .file(file.index())
+            .and_then(|file| file.buffer_view())
+            .and_then(|view| document.buffer_view(view))
+            .and_then(|view| view.buffer())
+            .and_then(|buffer| references.get(buffer.0))
+            .and_then(|buffer| buffer.chunk)
+        else {
+            continue;
+        };
+        if chunk == main_json {
+            return Err(Error::Validation(vec![format!(
+                "file {} is stored in GLB chunk {chunk}, the document's own JSON chunk",
+                file.index().0
+            )]));
+        }
+    }
+    Ok(())
+}
+
 /// Parses a container with explicit resource, quota, profile and extension options.
 ///
 /// `draco` travels with the import rather than being set on it
@@ -2293,6 +2329,14 @@ pub fn parse_with_options(
     let document = Document::from_json_bytes(container.json)?;
     document.validate(profile)?;
     extensions.validate(&document)?;
+    // `buffer.chunk` and free GLB v2 padding are glTF 2.1; a 2.0 document's
+    // `chunk` is an unknown property, ignored like any other.
+    let version_2_1 = document
+        .as_json()
+        .get("asset")
+        .and_then(|asset| asset.get("version"))
+        .and_then(JsonRef::as_str)
+        == Some("2.1");
     let mut references = Vec::new();
     for buffer in document.buffers() {
         let uri = buffer.value().get("uri").and_then(JsonRef::as_str);
@@ -2307,7 +2351,7 @@ pub fn parse_with_options(
                     buffer.index().0
                 )])
             })?;
-        let chunk = match buffer.value().get("chunk") {
+        let chunk = match buffer.value().get("chunk").filter(|_| version_2_1) {
             None => None,
             Some(value) => Some(
                 value
@@ -2329,7 +2373,11 @@ pub fn parse_with_options(
             chunk,
             byte_length,
             meshopt_fallback,
+            any_glb_v2_padding: version_2_1,
         });
+    }
+    if let Some(layout) = layout.as_ref() {
+        reject_files_in_the_main_json_chunk(&document, &references, layout)?;
     }
     let mut buffers = if let Some(layout) = layout.as_ref() {
         resolve_glb_v3_buffers(&references, bytes, layout, resolver, limits)?
@@ -3835,6 +3883,71 @@ mod tests {
         .unwrap();
         let import = parse(&source, ValidationProfile::Gltf20).unwrap();
         assert!(import.to_bytes(crate::OutputFormat::GlbV3).is_err());
+    }
+
+    /// `buffer.chunk` is glTF 2.1: a 2.0 document's buffer 0 reads chunk 1
+    /// whatever its unknown `chunk` property says.
+    #[test]
+    fn glb_chunk_property_is_read_only_in_a_2_1_document() {
+        const JSON: u32 = 0x4e4f_534a;
+        let source = |version: &str| {
+            let json = format!(
+                r#"{{"asset":{{"version":"{version}"}},"buffers":[{{"byteLength":4,"chunk":2}}]}}"#
+            );
+            crate::container::build_glb(
+                &[
+                    chunk(JSON, 0, json.as_bytes()),
+                    chunk(BIN, 0, b"one!"),
+                    chunk(BIN, 0, b"two!"),
+                ],
+                GltfContainerFormat::GlbV3,
+            )
+            .unwrap()
+        };
+        let v20 = parse(&source("2.0"), ValidationProfile::Gltf20).unwrap();
+        assert_eq!(v20.resources.buffers, [b"one!".to_vec()]);
+        let v21 = parse(&source("2.1"), ValidationProfile::Gltf21Draft).unwrap();
+        assert_eq!(v21.resources.buffers, [b"two!".to_vec()]);
+    }
+
+    /// A packaged file may live in a JSON chunk, but not in the one that
+    /// holds the document.
+    #[test]
+    fn glb_v3_files_do_not_read_the_main_json_chunk() {
+        const JSON: u32 = 0x4e4f_534a;
+        let glb = |chunk_index: usize, file: &str| {
+            let json = format!(
+                r#"{{"asset":{{"version":"2.1"}},"buffers":[{{"byteLength":2,"chunk":{chunk_index}}}],"bufferViews":[{{"buffer":0,"byteLength":2}}]{file}}}"#
+            );
+            crate::container::build_glb(
+                &[chunk(JSON, 0, json.as_bytes()), chunk(JSON, 0, b"{}")],
+                GltfContainerFormat::GlbV3,
+            )
+            .unwrap()
+        };
+        let file = r#","files":[{"bufferView":0,"mimeType":"model/gltf+json"}]"#;
+        assert!(parse(&glb(0, file), ValidationProfile::Gltf21Draft).is_err());
+        assert!(parse(&glb(1, file), ValidationProfile::Gltf21Draft).is_ok());
+        // A buffer alone may name the main chunk.
+        assert!(parse(&glb(0, ""), ValidationProfile::Gltf21Draft).is_ok());
+    }
+
+    /// A GLB v2 BIN chunk buffer 0 does not read, because it has a URI, is
+    /// kept as an extra chunk rather than refused or lost.
+    #[test]
+    fn glb_v2_unread_bin_chunk_is_kept() {
+        const JSON: u32 = 0x4e4f_534a;
+        let json = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":2,"uri":"data:,ab"}]}"#;
+        let source = crate::container::build_glb(
+            &[chunk(JSON, 0, json), chunk(BIN, 0, b"left")],
+            GltfContainerFormat::GlbV2,
+        )
+        .unwrap();
+        let import = parse(&source, ValidationProfile::Gltf20).unwrap();
+        assert_eq!(import.resources.buffers, [b"ab".to_vec()]);
+        let extras = import.glb_extra_chunks();
+        assert_eq!(extras.len(), 1);
+        assert_eq!((extras[0].index, extras[0].kind), (1, BIN));
     }
 
     /// The empty BIN chunk GLB v3 output fills a gap with is not read back as

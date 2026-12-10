@@ -586,6 +586,9 @@ pub struct GltfBufferReference<'a> {
     /// `EXT_meshopt_compression` fallback buffer: it carries no stored bytes
     /// and starts out zeroed, waiting for its buffer views to be decoded.
     pub meshopt_fallback: bool,
+    /// The document is glTF 2.1, whose GLB v2 alignment padding after
+    /// `byte_length` may hold any bytes. glTF 2.0 requires zeros there.
+    pub any_glb_v2_padding: bool,
 }
 
 /// Synchronous resolver for non-data resource URIs.
@@ -1019,10 +1022,10 @@ pub fn parse_glb_json_and_bin(data: &[u8]) -> Result<(&[u8], Option<&[u8]>)> {
                     "GLB JSON must be first and unique".into(),
                 ))
             }
-            GLB_CHUNK_BIN if bin.is_none() => bin = Some(&data[header_end..end]),
+            GLB_CHUNK_BIN if chunks == 1 => bin = Some(&data[header_end..end]),
             GLB_CHUNK_BIN => {
                 return Err(GltfError::InvalidGlb(
-                    "GLB contains duplicate BIN chunks".into(),
+                    "BIN must be the second and only BIN chunk".into(),
                 ))
             }
             _ => {}
@@ -1049,24 +1052,8 @@ pub fn resolve_gltf_buffers(
             "JSON glTF input cannot have a GLB BIN chunk".into(),
         ));
     }
-    if format == GltfContainerFormat::GlbV2 && references.is_empty() && !glb_chunks.is_empty() {
-        return Err(GltfError::InvalidGlb(
-            "GLB has a BIN chunk but declares no buffer".into(),
-        ));
-    }
-    // Version 2 has one BIN chunk, and buffer 0 is its only possible owner.
-    // Version 3 names chunks explicitly, so a chunk may sit unused.
-    if format == GltfContainerFormat::GlbV2
-        && !glb_chunks.is_empty()
-        && references
-            .first()
-            .is_some_and(|buffer| buffer.uri.is_some())
-    {
-        return Err(GltfError::InvalidGlb(
-            "GLB BIN chunk requires buffer 0 without a URI".into(),
-        ));
-    }
-
+    // A BIN chunk no buffer stores its bytes in is legal in either version:
+    // the specifications only recommend leaving it out.
     resolve_gltf_buffers_with(references, format, resolver, limits, |index, reference| {
         buffer_chunk(index, reference, format, glb_chunks)
     })
@@ -1193,7 +1180,7 @@ fn resolve_gltf_buffer(
 
     if let Some(uri) = reference.uri {
         let mut data = resolve_resource_uri(uri, resolver, limits.max_resource_bytes)?;
-        validate_declared_buffer_length(index, reference.byte_length, data.len(), None)?;
+        validate_declared_buffer_length(index, reference.byte_length, data.len())?;
         data.truncate(reference.byte_length);
         return Ok(data);
     }
@@ -1211,16 +1198,23 @@ fn resolve_gltf_buffer(
         }));
     };
     check_limit(bin.len(), limits.max_resource_bytes, "GLB buffer chunk")?;
-    let v2 = format == GltfContainerFormat::GlbV2;
-    validate_declared_buffer_length(index, reference.byte_length, bin.len(), v2.then_some(3))?;
-    if v2
-        && bin[reference.byte_length..]
+    validate_declared_buffer_length(index, reference.byte_length, bin.len())?;
+    // glTF 2.0 pads the BIN chunk to four bytes with zeros. Bytes past that
+    // alignment are not padding, and the chunk may be longer than the buffer.
+    if format == GltfContainerFormat::GlbV2 && !reference.any_glb_v2_padding {
+        let aligned = reference
+            .byte_length
+            .checked_next_multiple_of(4)
+            .unwrap_or(usize::MAX)
+            .min(bin.len());
+        if bin[reference.byte_length..aligned]
             .iter()
             .any(|&padding| padding != 0)
-    {
-        return Err(GltfError::InvalidGlb(
-            "GLB BIN padding must contain only zero bytes".into(),
-        ));
+        {
+            return Err(GltfError::InvalidGlb(
+                "GLB BIN padding must contain only zero bytes".into(),
+            ));
+        }
     }
     copy_prefix(bin, reference.byte_length, "GLB buffer chunk")
 }
@@ -1265,26 +1259,13 @@ fn buffer_chunk<'a>(
     }
 }
 
-fn validate_declared_buffer_length(
-    index: usize,
-    declared: usize,
-    actual: usize,
-    padding: Option<usize>,
-) -> Result<()> {
+/// Both specifications require only that the resource is not shorter than
+/// the buffer: a longer one is legal, and its tail is not referenced.
+fn validate_declared_buffer_length(index: usize, declared: usize, actual: usize) -> Result<()> {
     if actual < declared {
         return Err(GltfError::InvalidGltf(format!(
             "Buffer {index} byteLength {declared} exceeds resource length {actual}"
         )));
-    }
-    if let Some(padding) = padding {
-        let padded_limit = declared
-            .checked_add(padding)
-            .ok_or_else(|| GltfError::InvalidGlb("buffer byteLength overflow".into()))?;
-        if actual > padded_limit {
-            return Err(GltfError::InvalidGlb(format!(
-                "GLB BIN chunk length {actual} is more than {padding} bytes larger than buffer[{index}].byteLength {declared}"
-            )));
-        }
     }
     Ok(())
 }
@@ -1598,6 +1579,7 @@ mod tests {
             chunk,
             byte_length,
             meshopt_fallback: false,
+            any_glb_v2_padding: false,
         }
     }
 
@@ -1710,10 +1692,11 @@ mod tests {
         .is_err());
     }
 
-    /// Version 3 exposes the declared buffer prefix. Version 2 allows only
-    /// up to three padding bytes in the BIN chunk.
+    /// Both versions expose the declared buffer prefix of a chunk that may be
+    /// longer than the buffer: the specifications require only that it is
+    /// not shorter.
     #[test]
-    fn glb_bin_padding_allowance_follows_the_container_version() {
+    fn glb_bin_chunk_may_be_longer_than_its_buffer() {
         let bin = [1u8, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0];
         let v3_bytes = v3_file(&[(GLB_CHUNK_JSON, JSON), (GLB_CHUNK_BIN, &bin)]);
         let v3 = parse_gltf_container(&v3_bytes).unwrap();
@@ -1723,10 +1706,47 @@ mod tests {
             [bin[..8].to_vec()]
         );
 
-        let v2_file = raw_glb(&[(GLB_CHUNK_JSON, b"{}  "), (GLB_CHUNK_BIN, &bin[..12])]);
+        let v2_file = raw_glb(&[(GLB_CHUNK_JSON, b"{}  "), (GLB_CHUNK_BIN, &bin)]);
         let v2 = parse_gltf_container(&v2_file).unwrap();
-        assert!(resolve(&[chunk_buffer(None, 9)], &v2).is_ok());
-        assert!(resolve(&[chunk_buffer(None, 8)], &v2).is_err());
+        assert_eq!(
+            resolve(&[chunk_buffer(None, 4)], &v2).unwrap(),
+            [bin[..4].to_vec()]
+        );
+        assert!(resolve(&[chunk_buffer(None, 17)], &v2).is_err());
+    }
+
+    /// glTF 2.0 pads a GLB v2 BIN chunk with zeros; glTF 2.1 lets the padding
+    /// hold any bytes, so two of its buffers may share one chunk.
+    #[test]
+    fn glb_v2_padding_bytes_follow_the_document_version() {
+        let bin = [1u8, 2, 3, 4, 5, 6, 7, 8];
+        let file = raw_glb(&[(GLB_CHUNK_JSON, b"{}  "), (GLB_CHUNK_BIN, &bin)]);
+        let v2 = parse_gltf_container(&file).unwrap();
+        assert!(resolve(&[chunk_buffer(None, 5)], &v2).is_err());
+        // Bytes past the alignment are not padding.
+        assert!(resolve(&[chunk_buffer(None, 4)], &v2).is_ok());
+        let shared = [5, 8].map(|byte_length| GltfBufferReference {
+            any_glb_v2_padding: true,
+            ..chunk_buffer(Some(1), byte_length)
+        });
+        assert_eq!(
+            resolve(&shared, &v2).unwrap(),
+            [bin[..5].to_vec(), bin.to_vec()]
+        );
+    }
+
+    /// A BIN chunk no buffer stores its bytes in is legal GLB v2: buffer 0
+    /// may have a URI, and a document may declare no buffer at all.
+    #[test]
+    fn glb_v2_bin_chunk_may_go_unreferenced() {
+        let file = raw_glb(&[(GLB_CHUNK_JSON, b"{}  "), (GLB_CHUNK_BIN, &[1, 2, 3, 4])]);
+        let v2 = parse_gltf_container(&file).unwrap();
+        assert!(resolve(&[], &v2).unwrap().is_empty());
+        let external = GltfBufferReference {
+            uri: Some("data:,ab"),
+            ..chunk_buffer(None, 2)
+        };
+        assert_eq!(resolve(&[external], &v2).unwrap(), [b"ab".to_vec()]);
     }
 
     #[test]
@@ -1753,6 +1773,14 @@ mod tests {
         let mut malformed = bytes.clone();
         malformed[8..12].copy_from_slice(&(bytes.len() as u32 - 4).to_le_bytes());
         assert!(parse_glb_json_and_bin(&malformed).is_err());
+
+        // GLB v2 keeps its one BIN chunk second.
+        let late = raw_glb(&[
+            (GLB_CHUNK_JSON, json),
+            (0x5854_5258, &bin),
+            (GLB_CHUNK_BIN, &bin),
+        ]);
+        assert!(parse_glb_json_and_bin(&late).is_err());
     }
 
     #[test]
@@ -1777,6 +1805,7 @@ mod tests {
                 chunk: None,
                 byte_length: 2,
                 meshopt_fallback: false,
+                any_glb_v2_padding: false,
             }],
             GltfContainerFormat::Gltf,
             &[],
@@ -1796,6 +1825,7 @@ mod tests {
                 chunk: None,
                 byte_length: 4,
                 meshopt_fallback: false,
+                any_glb_v2_padding: false,
             }],
             GltfContainerFormat::Gltf,
             &[],
