@@ -4573,6 +4573,21 @@ mod tests {
         );
     }
 
+    /// Merging buffers into one BIN chunk keeps `uint64` sparse indices on
+    /// eight bytes, as glTF 2.1 aligns them.
+    #[test]
+    fn glb_merge_keeps_uint64_sparse_indices_aligned() {
+        let json = br#"{"asset":{"version":"2.1"},
+            "buffers":[{"byteLength":4,"uri":"data:application/octet-stream;base64,AAAAQA=="},
+                       {"byteLength":8,"uri":"data:application/octet-stream;base64,AQAAAAAAAAA="}],
+            "bufferViews":[{"buffer":0,"byteLength":4},{"buffer":1,"byteLength":8}],
+            "accessors":[{"componentType":5126,"type":"SCALAR","count":2,
+                "sparse":{"count":1,"indices":{"bufferView":1,"componentType":5135},"values":{"bufferView":0}}}]}"#;
+        let import = parse(json, ValidationProfile::Gltf21Draft).unwrap();
+        let glb = import.to_bytes(crate::OutputFormat::GlbV2).unwrap();
+        parse(&glb, ValidationProfile::Gltf21Draft).unwrap();
+    }
+
     /// Buffer 0 without `uri` or `chunk` reads chunk 1 only when it is BIN,
     /// in GLB v2 as in v3, and a 2.1 buffer may name chunk 0 in either.
     #[test]

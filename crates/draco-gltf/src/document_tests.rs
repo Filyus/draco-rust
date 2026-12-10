@@ -1347,6 +1347,30 @@ mod compression_tests {
         assert_eq!(bytes, 1.5f64.to_le_bytes());
     }
 
+    /// Compaction keeps `uint64` sparse indices on eight bytes, as glTF 2.1
+    /// aligns them, though no accessor has 8-byte components.
+    #[test]
+    fn compression_keeps_uint64_sparse_indices_aligned() {
+        let input = br#"{"asset":{"version":"2.1"},
+            "buffers":[{"byteLength":68,"uri":"data:application/octet-stream;base64,AAAAPwAAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/AACAPwAAgD8="}],
+            "bufferViews":[{"buffer":0,"byteLength":4},{"buffer":0,"byteOffset":8,"byteLength":36},
+                           {"buffer":0,"byteOffset":48,"byteLength":8},{"buffer":0,"byteOffset":56,"byteLength":12}],
+            "accessors":[{"bufferView":1,"componentType":5126,"type":"VEC3","count":3,"min":[0,0,0],"max":[1,1,0]},
+                         {"componentType":5126,"type":"VEC3","count":1,"min":[1,1,1],"max":[1,1,1],
+                           "sparse":{"count":1,"indices":{"bufferView":2,"componentType":5135},"values":{"bufferView":3}}},
+                         {"bufferView":0,"componentType":5126,"type":"SCALAR","count":1}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]},
+                      {"primitives":[{"attributes":{"POSITION":1,"_D":2},"mode":0}]}]}"#;
+        let mut import = parse(input, ValidationProfile::Gltf21Draft).unwrap();
+        import
+            .compress_primitive(crate::MeshIndex(0), 0, crate::CompressionOptions::default())
+            .unwrap();
+        import
+            .document()
+            .validate(ValidationProfile::Gltf21Draft)
+            .unwrap();
+    }
+
     /// Compaction renumbers accessors and buffer views; a unique ID naming
     /// one moves with it, and one naming what compaction drops or rebuilds is
     /// refused with the import unchanged.

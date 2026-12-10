@@ -141,7 +141,8 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     component size, under either profile, as glTF 2.0 and 2.1 both require;
     a sparse accessor's index and value offsets likewise, the indices to
     their own component size. Sparse indices must be of an unsigned integer
-    type, `uint64` included in a 2.1 document, and `uint64` ones are read.
+    type, `uint64` included in a 2.1 document, and `uint64` ones are read
+    and kept on eight bytes wherever buffers are merged or compacted.
   - UIDs are the keys of the root `uniqueIds` object, whose pointers are
     checked. **Breaking:** the per-object `uid()` accessors are removed in
     favour of `Document::unique_ids` and `Document::unique_id`, and the
