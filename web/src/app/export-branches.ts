@@ -447,7 +447,7 @@ function mergedGlb(asset: GltfAsset, warnings: string[], forGltf: boolean): Uint
       `Dropped GLB chunk${dropped.length === 1 ? '' : 's'} ${Array.from(dropped).join(', ')}: ` +
         (forGltf
           ? 'a .gltf file has nowhere to put chunks an extension added to the GLB'
-          : 'GLB v2 cannot hold a second BIN or JSON chunk or a version 3 chunk encoding'),
+          : 'GLB v2 cannot hold a second BIN or JSON chunk, a version 3 chunk encoding, or a chunk whose length is not a multiple of four'),
     );
   }
   const exported = asset.glbExport(2, true);

@@ -17,7 +17,8 @@ has changed in them; each package version has a section of its own.
 - `GltfAsset.glb(version)` and `glbExport` write back the chunks an extension
   added to a source GLB instead of dropping them, and
   `GltfAsset.dropGlbExtraChunks(all)` drops them (all of them, or those GLB v2
-  cannot hold) and returns their indices. The converter keeps them in GLB
+  cannot hold: a second BIN or JSON chunk, a version 3 encoding, or a length
+  that is not a multiple of four) and returns their indices. The converter keeps them in GLB
   output and warns, naming the chunks, when it drops any for `.gltf` output or
   because GLB v2 cannot hold them. `GlbExport.movedGlbChunks()` lists the
   chunks GLB v2 wrote at another index, as `[from, to, ...]`, and the
