@@ -266,4 +266,69 @@ if (mergedValidation.issues.numErrors !== 0) {
 }
 merged.free();
 vendorAsset.free();
+
+// A chunk of a type the library does not know rides through GLB v2 after the
+// BIN chunk, until the caller drops it.
+function glbV2(chunks: [number, Uint8Array][]): Uint8Array {
+  const padded = chunks.map(([kind, data]) => {
+    const body = new Uint8Array(Math.ceil(data.length / 4) * 4).fill(kind === 0x4e4f534a ? 0x20 : 0);
+    body.set(data);
+    return [kind, body] as const;
+  });
+  const total = 12 + padded.reduce((sum, [, body]) => sum + 8 + body.length, 0);
+  const out = new Uint8Array(total);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, 0x46546c67, true);
+  view.setUint32(4, 2, true);
+  view.setUint32(8, total, true);
+  let offset = 12;
+  for (const [kind, body] of padded) {
+    view.setUint32(offset, body.length, true);
+    view.setUint32(offset + 4, kind, true);
+    out.set(body, offset + 8);
+    offset += 8 + body.length;
+  }
+  return out;
+}
+function chunkKinds(glb: Uint8Array): number[] {
+  const view = new DataView(glb.buffer, glb.byteOffset, glb.byteLength);
+  const kinds = [];
+  for (let offset = 12; offset < glb.length; offset += 8 + view.getUint32(offset, true)) {
+    kinds.push(view.getUint32(offset + 4, true));
+  }
+  return kinds;
+}
+const XTRA = 0x41525458;
+const withExtra = glbV2([
+  [0x4e4f534a, new TextEncoder().encode(JSON.stringify({
+    asset: { version: '2.0' },
+    buffers: [{ byteLength: 4 }],
+    bufferViews: [{ buffer: 0, byteLength: 4 }],
+  }))],
+  [0x004e4942, new Uint8Array([1, 2, 3, 4])],
+  [XTRA, new TextEncoder().encode('tail')],
+]);
+const extraAsset = new api.GltfAsset(withExtra, '2.0');
+const kept = extraAsset.glb(2);
+if (JSON.stringify(chunkKinds(kept)) !== JSON.stringify([0x4e4f534a, 0x004e4942, XTRA])) {
+  throw new Error(`glb(2) must keep the extra chunk, got ${chunkKinds(kept)}`);
+}
+const keptValidation = await validateBytes(kept, { uri: 'extra-chunk.glb' });
+if (keptValidation.issues.numErrors !== 0) {
+  throw new Error(`GLB with an extra chunk is invalid: ${JSON.stringify(keptValidation.issues.messages)}`);
+}
+const keptExport = extraAsset.glbExport(2, false);
+if (keptExport.movedGlbChunks().length !== 0) {
+  throw new Error(`an extra chunk behind the BIN chunk stays put, got ${keptExport.movedGlbChunks()}`);
+}
+keptExport.free();
+if (extraAsset.dropGlbExtraChunks(false).length !== 0) {
+  throw new Error('GLB v2 holds an unknown chunk type, so nothing is dropped for it');
+}
+const droppedChunks = Array.from(extraAsset.dropGlbExtraChunks(true));
+if (JSON.stringify(droppedChunks) !== '[2]') {
+  throw new Error(`dropGlbExtraChunks(true) must drop chunk 2, got ${droppedChunks}`);
+}
+if (chunkKinds(extraAsset.glb(2)).length !== 2) throw new Error('the dropped chunk came back');
+extraAsset.free();
 console.log(`glTF ${draco ? 'Draco' : 'raw'} writer smoke passed`);

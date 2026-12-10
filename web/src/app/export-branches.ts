@@ -344,8 +344,9 @@ function compressGlb(glb: Uint8Array, settings: DracoPassSettings, warnings: str
  * compressed, so routing this through it would silently decompress the asset
  * and drop everything above with it.
  *
- * It reports a warning only when a GLB merges several buffers past an
- * extension the library cannot vouch for; see `mergedGlb`.
+ * It reports a warning when a GLB merges several buffers past an extension
+ * the library cannot vouch for, or drops a chunk of the source GLB that the
+ * output cannot hold; see `mergedGlb`.
  */
 export function exportGltfDocument(settings: ExportSettings): ExportOutcome {
   const { format, useDraco, encodingSpeed, encodingMethod } = settings;
@@ -381,7 +382,7 @@ export function exportGltfDocument(settings: ExportSettings): ExportOutcome {
       return {
         result: {
           success: true,
-          bytes: mergedGlb(asset, warnings),
+          bytes: mergedGlb(asset, warnings, false),
           draco_stats: dracoStats,
           message: useDraco
             ? 'Document compressed with Draco and exported as GLB'
@@ -410,7 +411,7 @@ export function exportGltfDocument(settings: ExportSettings): ExportOutcome {
       return {
         result: {
           success: true,
-          ...gltfText(glbToEmbeddedGltf(mergedGlb(asset, warnings))),
+          ...gltfText(glbToEmbeddedGltf(mergedGlb(asset, warnings, true))),
           draco_stats: dracoStats,
           message: 'Exported as JSON glTF with its binary embedded',
         },
@@ -433,8 +434,22 @@ export function exportGltfDocument(settings: ExportSettings): ExportOutcome {
  * other tool converts, so this one merges and says which extensions it took
  * on trust. An extension on a buffer object still refuses: the merge would
  * certainly drop it.
+ *
+ * Chunks an extension added to a source GLB are written back after the BIN
+ * chunk, with a warning naming any that land at another index. Those GLB v2
+ * cannot hold are dropped with a warning, and with `forGltf` all of them,
+ * since the GLB is only a step on the way to JSON.
  */
-function mergedGlb(asset: GltfAsset, warnings: string[]): Uint8Array {
+function mergedGlb(asset: GltfAsset, warnings: string[], forGltf: boolean): Uint8Array {
+  const dropped = asset.dropGlbExtraChunks(forGltf);
+  if (dropped.length > 0) {
+    warnings.push(
+      `Dropped GLB chunk${dropped.length === 1 ? '' : 's'} ${Array.from(dropped).join(', ')}: ` +
+        (forGltf
+          ? 'a .gltf file has nowhere to put chunks an extension added to the GLB'
+          : 'GLB v2 cannot hold a second BIN or JSON chunk or a version 3 chunk encoding'),
+    );
+  }
   const exported = asset.glbExport(2, true);
   try {
     const unverified = exported.unverifiedExtensions();
@@ -442,6 +457,15 @@ function mergedGlb(asset: GltfAsset, warnings: string[]): Uint8Array {
       warnings.push(
         `Merged the buffers into one GLB without verifying ${unverified.join(', ')}: ` +
           'an extension this converter does not know could refer to a buffer by index',
+      );
+    }
+    const moved = exported.movedGlbChunks();
+    if (moved.length > 0) {
+      const pairs = [];
+      for (let i = 0; i + 1 < moved.length; i += 2) pairs.push(`${moved[i]} to ${moved[i + 1]}`);
+      warnings.push(
+        `Moved GLB chunk${pairs.length === 1 ? '' : 's'} ${pairs.join(', ')}: GLB v2 writes chunks ` +
+          'an extension added right after the BIN chunk, so one addressed by index now points elsewhere',
       );
     }
     return exported.bytes();

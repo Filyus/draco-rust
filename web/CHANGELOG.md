@@ -14,6 +14,14 @@ has changed in them; each package version has a section of its own.
   converter's glTF document route uses it, so a multi-buffer `.gltf` with a
   vendor extension exports as GLB with a warning naming that extension
   instead of failing. `glb(version)` still refuses such a merge.
+- `GltfAsset.glb(version)` and `glbExport` write back the chunks an extension
+  added to a source GLB instead of dropping them, and
+  `GltfAsset.dropGlbExtraChunks(all)` drops them (all of them, or those GLB v2
+  cannot hold) and returns their indices. The converter keeps them in GLB
+  output and warns, naming the chunks, when it drops any for `.gltf` output or
+  because GLB v2 cannot hold them. `GlbExport.movedGlbChunks()` lists the
+  chunks GLB v2 wrote at another index, as `[from, to, ...]`, and the
+  converter warns about them.
 - `@draco-rust/gltf/writer` `compressPrimitive` accepts `compress_splats`, which
   compresses a `POINTS` primitive declaring `KHR_gaussian_splatting` under the
   experimental nested `TEST_gaussian_splatting_compression_draco` extension

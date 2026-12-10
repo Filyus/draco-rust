@@ -74,6 +74,18 @@ impl GlbExport {
     pub fn unverified_extensions(&self) -> Vec<String> {
         self.inner.unverified_extensions.clone()
     }
+
+    /// Extra chunks of the source GLB written at another index, flattened
+    /// as `[from, to, from, to, ...]`.
+    #[wasm_bindgen(js_name = movedGlbChunks)]
+    pub fn moved_glb_chunks(&self) -> Vec<u32> {
+        let index = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+        self.inner
+            .moved_glb_chunks
+            .iter()
+            .flat_map(|&(from, to)| [index(from), index(to)])
+            .collect()
+    }
 }
 
 #[derive(Clone, Default)]
@@ -883,6 +895,19 @@ impl GltfAsset {
             .to_bytes_with_options(output, &options)
             .map(|inner| GlbExport { inner })
             .map_err(wasm_error)
+    }
+
+    /// Drops chunks of the source GLB that hold no buffer -- every one with
+    /// `all`, otherwise only those GLB v2 cannot hold -- and returns their
+    /// chunk indices. `glb` writes the others back; `.gltf` output refuses
+    /// while any remain.
+    #[wasm_bindgen(js_name = dropGlbExtraChunks)]
+    pub fn drop_glb_extra_chunks(&mut self, all: bool) -> Vec<u32> {
+        self.import
+            .retain_glb_extra_chunks(|chunk| !all && chunk.fits_glb_v2())
+            .iter()
+            .map(|chunk| u32::try_from(chunk.index).unwrap_or(u32::MAX))
+            .collect()
     }
 
     /// Strictly validates the asset with the selected glTF profile.

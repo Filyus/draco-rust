@@ -47,6 +47,8 @@ export interface GlbExport {
   bytes(): Uint8Array;
   /** Extensions merged without knowing whether they address a buffer. */
   unverifiedExtensions(): string[];
+  /** Extra chunks of the source GLB written at another index: `[from, to, ...]`. */
+  movedGlbChunks(): Uint32Array;
 }
 
 export interface GltfAsset {
@@ -60,6 +62,11 @@ export interface GltfAsset {
    * in the result instead of refusing.
    */
   glbExport(version: number, allowUnverifiedExtensions: boolean): GlbExport;
+  /**
+   * Drops chunks of the source GLB that hold no buffer (all of them, or only
+   * those GLB v2 cannot hold) and returns their chunk indices.
+   */
+  dropGlbExtraChunks(all: boolean): Uint32Array;
   json(): Uint8Array;
   minifiedJson(): Uint8Array;
   meshCount(): number;
