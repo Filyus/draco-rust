@@ -589,6 +589,29 @@ fn validation_requires_offsets_aligned_to_the_component_size() {
     validate(5121, 1, r#","byteOffset":1,"byteStride":5"#).unwrap();
 }
 
+/// A sparse accessor's values align to its component size and its indices
+/// to theirs, within their views and the views within the buffer.
+#[cfg(feature = "strict-validation")]
+#[test]
+fn validation_requires_sparse_offsets_aligned() {
+    let validate = |indices: &str, values: &str, views: &str| {
+        let json = format!(
+            r#"{{"asset":{{"version":"2.1"}},"buffers":[{{"byteLength":64}}],
+            "bufferViews":[{{"buffer":0,"byteLength":16{views}}},{{"buffer":0,"byteOffset":16,"byteLength":32}}],
+            "accessors":[{{"componentType":5130,"count":4,"type":"SCALAR",
+                "sparse":{{"count":1,"indices":{{"bufferView":0,"componentType":5125{indices}}},
+                          "values":{{"bufferView":1{values}}}}}}}]}}"#
+        );
+        Document::from_json_bytes(json.as_bytes())
+            .unwrap()
+            .validate(ValidationProfile::Gltf21Draft)
+    };
+    validate(r#","byteOffset":4"#, r#","byteOffset":8"#, "").unwrap();
+    assert!(validate(r#","byteOffset":2"#, "", "").is_err());
+    assert!(validate("", r#","byteOffset":4"#, "").is_err());
+    assert!(validate("", "", r#","byteOffset":2"#).is_err());
+}
+
 #[cfg(feature = "strict-validation")]
 #[test]
 fn draft_validation_checks_unique_ids() {
@@ -1265,6 +1288,58 @@ mod compression_tests {
         assert_eq!(offset % 8, 0, "float64 view at {offset}");
         let bytes = &import.resources.buffers[0][offset as usize..][..8];
         assert_eq!(bytes, 1.5f64.to_le_bytes());
+    }
+
+    /// Compaction renumbers accessors and buffer views; a unique ID naming
+    /// one moves with it, and one naming what compaction drops or rebuilds is
+    /// refused with the import unchanged.
+    #[test]
+    fn compression_keeps_unique_ids_naming_their_element() {
+        let input = |unique_ids: &str| {
+            format!(
+                r#"{{"asset":{{"version":"2.1"}},
+            "buffers":[{{"byteLength":64,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD4Pw=="}}],
+            "bufferViews":[{{"buffer":0,"byteLength":36,"name":"v0"}},
+                           {{"buffer":0,"byteOffset":40,"byteLength":12,"name":"v1"}},
+                           {{"buffer":0,"byteOffset":56,"byteLength":8,"name":"v2"}}],
+            "accessors":[{{"bufferView":0,"componentType":5126,"type":"VEC3","count":3,"min":[0,0,0],"max":[1,1,0]}},
+                         {{"bufferView":1,"componentType":5126,"type":"VEC3","count":1,"min":[0,0,0],"max":[0,0,0],"name":"a1"}},
+                         {{"bufferView":2,"componentType":5130,"type":"SCALAR","count":1}},
+                         {{"bufferView":2,"componentType":5130,"type":"SCALAR","count":1,"name":"a3"}}],
+            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}},
+                      {{"primitives":[{{"attributes":{{"POSITION":1,"_D":2}},"mode":0}}]}}],
+            "uniqueIds":{unique_ids}}}"#
+            )
+        };
+        let compress = |unique_ids: &str| {
+            let mut import =
+                parse(input(unique_ids).as_bytes(), ValidationProfile::Gltf21Draft).unwrap();
+            let before = import.document().as_value().clone();
+            let result = import.compress_primitive(
+                crate::MeshIndex(0),
+                0,
+                crate::CompressionOptions::default(),
+            );
+            if result.is_err() {
+                assert_eq!(import.document().as_value(), &before);
+            }
+            (import, result)
+        };
+        let (import, result) = compress(
+            r#"{"view":{"pointer":"/bufferViews/1/name"},"accessor":{"pointer":"/accessors/1"}}"#,
+        );
+        result.unwrap();
+        let document = import.document();
+        assert_eq!(document.unique_id("view").unwrap().as_str(), Some("v1"));
+        let accessor = document.unique_id("accessor").unwrap();
+        assert_eq!(
+            accessor.get("name").and_then(crate::JsonRef::as_str),
+            Some("a1")
+        );
+        for pointer in ["/accessors/3", "/buffers/0/uri", "/accessors/0/bufferView"] {
+            let (_, result) = compress(&format!(r#"{{"id":{{"pointer":"{pointer}"}}}}"#));
+            assert!(result.is_err(), "{pointer}");
+        }
     }
 
     #[test]
@@ -2679,8 +2754,8 @@ fn import_rejects_proposed_half_float_positions() {
 #[cfg(feature = "draco-encode")]
 #[test]
 fn import_materializes_sparse_accessors() {
-    let input = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":26,"uri":"mesh.bin"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":2},{"buffer":0,"byteOffset":2,"byteLength":24}],"accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,4,5],"sparse":{"count":2,"indices":{"bufferView":0,"componentType":5121},"values":{"bufferView":1}}}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]}"#;
-    let mut buffer = vec![0, 2];
+    let input = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":28,"uri":"mesh.bin"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":2},{"buffer":0,"byteOffset":4,"byteLength":24}],"accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,4,5],"sparse":{"count":2,"indices":{"bufferView":0,"componentType":5121},"values":{"bufferView":1}}}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]}"#;
+    let mut buffer = vec![0, 2, 0, 0];
     for value in [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0] {
         buffer.extend_from_slice(&value.to_le_bytes());
     }

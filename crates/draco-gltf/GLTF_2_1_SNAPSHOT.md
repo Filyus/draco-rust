@@ -59,7 +59,8 @@ and Draco keep refusing them. The draft aligns an accessor to its component
 size, eight bytes for the 64-bit types. Strict validation checks it, under
 either profile and for every component type: an accessor's `byteOffset`, its
 buffer view's `byteOffset` and the view's `byteStride` are multiples of the
-component size. Consolidating buffers into one BIN chunk starts each buffer
+component size, and so are a sparse accessor's value offsets, its index
+offsets being multiples of the index size. Consolidating buffers into one BIN chunk starts each buffer
 on eight bytes when the document has such an accessor, and Draco compression
 compacts the remaining views keeping each offset modulo eight.
 

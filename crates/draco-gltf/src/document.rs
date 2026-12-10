@@ -373,6 +373,23 @@ impl Document {
             .filter_map(|(uid, entry)| Some((uid, entry.get("pointer")?.as_str()?)))
     }
 
+    /// Refuses a document in which a glTF 2.1 unique ID names nothing, after
+    /// `action` removed what it named.
+    pub(crate) fn check_unique_ids_resolve(&self, action: &str) -> Result<()> {
+        if self.unique_ids().next().is_none() {
+            return Ok(());
+        }
+        let mut resolver = crate::json::PointerResolver::new(self.as_json());
+        for (uid, pointer) in self.unique_ids() {
+            if resolver.resolve(pointer).is_none() {
+                return Err(Error::Validation(vec![format!(
+                    "{action} removes {pointer:?}, which unique ID {uid:?} names"
+                )]));
+            }
+        }
+        Ok(())
+    }
+
     /// The element of the document that the glTF 2.1 unique ID `uid` names.
     pub fn unique_id(&self, uid: &str) -> Option<JsonRef<'_>> {
         let (_, pointer) = self.unique_ids().find(|(name, _)| *name == uid)?;
@@ -997,4 +1014,24 @@ impl<'a> PrimitiveRef<'a> {
     pub fn extension(self, name: &str) -> Option<JsonRef<'a>> {
         self.value().get("extensions")?.get(name)
     }
+}
+
+/// The element of the root array `collection` a JSON pointer leads into, and
+/// the rest of the pointer past its index: `/buffers/3/name` gives
+/// `(3, "/name")` for `buffers`. `None` for a pointer outside the array or an
+/// index [`JsonRef::pointer`] would not resolve.
+#[cfg(feature = "write")]
+pub(crate) fn pointer_into<'p>(collection: &str, pointer: &'p str) -> Option<(usize, &'p str)> {
+    let rest = pointer
+        .strip_prefix('/')?
+        .strip_prefix(collection)?
+        .strip_prefix('/')?;
+    let (digits, rest) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    if digits.is_empty()
+        || !digits.bytes().all(|byte| byte.is_ascii_digit())
+        || (digits.len() > 1 && digits.starts_with('0'))
+    {
+        return None;
+    }
+    Some((digits.parse().ok()?, rest))
 }

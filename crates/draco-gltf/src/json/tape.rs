@@ -739,7 +739,6 @@ impl Default for JsonObject<'_> {
 /// [`JsonRef::pointer`] does, indexing the members of each large object it
 /// passes through the first time, so that `n` pointers into an object of `n`
 /// members cost `O(n)` rather than the `O(n²)` of a member scan per pointer.
-#[cfg(feature = "strict-validation")]
 pub(crate) struct PointerResolver<'a> {
     root: JsonRef<'a>,
     /// Members by key, first occurrence kept as [`JsonObject::get`] finds it,
@@ -747,7 +746,6 @@ pub(crate) struct PointerResolver<'a> {
     objects: std::collections::HashMap<u32, std::collections::HashMap<&'a str, JsonRef<'a>>>,
 }
 
-#[cfg(feature = "strict-validation")]
 impl<'a> PointerResolver<'a> {
     /// Below this many members a scan is as cheap as building an index.
     const INDEXED_MEMBERS: usize = 16;
@@ -1311,7 +1309,7 @@ impl Parser<'_> {
     }
 }
 
-#[cfg(all(test, feature = "strict-validation"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

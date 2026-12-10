@@ -4,8 +4,8 @@ use std::path::Path;
 #[cfg(feature = "write")]
 use crate::container::resolve_resource_uri;
 use crate::container::{
-    parse_gltf_container_with_layout, read_extra_glb_chunks, resolve_glb_v3_buffers, GlbChunkOut,
-    GlbExtraChunk,
+    parse_gltf_container_with_layout, read_extra_glb_chunks, resolve_glb_layout_buffers,
+    GlbChunkOut, GlbExtraChunk,
 };
 use crate::json::{JsonRef, Patches, Value};
 
@@ -798,6 +798,7 @@ impl Import {
                 bytes: bytes.clone(),
             });
         }
+        document.check_unique_ids_resolve(".gltf output")?;
         Ok(GltfOutput {
             json: document.to_json_bytes()?,
             resources,
@@ -987,7 +988,7 @@ impl Import {
             if !glb_2_1 && chunk.is_some_and(|chunk| chunk != 1) {
                 return Err(Error::Extension(
                     "a glTF 2.0 document in GLB v3 keeps its buffer in chunk 1, which an extra \
-                     chunk of the source GLB occupies"
+                     chunk of the source GLB occupies; drop it with retain_glb_extra_chunks"
                         .into(),
                 ));
             }
@@ -1039,7 +1040,7 @@ impl Import {
             return Err(Error::Extension(format!(
                 "GLB v2 cannot hold chunk {} of the source GLB: it is a second BIN or \
                  JSON chunk, has a version 3 encoding, or is not a multiple of four bytes \
-                 long",
+                 long; drop it with retain_glb_extra_chunks",
                 extra.index
             )));
         }
@@ -1290,7 +1291,7 @@ impl Import {
                         if let Some(used) = entry
                             .get("pointer")
                             .and_then(Value::as_str)
-                            .and_then(pointer_into_buffer)
+                            .and_then(|pointer| crate::document::pointer_into("buffers", pointer))
                             .and_then(|(index, _)| used_buffers.get_mut(index))
                         {
                             *used = true;
@@ -1338,12 +1339,15 @@ impl Import {
                             let Some(slot) = entry.get_mut("pointer") else {
                                 continue;
                             };
-                            let moved = slot.as_str().and_then(pointer_into_buffer).and_then(
-                                |(old_index, rest)| {
+                            let moved = slot
+                                .as_str()
+                                .and_then(|pointer| {
+                                    crate::document::pointer_into("buffers", pointer)
+                                })
+                                .and_then(|(old_index, rest)| {
                                     let new_index = remap.get(old_index).copied().flatten()?;
                                     Some(format!("/buffers/{new_index}{rest}"))
-                                },
-                            );
+                                });
                             if let Some(moved) = moved {
                                 *slot = Value::String(moved);
                             }
@@ -2187,22 +2191,6 @@ fn compact_buffer_views(
     Some((moves, cursor))
 }
 
-/// The buffer a JSON pointer leads into, and the rest of the pointer past its
-/// index: `/buffers/3/name` gives `(3, "/name")`. `None` for a pointer
-/// outside `/buffers` or an index [`JsonRef::pointer`] would not resolve.
-#[cfg(feature = "write")]
-fn pointer_into_buffer(pointer: &str) -> Option<(usize, &str)> {
-    let rest = pointer.strip_prefix("/buffers/")?;
-    let (digits, rest) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-    if digits.is_empty()
-        || !digits.bytes().all(|byte| byte.is_ascii_digit())
-        || (digits.len() > 1 && digits.starts_with('0'))
-    {
-        return None;
-    }
-    Some((digits.parse().ok()?, rest))
-}
-
 /// Refuses GLB output in which a glTF 2.1 unique ID of `document` would name
 /// nothing: a buffer the merge folds into the first, or the `uri` the bytes
 /// leave for a chunk. GLB output moves no other element, so an ID that still
@@ -2212,8 +2200,9 @@ fn check_unique_ids_survive(document: &Document, json: &[u8]) -> Result<()> {
         return Ok(());
     }
     let output = crate::json::Tape::parse(json).map_err(Error::Json)?;
+    let mut resolver = crate::json::PointerResolver::new(output.root());
     for (uid, pointer) in document.unique_ids() {
-        if output.root().pointer(pointer).is_none() {
+        if resolver.resolve(pointer).is_none() {
             return Err(Error::Validation(vec![format!(
                 "GLB output removes {pointer:?}, which unique ID {uid:?} names"
             )]));
@@ -2643,37 +2632,35 @@ pub fn parse_with_options(
     if let Some(layout) = layout.as_ref() {
         reject_files_in_the_main_json_chunk(&document, &references, layout)?;
     }
-    // A 2.1 buffer in GLB v2 may name a chunk of any type, so its candidates
-    // are every chunk after the JSON, not only the BIN chunk.
-    let v2_layout = if container.format == GltfContainerFormat::GlbV2
-        && references.iter().any(|reference| reference.chunk.is_some())
-    {
-        Some(crate::container::inspect_glb(&mut std::io::Cursor::new(
-            bytes,
-        ))?)
-    } else {
-        None
+    // Every GLB resolves its buffers from the chunk layout: a 2.1 buffer may
+    // name a chunk of any type in either version, and the extra chunks are
+    // read from the same layout below.
+    let layout = match layout {
+        Some(layout) => Some(layout),
+        None if container.format.is_glb() => Some(crate::container::inspect_glb(
+            &mut std::io::Cursor::new(bytes),
+        )?),
+        None => None,
     };
     let mut buffers = if let Some(layout) = layout.as_ref() {
-        resolve_glb_v3_buffers(&references, bytes, layout, resolver, limits)?
+        resolve_glb_layout_buffers(
+            &references,
+            container.format,
+            bytes,
+            layout,
+            resolver,
+            limits,
+        )?
     } else {
-        let v2_chunks = v2_layout
-            .as_ref()
-            .map(|layout| crate::container::glb_v2_buffer_chunks(bytes, layout))
-            .transpose()?;
         resolve_gltf_buffers(
             &references,
             container.format,
-            v2_chunks.as_deref().unwrap_or(&container.bin_chunks),
+            &container.bin_chunks,
             resolver,
             limits,
         )?
     };
-    let (glb_extra_chunks, glb_chunk_kinds) = if container.format.is_glb() {
-        let layout = match layout.or(v2_layout) {
-            Some(layout) => layout,
-            None => crate::container::inspect_glb(&mut std::io::Cursor::new(bytes))?,
-        };
+    let (glb_extra_chunks, glb_chunk_kinds) = if let Some(layout) = layout {
         let resolved = buffers.iter().map(Vec::len).sum::<usize>();
         let max_total = limits
             .max_total_buffer_bytes
@@ -4584,6 +4571,65 @@ mod tests {
                 .collect::<Vec<_>>(),
             [1]
         );
+    }
+
+    /// Buffer 0 without `uri` or `chunk` reads chunk 1 only when it is BIN,
+    /// in GLB v2 as in v3, and a 2.1 buffer may name chunk 0 in either.
+    #[test]
+    fn glb_buffers_read_chunks_alike_in_both_versions() {
+        const JSON: u32 = 0x4e4f_534a;
+        for format in [GltfContainerFormat::GlbV2, GltfContainerFormat::GlbV3] {
+            let json = br#"{"asset":{"version":"2.1"},"buffers":[{"byteLength":4},{"byteLength":4,"chunk":2}]}"#;
+            let glb = crate::container::build_glb(
+                &[
+                    chunk(JSON, 0, json),
+                    chunk(XTRA, 0, b"xtra"),
+                    chunk(XTRA, 0, b"two!"),
+                ],
+                format,
+            )
+            .unwrap();
+            assert!(
+                parse(&glb, ValidationProfile::Gltf21Draft).is_err(),
+                "{format:?}"
+            );
+            let json = br#"{"asset":{"version":"2.1"},"buffers":[{"byteLength":4,"chunk":0}]}"#;
+            let glb = crate::container::build_glb(&[chunk(JSON, 0, json)], format).unwrap();
+            let import = parse(&glb, ValidationProfile::Gltf21Draft).unwrap();
+            assert_eq!(
+                import.resources.buffers,
+                [br#"{"as"#.to_vec()],
+                "{format:?}"
+            );
+        }
+    }
+
+    /// `.gltf` output moves a GLB buffer to a companion file and drops its
+    /// `chunk`, so it refuses while a unique ID names that `chunk`.
+    #[test]
+    fn gltf_output_refuses_to_drop_what_a_unique_id_names() {
+        const JSON: u32 = 0x4e4f_534a;
+        let json = |pointer: &str| {
+            format!(
+                r#"{{"asset":{{"version":"2.1"}},"buffers":[{{"byteLength":4,"chunk":1}}],
+                "uniqueIds":{{"c":{{"pointer":"{pointer}"}}}}}}"#
+            )
+        };
+        let output = |pointer: &str| {
+            let glb = crate::container::build_glb(
+                &[
+                    chunk(JSON, 0, json(pointer).as_bytes()),
+                    chunk(BIN, 0, b"data"),
+                ],
+                GltfContainerFormat::GlbV3,
+            )
+            .unwrap();
+            parse(&glb, ValidationProfile::Gltf21Draft)
+                .unwrap()
+                .to_gltf_output()
+        };
+        assert!(output("/buffers/0/chunk").is_err());
+        output("/buffers/0/byteLength").unwrap();
     }
 
     /// A packaged file may live in a JSON chunk, but not in the one that

@@ -123,6 +123,39 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
                 )]));
             }
         }
+        // Sparse values align to the component size, sparse indices to their
+        // own, both within their view and the view within its buffer.
+        let sparse = accessor.get("sparse");
+        let index_width = sparse
+            .and_then(|sparse| sparse.get("indices")?.get("componentType")?.as_u64())
+            .and_then(|component| match component {
+                5121 => Some(1),
+                5123 => Some(2),
+                5125 => Some(4),
+                _ => None,
+            });
+        for (name, width) in [("indices", index_width), ("values", Some(width))] {
+            let (Some(part), Some(width)) = (sparse.and_then(|sparse| sparse.get(name)), width)
+            else {
+                continue;
+            };
+            let view = part
+                .get("bufferView")
+                .and_then(JsonRef::as_u64)
+                .and_then(|index| usize::try_from(index).ok())
+                .and_then(|index| views?.get(index));
+            if [Some(part), view].into_iter().any(|owner| {
+                owner
+                    .and_then(|owner| owner.get("byteOffset"))
+                    .and_then(JsonRef::as_u64)
+                    .is_some_and(|value| value % width != 0)
+            }) {
+                return Err(Error::Validation(vec![format!(
+                    "sparse {name} of a {component:?} accessor have a byteOffset that is not \
+                     a multiple of {width}"
+                )]));
+            }
+        }
         let kind = accessor
             .get("type")
             .and_then(JsonRef::as_str)

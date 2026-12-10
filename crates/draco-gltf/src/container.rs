@@ -961,27 +961,6 @@ pub(crate) fn read_extra_glb_chunks(
     Ok(extras)
 }
 
-/// Every chunk of a GLB v2 `layout` after its JSON chunk, as the chunks a
-/// glTF 2.1 `buffer.chunk` may name: the draft lets it name a chunk of any
-/// type, not only the BIN chunk.
-pub(crate) fn glb_v2_buffer_chunks<'a>(
-    data: &'a [u8],
-    layout: &GlbLayout,
-) -> Result<Vec<GlbBinChunk<'a>>> {
-    layout
-        .chunks
-        .iter()
-        .enumerate()
-        .skip(1)
-        .map(|(index, &chunk)| {
-            Ok(GlbBinChunk {
-                index,
-                data: read_chunk_slice(data, chunk)?,
-            })
-        })
-        .collect()
-}
-
 fn read_chunk_slice(data: &[u8], chunk: GlbChunkDescriptor) -> Result<&[u8]> {
     if chunk.encoding != 0 {
         return Err(unsupported_chunk_encoding());
@@ -1103,42 +1082,41 @@ pub fn resolve_gltf_buffers(
     })
 }
 
-pub(crate) fn resolve_glb_v3_buffers(
+/// Resolves the buffers of a GLB from its chunk `layout`. A buffer's `chunk`
+/// may name any chunk, of any type, as glTF 2.1 allows in either container
+/// version; buffer 0 without `uri` or `chunk` reads a BIN chunk 1 behind a
+/// JSON chunk 0, as glTF 2.0 says.
+pub(crate) fn resolve_glb_layout_buffers(
     references: &[GltfBufferReference<'_>],
+    format: GltfContainerFormat,
     data: &[u8],
     layout: &GlbLayout,
     resolver: Option<&dyn ResourceResolver>,
     limits: &ResourceLimits,
 ) -> Result<Vec<Vec<u8>>> {
-    resolve_gltf_buffers_with(
-        references,
-        GltfContainerFormat::GlbV3,
-        resolver,
-        limits,
-        |index, reference| {
-            if let Some(chunk_index) = reference.chunk {
-                if reference.uri.is_some() {
-                    return Err(GltfError::InvalidGlb(format!(
-                        "Buffer {index} names both a chunk and a URI"
-                    )));
-                }
-                let chunk = layout.chunks.get(chunk_index).ok_or_else(|| {
-                    GltfError::InvalidGlb(format!(
-                        "Buffer {index} names missing GLB chunk {chunk_index}"
-                    ))
-                })?;
-                return read_chunk_slice(data, *chunk).map(Some);
+    resolve_gltf_buffers_with(references, format, resolver, limits, |index, reference| {
+        if let Some(chunk_index) = reference.chunk {
+            if reference.uri.is_some() {
+                return Err(GltfError::InvalidGlb(format!(
+                    "Buffer {index} names both a chunk and a URI"
+                )));
             }
-            if index == 0 && reference.uri.is_none() {
-                if let [json, bin, ..] = layout.chunks.as_slice() {
-                    if json.kind == GLB_CHUNK_JSON && bin.kind == GLB_CHUNK_BIN {
-                        return read_chunk_slice(data, *bin).map(Some);
-                    }
+            let chunk = layout.chunks.get(chunk_index).ok_or_else(|| {
+                GltfError::InvalidGlb(format!(
+                    "Buffer {index} names missing GLB chunk {chunk_index}"
+                ))
+            })?;
+            return read_chunk_slice(data, *chunk).map(Some);
+        }
+        if index == 0 && reference.uri.is_none() {
+            if let [json, bin, ..] = layout.chunks.as_slice() {
+                if json.kind == GLB_CHUNK_JSON && bin.kind == GLB_CHUNK_BIN {
+                    return read_chunk_slice(data, *bin).map(Some);
                 }
             }
-            Ok(None)
-        },
-    )
+        }
+        Ok(None)
+    })
 }
 
 fn resolve_gltf_buffers_with<'a>(

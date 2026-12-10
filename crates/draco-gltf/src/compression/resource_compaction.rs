@@ -145,6 +145,57 @@ pub(super) fn compact_draco_only_resources(
             crate::JsonValue::from(compacted.len()),
         )])]);
     *buffers = vec![compacted];
+    remap_unique_ids(document.as_value_mut(), &accessor_map, &view_map)
+}
+
+/// Compaction renumbers accessors and buffer views, so a glTF 2.1 unique ID
+/// naming one moves with it. One naming a dropped element, or a buffer, which
+/// compaction rebuilds as one new buffer, is refused. One naming a member
+/// Draco takes off a kept accessor, such as its `bufferView`, names nothing
+/// afterwards, and the validation that follows refuses it.
+fn remap_unique_ids(
+    root: &mut crate::JsonValue,
+    accessors: &[Option<usize>],
+    views: &[Option<usize>],
+) -> Result<()> {
+    let Some(entries) = root
+        .get_mut("uniqueIds")
+        .and_then(crate::JsonValue::as_object_mut)
+    else {
+        return Ok(());
+    };
+    for (uid, entry) in entries {
+        let Some(slot) = entry.get_mut("pointer") else {
+            continue;
+        };
+        let Some(pointer) = slot.as_str() else {
+            continue;
+        };
+        if pointer == "/buffers" || pointer.starts_with("/buffers/") {
+            return Err(Error::Validation(vec![format!(
+                "Draco-only compression rebuilds the buffers, which unique ID {uid:?} names \
+                 through {pointer:?}"
+            )]));
+        }
+        for (collection, map) in [("accessors", accessors), ("bufferViews", views)] {
+            let Some((index, rest)) = crate::document::pointer_into(collection, pointer) else {
+                continue;
+            };
+            // An index past the array named nothing before either.
+            match map.get(index) {
+                Some(Some(new_index)) => {
+                    *slot = crate::JsonValue::from(format!("/{collection}/{new_index}{rest}"));
+                }
+                Some(None) => {
+                    return Err(Error::Validation(vec![format!(
+                        "Draco-only compression drops {pointer:?}, which unique ID {uid:?} names"
+                    )]));
+                }
+                None => {}
+            }
+            break;
+        }
+    }
     Ok(())
 }
 

@@ -138,7 +138,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     after Draco compression, which kept only four.
   - Strict validation requires an accessor's `byteOffset`, its buffer view's
     `byteOffset` and the view's `byteStride` to be multiples of the
-    component size, under either profile, as glTF 2.0 and 2.1 both require.
+    component size, under either profile, as glTF 2.0 and 2.1 both require;
+    a sparse accessor's index and value offsets likewise, the indices to
+    their own component size.
   - UIDs are the keys of the root `uniqueIds` object, whose pointers are
     checked. **Breaking:** the per-object `uid()` accessors are removed in
     favour of `Document::unique_ids` and `Document::unique_id`, and the
@@ -150,7 +152,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     moves the ID's pointer with the buffers it renumbers; GLB output refuses
     when it would remove what an ID names, a buffer folded into the first or
     a `uri` whose bytes move into a chunk, instead of writing a file that
-    does not load.
+    does not load. `.gltf` output refuses likewise when an ID names the
+    `chunk` a buffer leaves for a companion file. Draco-only compression
+    moves an ID's pointer with the accessor or buffer view it renumbers, and
+    refuses one naming an element it drops or a buffer, which it rebuilds;
+    an ID used to name whatever took the old index.
   - With `asset.minVersion` `"2.1"`, the `KHR_mesh_quantization` formats
     need no extension declaration and `TEXCOORD_n` and `COLOR_n` may skip
     indices. `PackedGeometry::validate` under the draft profile allows those
@@ -163,7 +169,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - An animation channel's `path` may be any string, as the schema allows:
     an unknown one was refused, losing the asset over an animation a reader
     may skip. `pointer` still needs `KHR_animation_pointer` on the target.
-  - A glTF 2.1 buffer in GLB v2 may name a chunk of any type, as in GLB v3.
+  - A glTF 2.1 buffer in GLB v2 may name a chunk of any type, the JSON
+    chunk included, as in GLB v3, and buffer 0 without `uri` or `chunk`
+    reads chunk 1 only when it is BIN, in either version.
   - The nine-digit limit on attribute indices applies under both profiles.
   - Scene nodes, node children, skin joints and the extension lists may not
     repeat an element, under either profile, as glTF 2.0.2 also requires.
