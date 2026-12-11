@@ -20,7 +20,7 @@ dependency update.
 | Unified `files` references | Supported | URI and buffer-view payloads, `aliases` that redirect every URI of a nested file (its buffers, images and own `files`, for as long as the import lives), relative URIs read from the nested file's directory, explicit loading, quotas (embedded files included), provenance, chain-depth limits and cycle rejection. |
 | External assets | Supported | Typed references and explicit loading, with glTF MIME types checked under `strict-validation`. The caller composes scenes. |
 | Shapes | Partial validation | Typed views and root references. Strict checks cover primitive shape parameters and the mesh index, single triangle primitive, and POSITION requirements of `mesh` and `convexMesh`. Geometric convexity, non-zero volume, outward winding, and morphed shape evaluation are caller responsibilities. |
-| Bounding volumes / BVH links | Supported | `node.boundingVolume.shape` is typed and range-checked, and `rotation`, `scale` and `translation` are checked for length and numeric form. Whether a volume encloses its geometry is not checked. |
+| Bounding volumes / BVH links | Supported | `node.boundingVolume.shape` is typed and range-checked, and `rotation`, `scale` and `translation` are checked for length and finite numbers, under strict validation as a node's are. `rotation` has to be a unit quaternion: 2.1 asks for unit length within the margin of floating-point precision, read here as a squared norm within 1e-3 of one, which a quaternion written at four significant digits meets. Whether a volume encloses its geometry is not checked. |
 | UIDs | Supported | The root `uniqueIds` object: keys are non-empty and free of the reserved characters, and each `pointer` is a JSON pointer naming an existing element outside `uniqueIds`. `Document::unique_ids` lists the entries and `Document::unique_id` resolves one. Draco-only compression moves a pointer with the accessor or buffer view it renumbers and refuses one into what it drops or rebuilds: every buffer, since compaction builds one new buffer from pieces of all of them and none survives as itself, and the indices of a point cloud, which Draco does not keep and nothing replaces. Rewriting a primitive -- Fallback compression, `decompress_in_place`, `write_primitive`, or the Draco copy of an accessor -- moves an ID from an accessor nothing uses any more to its replacement, the accessor of the same attribute, and refuses the rewrite when the replacement lacks the member the ID names. An ID names a place, so a moved one may read another value there: the `count` of the new accessor, after Draco merged duplicate vertices. An accessor with no replacement -- an attribute or indices the new geometry lacks -- keeps its IDs and its data, unused but unchanged; so does every replaced accessor while the document uses an extension no handler describes, which may still hold it. GLB and `.gltf` output and meshopt materialization refuse to remove what an ID names, and materialization moves IDs into `extensionsUsed` and `extensionsRequired` with their entries. In a 2.0 document `uniqueIds` is an unknown property under either profile, as are the other 2.1 root fields. |
 | Asset thumbnail | Supported | `asset.thumbnail` is exposed and validated as an image index. Image pixel decoding is outside this crate. |
 | Single preferred scene | Supported | New assets use one preferred scene; readers retain glTF 2.0 multiple-scene compatibility. |
@@ -97,6 +97,11 @@ receives cover accessors and buffer views. Call
 `Import::materialize_meshopt_in_place` to drop the meshopt metadata and
 orphaned compressed buffers in place, after which the scene exports as plain
 uncompressed glTF/GLB or can be recompressed with Draco.
+
+Import refuses meshopt buffer views whose decoded ranges overlap. The
+extension does not forbid them, but only the later view's bytes would remain,
+and many views over one region multiply the decoding a short file can ask for
+by their number; gltfpack writes none.
 
 ## API profiles
 

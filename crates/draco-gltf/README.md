@@ -23,6 +23,13 @@ provenance. Typed views cover complete scenes, while unknown properties,
 `to_minified_json_bytes` explicitly emits whitespace-free JSON while retaining
 object order and number lexemes.
 
+A name repeated in one JSON object is kept, both members and in their order,
+and serialized as it was. Reading takes the first, through `Document` views,
+`JsonRef::get` and `Value::get` alike. JSON leaves a repeated name's meaning
+to the reader (RFC 8259) and `JSON.parse` keeps the last one, so a file that
+repeats a name may mean different things to different tools; neither parsing
+nor validation refuses it, since refusing would lose a file other tools open.
+
 A Draco-compressed point-cloud primitive can decode on several threads:
 [`ImportOptions::draco_decode_threads`] is `1` by default, and `0` takes as
 many as the machine has, up to 16. Mesh primitives decode on the calling
