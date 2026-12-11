@@ -1,12 +1,12 @@
 //! Every step on one logical CPU.
 //!
-//! The harnesses are single-threaded, and on a processor with more than one
-//! kind of core -- this machine's Ryzen AI 7 350 has full and compact ones --
-//! the scheduler is free to move that one busy thread to a slower core partway
-//! through a step. Both implementations then slow down together, so a cell's
-//! ratio survives, but its absolute figures do not, and a table that divides
-//! one column's median by the other's mixes cells taken at two speeds. Pinning
-//! keeps every cell of a run on the same core.
+//! The harnesses are single-threaded. Left to the scheduler on a processor with
+//! more than one kind of core -- the Ryzen AI 7 350 has full and compact ones --
+//! a step can slow down partway through, both implementations together, even
+//! on an idle machine. A cell's ratio survives that, but its absolute figures
+//! do not, and a table that divides one column's median by the other's mixes
+//! cells taken at two speeds. A thread held on one logical CPU keeps that
+//! core's clock for the whole step.
 //!
 //! The suite pins itself once its builds are done, so the builds keep the whole
 //! machine; the steps it starts afterwards inherit the restriction.
