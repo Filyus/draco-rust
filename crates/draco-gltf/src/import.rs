@@ -952,13 +952,7 @@ impl Import {
                 self.resources.buffers.len()
             )));
         }
-        let version_2_1 = self
-            .document()
-            .as_json()
-            .get("asset")
-            .and_then(|asset| asset.get("version"))
-            .and_then(JsonRef::as_str)
-            == Some("2.1");
+        let version_2_1 = crate::document::version_at_least_2_1(self.document().as_json());
         let glb_2_1 = format == GltfContainerFormat::GlbV3 && version_2_1;
         let extras = &self.glb_extra_chunks;
         if glb_2_1 && declared > 1 {
@@ -2846,12 +2840,7 @@ pub fn parse_with_options(
     extensions.validate(&document)?;
     // `buffer.chunk` and free GLB v2 padding are glTF 2.1; a 2.0 document's
     // `chunk` is an unknown property, ignored like any other.
-    let version_2_1 = document
-        .as_json()
-        .get("asset")
-        .and_then(|asset| asset.get("version"))
-        .and_then(JsonRef::as_str)
-        == Some("2.1");
+    let version_2_1 = crate::document::version_at_least_2_1(document.as_json());
     let placeholders = untagged_meshopt_placeholders(document.as_json());
     let mut references = Vec::new();
     for buffer in document.buffers() {
@@ -4895,6 +4884,8 @@ mod tests {
             reread.document().as_value()["buffers"][0]["chunk"].as_u64()
         };
         assert_eq!(chunk_of("2.1", ValidationProfile::Gltf21Draft), Some(1));
+        // A later minor version keeps 2.1's properties.
+        assert_eq!(chunk_of("2.2", ValidationProfile::Gltf21Draft), Some(1));
         assert_eq!(chunk_of("2.0", ValidationProfile::Gltf20), None);
     }
 

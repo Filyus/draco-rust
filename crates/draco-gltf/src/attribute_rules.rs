@@ -21,11 +21,7 @@ pub(crate) fn accessor_component_type(ty: ComponentType, version_2_1: bool) -> b
 /// Whether `asset.version` is at least 2.1.
 #[cfg(feature = "strict-validation")]
 pub(crate) fn version_2_1(root: JsonRef<'_>) -> bool {
-    root.get("asset")
-        .and_then(|asset| asset.get("version"))
-        .and_then(JsonRef::as_str)
-        .and_then(crate::document::parse_asset_version)
-        .is_some_and(|version| version >= (2, 1))
+    crate::document::version_at_least_2_1(root)
 }
 
 /// Whether `asset.minVersion` is at least 2.1, which is what turns on the

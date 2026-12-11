@@ -381,12 +381,7 @@ impl Document {
                 }
             }
         }
-        let version_2_1 = root
-            .get("asset")
-            .and_then(|asset| asset.get("version"))
-            .and_then(JsonRef::as_str)
-            .and_then(parse_asset_version)
-            .is_some_and(|version| version >= (2, 1));
+        let version_2_1 = version_at_least_2_1(root);
         for (index, view) in list("bufferViews").iter().enumerate() {
             for field in ["byteOffset", "byteStride", "byteLength"] {
                 integer(view.get(field), &|| format!("bufferViews[{index}].{field}"))?;
@@ -693,6 +688,17 @@ impl Document {
             marker: PhantomData,
         }
     }
+}
+
+/// Whether `asset.version` is 2.1 or later: the version whose properties --
+/// `buffer.chunk`, `uint64` sparse indices, free GLB v2 padding -- the
+/// document's own text uses. A later minor version keeps them.
+pub(crate) fn version_at_least_2_1(root: JsonRef<'_>) -> bool {
+    root.get("asset")
+        .and_then(|asset| asset.get("version"))
+        .and_then(JsonRef::as_str)
+        .and_then(parse_asset_version)
+        .is_some_and(|version| version >= (2, 1))
 }
 
 pub(crate) fn parse_asset_version(value: &str) -> Option<(u32, u32)> {

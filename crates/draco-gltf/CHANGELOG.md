@@ -226,6 +226,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not a non-negative integer, and a view with no `buffer` or
   `byteLength`, which the check could not reach and a writer carried out
   as it came in.
+- **`buffer.chunk` is read in every version from 2.1 on.** Import and GLB
+  output compared `asset.version` with the literal `"2.1"` while validation
+  took 2.1 and later, so a `"2.2"` document's chunk buffers were refused.
 - **A `uri`, a meshopt `fallback` tag and sparse index types are checked in
   every build.** A `uri` of a buffer, image or file that is not a string,
   and a `fallback` that is not a boolean, read as absent; `uint64` sparse
