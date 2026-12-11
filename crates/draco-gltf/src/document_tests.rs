@@ -1000,6 +1000,38 @@ fn buffer_views_end_inside_their_buffer() {
     );
 }
 
+/// A POSITION accessor's bounds are read once however many primitives share
+/// it: read per primitive, a padded lexeme costs the document its length once
+/// per primitive, quadratic in the input.
+#[cfg(feature = "strict-validation")]
+#[test]
+fn shared_position_bounds_are_read_once() {
+    // Read per use, 2000 primitives cost about 2000 parses of the padding;
+    // read once, about one. Each side is the fastest of a few runs, and the
+    // bound sits far from both.
+    let primitives = vec![r#"{"attributes":{"POSITION":0}}"#; 2_000].join(",");
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"accessors":[{{"componentType":5126,"count":1,"type":"VEC3","min":[0.{},0,0],"max":[1,1,1]}}],"meshes":[{{"primitives":[{primitives}]}}]}}"#,
+        "0".repeat(200_000)
+    );
+    let fastest = |run: &dyn Fn() -> std::time::Duration| (0..3).map(|_| run()).min().unwrap();
+    let parsed = fastest(&|| {
+        let start = std::time::Instant::now();
+        std::hint::black_box(Document::from_json_bytes(json.as_bytes()).unwrap());
+        start.elapsed()
+    });
+    let document = Document::from_json_bytes(json.as_bytes()).unwrap();
+    let validated = fastest(&|| {
+        let start = std::time::Instant::now();
+        document.validate(ValidationProfile::Gltf20).unwrap();
+        start.elapsed()
+    });
+    assert!(
+        validated < parsed * 20,
+        "{validated:?} to validate, {parsed:?} to parse"
+    );
+}
+
 /// A `uri` is a string and `uint64` sparse indices are glTF 2.1, in every
 /// build; under `strict-validation`, aliases belong to a glTF file.
 #[test]

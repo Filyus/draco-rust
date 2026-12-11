@@ -41,6 +41,19 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
         .get("accessors")
         .and_then(JsonRef::as_array)
         .unwrap_or_default();
+    // A POSITION accessor's bounds are checked once, however many primitives
+    // and morph targets share it: reading them parses every lexeme, and the
+    // input pays for a long one only once.
+    let mut position_checked = vec![false; accessors.len()];
+    let mut validate_position = |index: usize| -> Result<()> {
+        if position_checked
+            .get_mut(index)
+            .is_some_and(|checked| std::mem::replace(checked, true))
+        {
+            return Ok(());
+        }
+        validate_position_accessor(accessors, index)
+    };
     // Every reference is checked against the length of the root array it
     // points into, and a document makes thousands of references into a dozen
     // arrays, so the lengths are taken once, in one pass over the root, into
@@ -454,7 +467,7 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
                         mesh_quantization,
                     )?;
                     if semantic == "POSITION" {
-                        validate_position_accessor(accessors, index)?;
+                        validate_position(index)?;
                     }
                 }
             }
@@ -622,7 +635,7 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
                         if semantic == "POSITION" {
                             let index =
                                 index.as_u64().and_then(|index| usize::try_from(index).ok());
-                            validate_position_accessor(accessors, index.expect("found above"))?;
+                            validate_position(index.expect("found above"))?;
                         }
                     }
                 }

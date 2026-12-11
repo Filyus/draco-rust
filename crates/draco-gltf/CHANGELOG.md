@@ -227,6 +227,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not a non-negative integer, and a view with no `buffer` or
   `byteLength`, which the check could not reach and a writer carried out
   as it came in.
+- **Strict validation reads a shared POSITION accessor's bounds once.**
+  They were parsed again for every primitive and morph target using the
+  accessor, so a padded `min` cost the document its length once per
+  primitive: 2000 primitives sharing a 200 kB lexeme took 225 ms to
+  validate against 2 ms to parse.
 - **`compress_primitive` no longer copies the buffers to roll back to.**
   It cloned the whole import on every call, buffers included; it now keeps
   the document alone, since the buffers are only appended to or replaced
