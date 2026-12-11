@@ -1548,6 +1548,36 @@ mod tests {
         file
     }
 
+    /// A version 3 chunk's padding lies outside its length, so a file may
+    /// end with the gap after its last chunk, whole or in part; bytes past
+    /// that boundary would start a chunk and are refused.
+    #[test]
+    fn glb_v3_may_end_with_the_gap_after_its_last_chunk() {
+        let glb = build_glb_from_json(
+            br#"{"asset":{"version":"2.1"}}"#,
+            &[1, 2, 3],
+            GltfContainerFormat::GlbV3,
+        )
+        .unwrap();
+        // The BIN payload of three bytes leaves a gap of five to eight.
+        assert_eq!(glb.len() % 8, 3);
+        let padded = |extra: usize| {
+            let mut bytes = glb.clone();
+            bytes.resize(glb.len() + extra, 0);
+            let length = bytes.len() as u64;
+            bytes[8..16].copy_from_slice(&length.to_le_bytes());
+            bytes
+        };
+        for extra in 0..=5 {
+            let bytes = padded(extra);
+            let container = parse_gltf_container(&bytes).unwrap();
+            assert_eq!(container.bin, Some(&[1, 2, 3][..]), "{extra}");
+        }
+        for extra in 6..=12 {
+            assert!(parse_gltf_container(&padded(extra)).is_err(), "{extra}");
+        }
+    }
+
     /// Version 2 pads the JSON chunk so the chunk after it starts its
     /// payload on eight, whatever the JSON's length, and the JSON still reads.
     #[test]
