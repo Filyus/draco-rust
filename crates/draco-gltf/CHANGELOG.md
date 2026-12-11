@@ -217,6 +217,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   morph target index of that kind, and a morph target that is not an object:
   without `strict-validation` they read as zeros, an unindexed draw or a
   missing attribute.
+- **A buffer view that ends past its buffer is refused on load.** The range
+  was checked only when the view was read, so such a file loaded, and a GLB
+  written from it, its buffers end to end, gave the view the next buffer's
+  bytes. Every build checks it now, with a `byteLength` of view or buffer
+  that is not a non-negative integer.
 - **`strict-validation` follows the references it had skipped.** A
   material's texture `index`, a sparse part's `bufferView` and an
   `extensionsRequired` name missing from `extensionsUsed` were accepted;

@@ -918,6 +918,37 @@ fn strict_validation_follows_texture_and_sparse_references() {
     }
 }
 
+/// A buffer view ends inside its buffer, which every build checks: read
+/// lazily, an overrun failed only when the view was read, and a GLB written
+/// back, its buffers end to end, gave the view the next buffer's bytes.
+#[test]
+fn buffer_views_end_inside_their_buffer() {
+    let document = |view: &str| {
+        format!(
+            r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":8,"uri":"data:application/octet-stream;base64,AAAAAAAAAAA="}},{{"byteLength":8,"uri":"data:application/octet-stream;base64,AAAAAAAAAAA="}}],"bufferViews":[{{"buffer":0{view}}}]}}"#
+        )
+    };
+    for view in [r#","byteLength":8"#, r#","byteOffset":4,"byteLength":4"#] {
+        let json = document(view);
+        assert!(
+            parse(json.as_bytes(), ValidationProfile::Gltf20).is_ok(),
+            "{json}"
+        );
+    }
+    for view in [
+        r#","byteLength":9"#,
+        r#","byteOffset":4,"byteLength":5"#,
+        r#","byteOffset":18446744073709551615,"byteLength":1"#,
+        r#","byteLength":"8""#,
+    ] {
+        let json = document(view);
+        assert!(
+            parse(json.as_bytes(), ValidationProfile::Gltf20).is_err(),
+            "{json}"
+        );
+    }
+}
+
 /// A reference a reader would take as absent when it is not an index -- an
 /// accessor's or sparse part's bufferView, a primitive's indices, attribute
 /// or morph target -- is refused by the validation every build runs, so a

@@ -365,9 +365,38 @@ impl Document {
                 .and_then(JsonRef::as_array)
                 .unwrap_or_default()
         };
+        for (index, buffer) in list("buffers").iter().enumerate() {
+            integer(buffer.get("byteLength"), &|| {
+                format!("buffers[{index}].byteLength")
+            })?;
+        }
         for (index, view) in list("bufferViews").iter().enumerate() {
-            for field in ["byteOffset", "byteStride"] {
+            for field in ["byteOffset", "byteStride", "byteLength"] {
                 integer(view.get(field), &|| format!("bufferViews[{index}].{field}"))?;
+            }
+            // A view ends inside its buffer. Read lazily, an overrun is an
+            // error only when something reads the view; a GLB written back
+            // places the buffers end to end, and the view would then read the
+            // next buffer's bytes as its own.
+            let buffer = view
+                .get("buffer")
+                .and_then(JsonRef::as_u64)
+                .and_then(|buffer| usize::try_from(buffer).ok())
+                .and_then(|buffer| list("buffers").get(buffer));
+            let buffer_length = buffer
+                .and_then(|buffer| buffer.get("byteLength"))
+                .and_then(JsonRef::as_u64);
+            let end = view
+                .get("byteOffset")
+                .map_or(Some(0), JsonRef::as_u64)
+                .zip(view.get("byteLength").and_then(JsonRef::as_u64))
+                .map(|(offset, length)| offset.checked_add(length));
+            if let (Some(end), Some(buffer_length)) = (end, buffer_length) {
+                if end.is_none_or(|end| end > buffer_length) {
+                    return Err(Error::Validation(vec![format!(
+                        "bufferViews[{index}] ends past the {buffer_length} bytes of its buffer"
+                    )]));
+                }
             }
         }
         for (index, accessor) in list("accessors").iter().enumerate() {
