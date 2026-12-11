@@ -80,27 +80,24 @@ pub(crate) fn pack(values: &[u8; 16]) -> EacR11Block {
     let mut selectors = [[0u8; 16]; 4];
     for (t, &table) in TABLES.iter().enumerate() {
         let modifiers = EAC_MODIFIERS[table];
-        let (base, multiplier) = (bases[t], multipliers[t]);
+        // The eight values a texel can be restored to depend on the table
+        // alone. The reference clamps them only for extreme texels; everywhere
+        // else the comparison runs on the unclamped arithmetic, which is what
+        // makes near-black and near-white choose a different step than the
+        // clamped value would.
+        let unclamped: [i16; 8] =
+            std::array::from_fn(|step| (multipliers[t] * modifiers[step] as i32 + bases[t]) as i16);
+        let clamped = unclamped.map(|restored| restored.clamp(0, 255));
         for (texel, &value) in values.iter().enumerate() {
-            let candidate = (0..8usize)
-                .map(|step| {
-                    // The reference clamps the restored value only for
-                    // extreme texels; everywhere else the comparison runs on
-                    // the unclamped arithmetic, which is what makes near-
-                    // black and near-white choose a different step than the
-                    // clamped value would.
-                    let restored = multiplier * modifiers[step] as i32 + base;
-                    let restored = if !(7..=248).contains(&value) {
-                        restored.clamp(0, 255)
-                    } else {
-                        restored
-                    };
-                    ((restored - value as i32).unsigned_abs() << 3) | step as u32
-                })
-                .min()
-                .unwrap_or(0);
+            let levels = if (7..=248).contains(&value) {
+                &unclamped
+            } else {
+                &clamped
+            };
+            let candidate = nearest(levels, value);
             selectors[t][texel] = (candidate & 7) as u8;
-            errors[t] += (candidate >> 3).saturating_mul(candidate >> 3);
+            let error = (candidate >> 3) as u32;
+            errors[t] += error * error;
         }
     }
 
@@ -117,4 +114,62 @@ pub(crate) fn pack(values: &[u8; 16]) -> EacR11Block {
     };
     block.set_selector_bits(bits);
     block
+}
+
+/// The step whose restored value lies closest to `value`, the lowest step on
+/// a tie, as `distance << 3 | step`.
+///
+/// Every quantity fits an `i16`: a restored value lies in `-225..=480`
+/// (multiplier at most 15, modifier magnitude at most 15, base at most 255),
+/// so a distance is at most 480 and the packed key at most 3,847. Eight keys
+/// of that width are one 128-bit vector, and the minimum of signed 16-bit
+/// lanes is a baseline SSE2 instruction where 32-bit unsigned lanes are not.
+fn nearest(levels: &[i16; 8], value: u8) -> i16 {
+    let value = value as i16;
+    let keys: [i16; 8] =
+        std::array::from_fn(|step| ((levels[step] - value).abs() << 3) | step as i16);
+    keys.into_iter().fold(i16::MAX, i16::min)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The search as the reference writes it: 32-bit, unsigned keys.
+    fn nearest_unsigned(levels: &[i32; 8], value: u8) -> u32 {
+        (0..8usize)
+            .map(|step| ((levels[step] - value as i32).unsigned_abs() << 3) | step as u32)
+            .min()
+            .unwrap_or(0)
+    }
+
+    /// Every table the search uses, every multiplier and base the fit can
+    /// produce, every texel value, clamped and not.
+    #[test]
+    fn nearest_matches_the_unsigned_search_everywhere() {
+        for table in TABLES {
+            let modifiers = EAC_MODIFIERS[table];
+            for multiplier in 1..=15 {
+                for base in 0..=255 {
+                    let wide: [i32; 8] =
+                        std::array::from_fn(|step| multiplier * modifiers[step] as i32 + base);
+                    let unclamped = wide.map(|restored| restored as i16);
+                    let clamped = unclamped.map(|restored| restored.clamp(0, 255));
+                    let wide_clamped = wide.map(|restored| restored.clamp(0, 255));
+                    for value in 0..=255u8 {
+                        assert_eq!(
+                            nearest(&unclamped, value) as u32,
+                            nearest_unsigned(&wide, value),
+                            "table {table}, multiplier {multiplier}, base {base}, value {value}"
+                        );
+                        assert_eq!(
+                            nearest(&clamped, value) as u32,
+                            nearest_unsigned(&wide_clamped, value),
+                            "clamped, table {table}, multiplier {multiplier}, base {base}, value {value}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
