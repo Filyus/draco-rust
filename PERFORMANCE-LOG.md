@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-97 rounds: 60 landed, 16 diagnostic, 11 null, 8 retracted, 2 rejected.
+98 rounds: 61 landed, 16 diagnostic, 11 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -142,6 +142,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [`createDracoLoader` Against DRACOLoader, In The Browser](#createdracoloader-against-dracoloader-in-the-browser) | diagnostic | `1.33-2.01x warm, 1.03-1.10x cold` |
 | [Draco 1.5.7 vs 1.5.9 On The Same Rust Commit](#draco-157-vs-159-on-the-same-rust-commit) | diagnostic | `all output cells equal; Rust ahead in every 1.5.9 family and speed` |
 | [KD-Tree Encode: Fused Axis Scan And `dim == 3` Partition](#kd-tree-encode-fused-axis-scan-and-dim--3-partition) | landed | `-7.6% to -13.3% dim=3 encode, -2.7% dim=6 cl=6, byte-identical` |
+| [`compress_primitive` Per Call: What A Scene Pays Each Time](#compress_primitive-per-call-what-a-scene-pays-each-time) | landed | `1.3 ms of ~18 ms per call; document clone 6.1 ms + validation 2.2 ms remain` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -5925,3 +5926,37 @@ FNV-1a hashes of the encoded bitstreams matched before and after on every row):
 
 Verdict: **landed**.
 
+## `compress_primitive` Per Call: What A Scene Pays Each Time
+
+2026-12-11, AMD Ryzen AI 7 350, single-threaded `--release`, draco-gltf with
+all features. three.js's `dungeon_warkarma.glb` (8.0 MB, 798 primitives,
+860 kB of JSON), every primitive compressed in turn, as the web converter
+calls `compressPrimitive` once per primitive.
+
+`compress_primitive` cloned the whole `Import` to roll back to, so a scene
+paid for its buffers and its document once per primitive. Measured in one
+process, each component repeated 798 times beside the real loop:
+
+| Per call, repeated 798 times | Total |
+| --- | ---: |
+| `Import::clone` (document and buffers) | `5.9 s` |
+| `Document::clone` alone (a tree after the first edit) | `4.9 s` |
+| `Document::validate` | `1.7 s` |
+| all 798 compressed, Draco-only | `14.5-15.4 s` |
+| all 798 compressed, Fallback (no compaction) | `12.4 s` |
+
+The buffers were the small part: `5.9 - 4.9 = 1.0 s`, 1.3 ms a call. Only
+appends and a whole-vector replacement by compaction ever touch them, so
+`compress_primitive` now keeps the document alone, truncates the buffers on
+failure, and has compaction hand back the vector it replaced. The loop
+measured 14.5-14.9 s after against one run of 15.4 s before; that difference
+is inside the run-to-run spread of the clone row (`5.86-6.33 s`), so the
+component figure is the measurement, not the loop.
+
+What stays is per call and grows with the document: cloning the tree, about
+6.1 ms here, and validating it, about 2.2 ms, together roughly half of each
+call. Neither goes without compressing many primitives in one call -- one
+clone, one validation, one compaction -- which is an API change across
+draco-gltf and gltf-wasm, not a fix to this function.
+
+Verdict: **landed** (the buffer copy); the document cost is open.

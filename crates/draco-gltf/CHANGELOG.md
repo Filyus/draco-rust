@@ -227,6 +227,12 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not a non-negative integer, and a view with no `buffer` or
   `byteLength`, which the check could not reach and a writer carried out
   as it came in.
+- **`compress_primitive` no longer copies the buffers to roll back to.**
+  It cloned the whole import on every call, buffers included; it now keeps
+  the document alone, since the buffers are only appended to or replaced
+  whole by compaction, which hands the old vector back. Each call on an
+  8 MB scene sheds about 1.3 ms; the document clone and validation it still
+  pays are recorded in `PERFORMANCE-LOG.md`.
 - **A unique ID stays on a replaced accessor an unknown extension may
   hold.** Rewriting a primitive moved an ID to the replacement accessor
   whenever no core reference or registered extension still used the old

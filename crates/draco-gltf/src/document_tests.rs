@@ -3627,20 +3627,30 @@ mod compression_tests {
     #[test]
     fn compression_output_limit_is_atomic() {
         let input = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]}"#;
-        let mut import = parse(input, ValidationProfile::Gltf20).unwrap();
-        let before = import.document().to_json_bytes().unwrap();
-        let error = import
-            .compress_primitive(
-                crate::MeshIndex(0),
-                0,
-                crate::CompressionOptions {
-                    max_output_bytes: Some(0),
-                    ..crate::CompressionOptions::default()
-                },
-            )
-            .unwrap_err();
-        assert!(error.to_string().contains("limit"));
-        assert_eq!(import.document().to_json_bytes().unwrap(), before);
+        // Draco-only output fails in compaction; Fallback output, which
+        // keeps the source bytes, after appending its buffers, at the total.
+        for (mode, limit) in [
+            (crate::CompressionMode::DracoOnly, 0),
+            (crate::CompressionMode::Fallback, 36),
+        ] {
+            let mut import = parse(input, ValidationProfile::Gltf20).unwrap();
+            let before = import.document().to_json_bytes().unwrap();
+            let buffers = import.resources.buffers.clone();
+            let error = import
+                .compress_primitive(
+                    crate::MeshIndex(0),
+                    0,
+                    crate::CompressionOptions {
+                        mode,
+                        max_output_bytes: Some(limit),
+                        ..crate::CompressionOptions::default()
+                    },
+                )
+                .unwrap_err();
+            assert!(error.to_string().contains("limit"), "{mode:?}: {error}");
+            assert_eq!(import.document().to_json_bytes().unwrap(), before);
+            assert_eq!(import.resources.buffers, buffers, "{mode:?}");
+        }
     }
 
     /// Forcing overrides what speed alone would have picked, in both

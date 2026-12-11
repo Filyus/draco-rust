@@ -1,13 +1,16 @@
 use crate::writer::{mark_used, visit_core_accessor_refs};
 use crate::{Error, Result};
 
+/// Compacts every live buffer view into one new buffer, which it returns:
+/// `buffers` itself is only read, so a caller that fails afterwards still
+/// holds them as they were.
 pub(super) fn compact_draco_only_resources(
     document: &mut crate::Document,
-    buffers: &mut Vec<Vec<u8>>,
+    buffers: &[Vec<u8>],
     extensions: &crate::ExtensionRegistry,
     replaced: &[(usize, usize)],
     max_output_bytes: Option<usize>,
-) -> Result<()> {
+) -> Result<Vec<u8>> {
     let used_accessors = collect_used_accessors(document.as_value(), extensions, document)?;
     let accessor_map = {
         let root = document.as_value_mut();
@@ -145,9 +148,9 @@ pub(super) fn compact_draco_only_resources(
             "byteLength",
             crate::JsonValue::from(compacted.len()),
         )])]);
-    *buffers = vec![compacted];
     remap_unique_ids(document.as_value_mut(), &accessor_map, replaced, &view_map)?;
-    document.check_unique_ids_resolve("Draco-only compression")
+    document.check_unique_ids_resolve("Draco-only compression")?;
+    Ok(compacted)
 }
 
 /// Compaction renumbers accessors and buffer views, so a glTF 2.1 unique ID

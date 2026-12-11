@@ -894,14 +894,29 @@ impl Import {
         primitive: usize,
         options: CompressionOptions,
     ) -> Result<CompressionReport> {
-        let mut candidate = self.clone();
-        let report = candidate.compress_primitive_inner(mesh, primitive, options)?;
-        *self = candidate;
-        Ok(report)
+        // Only the document is kept to roll back to. The buffers are only
+        // appended to, and replaced whole by compaction, which hands the old
+        // ones back: copying them for every primitive made compressing a
+        // scene quadratic in its size.
+        let checked = self.checked.clone();
+        let declared = self.resources.buffers.len();
+        let mut replaced = None;
+        let result = self.compress_primitive_inner(&mut replaced, mesh, primitive, options);
+        if result.is_err() {
+            self.checked = checked;
+            if let Some(buffers) = replaced {
+                self.resources.buffers = buffers;
+            }
+            self.resources.buffers.truncate(declared);
+        }
+        result
     }
 
+    /// `replaced` receives the buffers compaction replaced, for the caller
+    /// to restore if a later step fails.
     fn compress_primitive_inner(
         &mut self,
+        replaced_buffers: &mut Option<Vec<Vec<u8>>>,
         mesh: crate::MeshIndex,
         primitive: usize,
         options: CompressionOptions,
@@ -1103,13 +1118,17 @@ impl Import {
         }
         self.resources.buffers.push(bytes.clone());
         if options.mode == CompressionMode::DracoOnly {
-            compact_draco_only_resources(
+            let compacted = compact_draco_only_resources(
                 self.checked.get_mut(),
-                &mut self.resources.buffers,
+                &self.resources.buffers,
                 &self.extensions,
                 &replaced,
                 options.max_output_bytes,
             )?;
+            *replaced_buffers = Some(std::mem::replace(
+                &mut self.resources.buffers,
+                vec![compacted],
+            ));
         }
         if splats {
             let reference = self
