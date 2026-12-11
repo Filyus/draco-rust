@@ -227,6 +227,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not a non-negative integer, and a view with no `buffer` or
   `byteLength`, which the check could not reach and a writer carried out
   as it came in.
+- **A glTF 2.0 document in GLB v3 whose JSON was not chunk 0 is written
+  back.** Its JSON and buffer must be chunks 0 and 1, and an extra chunk of
+  the source in either place made the write refuse. That chunk now moves
+  behind them, as GLB v2 output moves its extra chunks, and
+  `ExportOutput::moved_glb_chunks` says where it went.
 - **GLB v2 output keeps the type of a glTF 2.1 buffer's chunk.** The merged
   chunk was always written as BIN, so a buffer that named a chunk of
   another type lost it. The chunk now keeps the type the buffers named

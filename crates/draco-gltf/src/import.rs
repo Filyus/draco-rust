@@ -1016,17 +1016,32 @@ impl Import {
                 Some(1)
             };
             // A glTF 2.0 document reads its buffer from chunk 1 only when its
-            // JSON is chunk 0.
+            // JSON is chunk 0. An extra chunk of the source in either place
+            // moves behind them, as version 2 output moves it, keeping the
+            // order of the extra chunks; the output says where each went.
+            if !glb_2_1 && extras.iter().any(|extra| extra.index < 1 + bins.len()) {
+                let json = consolidated_glb_json(self.document(), &offsets, bin.len(), None)?;
+                check_unique_ids_survive(self.document(), &json)?;
+                let first = 1 + bins.len();
+                let chunks: Vec<GlbChunkOut<'_>> = std::iter::once(GlbChunkOut::json(&json))
+                    .chain(bins.iter().map(|bin| GlbChunkOut::bin(bin)))
+                    .chain(extras.iter().map(GlbChunkOut::extra))
+                    .collect();
+                let moved_glb_chunks = extras
+                    .iter()
+                    .enumerate()
+                    .map(|(position, extra)| (extra.index, first + position))
+                    .filter(|(from, to)| from != to)
+                    .collect();
+                return Ok(crate::ExportOutput {
+                    bytes: crate::container::build_glb(&chunks, format)?,
+                    unverified_extensions,
+                    moved_glb_chunks,
+                });
+            }
             let json_chunk = if glb_2_1 { self.output_json_chunk() } else { 0 };
             let placement = place_v3_bin_chunks(extras, &vec![preferred; bins.len()], json_chunk)?;
             let chunk = placement.bins.first().copied();
-            if !glb_2_1 && chunk.is_some_and(|chunk| chunk != 1) {
-                return Err(Error::Extension(
-                    "a glTF 2.0 document in GLB v3 keeps its buffer in chunk 1, which an extra \
-                     chunk of the source GLB occupies; drop it with retain_glb_extra_chunks"
-                        .into(),
-                ));
-            }
             let json = consolidated_glb_json(
                 self.document(),
                 &offsets,
@@ -4495,7 +4510,8 @@ mod tests {
             );
         }
 
-        // A glTF 2.0 document finds its buffer only at chunk 1.
+        // A glTF 2.0 document finds its buffer only at chunk 1, so an extra
+        // chunk there moves, in version 3 as in version 2.
         let blocked = crate::container::build_glb_chunks(
             br#"{"asset":{"version":"2.0"},
                 "buffers":[{"byteLength":1,"uri":"data:application/octet-stream;base64,AQ=="}]}"#,
@@ -4504,7 +4520,10 @@ mod tests {
         )
         .unwrap();
         let import = parse(&blocked, ValidationProfile::Gltf20).unwrap();
-        assert!(import.to_bytes(crate::OutputFormat::GlbV3).is_err());
+        let export = import
+            .to_bytes_with_options(crate::OutputFormat::GlbV3, &crate::ExportOptions::default())
+            .unwrap();
+        assert_eq!(export.moved_glb_chunks, [(1, 2)]);
         // Version 2 takes it, behind the BIN chunk, and says it moved.
         let export = import
             .to_bytes_with_options(crate::OutputFormat::GlbV2, &crate::ExportOptions::default())
@@ -4880,7 +4899,9 @@ mod tests {
         let reread = parse(&glb, ValidationProfile::Gltf21Draft).unwrap();
         assert_eq!(reread.resources.buffers, [vec![1, 2, 3, 4]]);
 
-        // A glTF 2.0 document finds its buffer only behind a JSON chunk 0.
+        // A glTF 2.0 document finds its buffer only behind a JSON chunk 0, so
+        // a chunk that led its JSON moves behind the buffer, as version 2
+        // output would move it, and the output says so.
         let json_2_0 = br#"{"asset":{"version":"2.0"},
             "buffers":[{"byteLength":1,"uri":"data:application/octet-stream;base64,AQ=="}]}"#;
         let source = crate::container::build_glb(
@@ -4889,7 +4910,14 @@ mod tests {
         )
         .unwrap();
         let import = parse(&source, ValidationProfile::Gltf20).unwrap();
-        assert!(import.to_bytes(crate::OutputFormat::GlbV3).is_err());
+        let output = import
+            .to_bytes_with_options(crate::OutputFormat::GlbV3, &crate::ExportOptions::default())
+            .unwrap();
+        assert_eq!(kinds(&output.bytes), [JSON, BIN, XTRA]);
+        assert_eq!(output.moved_glb_chunks, [(0, 2)]);
+        let reread = parse(&output.bytes, ValidationProfile::Gltf20).unwrap();
+        assert_eq!(reread.resources.buffers, [vec![1]]);
+        assert_eq!(reread.glb_extra_chunks()[0].data, b"lead");
     }
 
     /// glTF 2.1 buffers should name their chunk, so GLB v2 output of a 2.1

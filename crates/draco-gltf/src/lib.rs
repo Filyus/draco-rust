@@ -144,9 +144,10 @@ pub struct ExportOutput {
     pub unverified_extensions: Vec<String>,
     /// Extra chunks of the source GLB (see [`Import::glb_extra_chunks`])
     /// written at another index than they had, as `(from, to)` pairs in
-    /// chunk order. Only GLB v2 moves them, since it writes them right after
-    /// the BIN chunk; an extension that addresses its chunk by index then
-    /// points elsewhere.
+    /// chunk order. GLB v2 moves them, since it writes them right after the
+    /// BIN chunk, and so does GLB v3 output of a glTF 2.0 document, whose JSON
+    /// and buffer must be chunks 0 and 1, for one that held either place; an
+    /// extension that addresses its chunk by index then points elsewhere.
     pub moved_glb_chunks: Vec<(usize, usize)>,
 }
 
