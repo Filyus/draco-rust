@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-100 rounds: 62 landed, 17 diagnostic, 11 null, 8 retracted, 2 rejected.
+100 rounds: 63 landed, 16 diagnostic, 11 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -144,7 +144,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [KD-Tree Encode: Fused Axis Scan And `dim == 3` Partition](#kd-tree-encode-fused-axis-scan-and-dim--3-partition) | landed | `-7.6% to -13.3% dim=3 encode, -2.7% dim=6 cl=6, byte-identical` |
 | [`compress_primitive` Per Call: What A Scene Pays Each Time](#compress_primitive-per-call-what-a-scene-pays-each-time) | landed | `1.3 ms of ~18 ms per call; document clone 6.1 ms + validation 2.2 ms remain` |
 | [Point-Cloud POSITION Bounds Off The Packed Bytes](#point-cloud-position-bounds-off-the-packed-bytes) | landed | `bounds 4.8x; unquantized 200k-point encode -22%, quantized 0.5-7%` |
-| [The Whole Suite Re-Taken After The Point-Cloud Rounds](#the-whole-suite-re-taken-after-the-point-cloud-rounds) | diagnostic | `no figure moved; one sweep cell split by the boost clock` |
+| [The Whole Suite Re-Taken After The Point-Cloud Rounds](#the-whole-suite-re-taken-after-the-point-cloud-rounds) | landed (pinning) | `no ratio moved; unpinned steps slowed ~1.5x partway, now pinned to one CPU` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6030,15 +6030,51 @@ read `2.74x` against `1.73x`:
 The sweep runs speed by speed, family by family. Speed 0 and speed 1's first
 two families match the old run on both sides; from speed 1's ribbon on, both
 sides are about 1.5 times slower together, at the same point in all three
-runs. Both implementations slowing at once, in the same place, is the machine
--- most likely the laptop leaving its boost clock some seconds into a step;
-the clock itself was not logged -- not either implementation. The
-per-family ratios stayed where they were (`1.75x`, `7.9x`, `1.76x`, `1.76x`).
-The table divides the median of the C++ column by the median of the Rust
-column rather than taking the median of the ratios, and with the 12 meshes
-split between two clock states the two medians landed on different meshes.
-Absolute figures from this run are therefore not comparable with earlier
-ones past speed 1's first families; the ratios are.
+runs. The per-family ratios stayed where they were (`1.75x`, `7.9x`, `1.76x`,
+`1.76x`). The table divides the median of the C++ column by the median of the
+Rust column rather than taking the median of the ratios, and with the 12
+meshes split between two speeds the two medians landed on different meshes.
 
-Verdict: **diagnostic** -- no figure in `PERFORMANCE.md` moved, so it is
-unchanged.
+What slowed it, taken one suspect at a time with the sweep binary alone,
+`profile_seeded_mesh_sweep`, about 19 s a run:
+
+| Run | Other load | grid s5 | ribbon s1 | torus s1 | fan s5 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 2026-11-24, unpinned | -- | `118` / `60` | `378` / `248` | `433` / `251` | `1,218` / `59` |
+| suite, unpinned | none of this session's | `171` / `95` | `598` / `364` | `662` / `409` | `1,547` / `87` |
+| quiet, unpinned | 10% of 16 threads | `195` / `91` | `595` / `354` | `650` / `368` | `1,467` / `85` |
+| CPUs 0-7 | same | `176` / `87` | `522` / `351` | `662` / `372` | `1,527` / `92` |
+| CPUs 8-15 | same | `176` / `87` | `606` / `374` | `664` / `379` | `1,475` / `86` |
+| CPU 0 alone | same | `120` / `61` | `390` / `238` | `447` / `254` | `1,041` / `62` |
+
+(C++ / Rust, median `us` per 1k faces over the family's meshes, one run each;
+for the two suites, their first of three.)
+
+Parallel load is not it. While the suite ran this session only read files, and
+no other session was active. The quiet run logged every process's CPU time and
+the machine's load each second: no other process took more than 1.6 s of CPU
+over 27 s, the machine sat at 5-13%, and the slowdown reproduced at the same
+point. Restricting the thread to either half of the logical CPUs did not cure
+it; pinning it to one did. On CPU 0 the core held `253%` of base clock from
+the first second to the last, the run took 14 s instead of 19, and every cell
+came back to the 2026-11-24 figures. Which part of an unpinned run costs the
+time -- the move to a compact core, or a core the thread lands on running at a
+lower clock -- was not separated; the 2026-11-24 run was unpinned too and did
+not show it, so it is intermittent.
+
+The point clouds re-taken on CPU 0 ran about 1.45 times faster on both sides
+than the suite's unpinned step, the kd-tree ratios within `0.04x` of it; the
+sequential encode, `3.65x` unpinned, read `3.22x`, the one ratio the
+unpinned run had inflated.
+
+Change: the suite now pins itself to one logical CPU once its builds are done,
+and its steps inherit that (`62833824`; `--cpu <n>`, `--no-pin`, recorded in
+`meta.json` and stated in the report). Re-taken whole, pinned, at `62833824`:
+[`.scratch/perf-suite/2026-12-11-62833824/report.md`](.scratch/perf-suite/2026-12-11-62833824/report.md).
+Every step 14 s per sweep run, every compared output equal, all 88 sweep cells
+for Rust (`1.62x`-`19.53x` encode, `1.20x`-`2.12x` decode), the sweep summary
+`1.73x`-`3.23x` encode and `1.27x`-`2.06x` decode against 2026-11-24's
+`1.67x`-`3.14x` and `1.30x`-`2.02x`.
+
+Verdict: **landed** -- the pinning. `PERFORMANCE.md` now quotes the pinned
+sweep and point clouds, and says why the suite pins.

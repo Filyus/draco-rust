@@ -66,7 +66,12 @@ headers the bridge compiles), and when the tree has uncommitted changes unless
 `--allow-dirty` is passed. It records the dirty change count in that case. It
 builds every harness before timing any, with `DRACO_REQUIRE_CPP_BRIDGE=1`, so a
 missing bridge fails the build instead of skipping the comparisons. The
-harnesses then run one at a time. Each appends its rows to the
+harnesses then run one at a time, pinned to one logical CPU -- 0 unless
+`--cpu` names another, or none with `--no-pin`, which the report then says.
+Every harness is single-threaded; unpinned on this laptop, a step has slowed
+about 1.5 times a few seconds in, both sides together, on a quiet machine, so
+the cell ratios held while the absolute figures and the summaries built from
+them did not. Pinned to one CPU the core holds its top clock throughout. Each appends its rows to the
 file `PERF_JSONL` names, and a step that writes no rows counts as failed,
 whatever its exit status.
 
@@ -81,45 +86,47 @@ Without `ZSTD_SOURCE_DIR` the Zstd step is skipped and the report says so.
 
 Seeded synthetic sweep, position-only, 12 meshes over 4 families: `us` per
 1,000 faces, the median over the meshes of a run, then the median over three
-runs. Measured 2026-11-24 at `180b9de7` with `tools/perf-suite`, against stock
-C++ Draco 1.5.9:
+runs. Measured 2026-12-11 at `62833824` with `tools/perf-suite`, every step
+pinned to one core, against stock C++ Draco 1.5.9:
 
 | Speed | Encode C++ / Rust | Encode | Decode C++ / Rust | Decode |
 | ---: | ---: | ---: | ---: | ---: |
-| 0 | `400.8` / `239.9` | `1.67x` | `67.4` / `48.7` | `1.38x` |
-| 1 | `404.9` / `233.4` | `1.73x` | `62.3` / `43.6` | `1.43x` |
-| 2 | `161.7` / `83.5` | `1.94x` | `53.2` / `30.9` | `1.72x` |
-| 3 | `161.6` / `84.4` | `1.92x` | `46.1` / `31.1` | `1.48x` |
-| 4 | `164.7` / `81.4` | `2.02x` | `46.7` / `30.3` | `1.54x` |
-| 5 | `143.1` / `69.0` | `2.07x` | `35.9` / `26.6` | `1.35x` |
-| 6 | `142.5` / `67.4` | `2.11x` | `36.8` / `27.0` | `1.36x` |
-| 7 | `141.7` / `68.4` | `2.07x` | `36.0` / `27.8` | `1.30x` |
-| 8 | `133.7` / `62.3` | `2.15x` | `31.8` / `21.8` | `1.46x` |
-| 9 | `133.0` / `62.6` | `2.13x` | `32.4` / `22.1` | `1.46x` |
-| 10 | `35.5` / `11.3` | `3.14x` | `13.8` / `6.8` | `2.02x` |
+| 0 | `414.4` / `239.1` | `1.73x` | `66.1` / `48.9` | `1.35x` |
+| 1 | `414.9` / `223.3` | `1.86x` | `62.5` / `44.5` | `1.40x` |
+| 2 | `167.4` / `80.7` | `2.07x` | `50.8` / `34.2` | `1.49x` |
+| 3 | `168.3` / `82.3` | `2.05x` | `44.6` / `31.3` | `1.43x` |
+| 4 | `168.7` / `80.1` | `2.11x` | `45.7` / `31.9` | `1.43x` |
+| 5 | `147.7` / `69.8` | `2.12x` | `36.1` / `27.1` | `1.33x` |
+| 6 | `144.4` / `73.1` | `1.97x` | `36.5` / `26.5` | `1.38x` |
+| 7 | `148.6` / `69.9` | `2.13x` | `36.9` / `29.2` | `1.27x` |
+| 8 | `137.2` / `62.6` | `2.19x` | `32.2` / `21.6` | `1.49x` |
+| 9 | `138.5` / `63.1` | `2.19x` | `32.3` / `22.3` | `1.44x` |
+| 10 | `37.1` / `11.5` | `3.23x` | `14.1` / `6.8` | `2.06x` |
 
-On this baseline, the port is ahead at every speed: `1.67x`-`3.14x` on encode
-and `1.30x`-`2.02x` on decode, with the widest margins at speed 10. The fresh
-per-family ranges are `1.59x`-`23.86x` on encode and `1.18x`-`2.29x` on decode;
+On this baseline, the port is ahead at every speed: `1.73x`-`3.23x` on encode
+and `1.27x`-`2.06x` on decode, with the widest margins at speed 10. The
+per-family ranges are `1.62x`-`19.53x` on encode and `1.20x`-`2.12x` on decode;
 the report breaks these out by family. All 88 family/operation/speed cells
-favor Rust against 1.5.9. The named-model and real-model tables below retain
-their original measurements; current 1.5.9 results are in the linked
-full-suite report.
+favor Rust against 1.5.9. This agrees with the 2026-11-24 run at `180b9de7`
+within the run-to-run spread, cell for cell; that run's C++ build no longer
+exists, and this one is the same tag, compiler and flags. The named-model and
+real-model tables below retain their original measurements; current 1.5.9
+results are in the linked full-suite report.
 
 Point clouds, from [`point_cloud_matrix`](#point-clouds-both-operations-one-process):
 eight generated clouds, 14-bit positions, `us` per 1,000 points, the median
-over the clouds. Measured 2026-12-11 at `94a0f142` against stock C++ Draco
-1.5.9:
+over the clouds. Measured 2026-12-11 at `62833824`, pinned, against stock C++
+Draco 1.5.9:
 
 | Coder | Encode C++ / Rust | Encode | Decode C++ / Rust | Decode |
 | --- | ---: | ---: | ---: | ---: |
-| sequential, speed 5 | `173.2` / `47.5` | `3.65x` | `79.1` / `25.6` | `3.09x` |
-| kd-tree, speed 0 | `279.4` / `224.3` | `1.25x` | `86.5` / `59.0` | `1.47x` |
-| kd-tree, speed 5 | `226.8` / `176.3` | `1.29x` | `93.5` / `60.0` | `1.56x` |
-| kd-tree, speed 8 | `223.6` / `172.3` | `1.30x` | `87.4` / `58.5` | `1.49x` |
+| sequential, speed 5 | `118.6` / `37.6` | `3.15x` | `53.4` / `17.3` | `3.09x` |
+| kd-tree, speed 0 | `191.2` / `152.6` | `1.25x` | `59.0` / `41.1` | `1.43x` |
+| kd-tree, speed 5 | `154.9` / `120.7` | `1.28x` | `63.0` / `41.6` | `1.51x` |
+| kd-tree, speed 8 | `151.7` / `117.8` | `1.29x` | `59.1` / `40.9` | `1.44x` |
 
 Every one of the 32 cells favors Rust and wrote the same bytes on both sides:
-`1.18x`-`1.39x` on kd-tree encode, `1.31x`-`1.69x` on kd-tree decode.
+`1.18x`-`1.39x` on kd-tree encode, `1.28x`-`1.66x` on kd-tree decode.
 
 ## Benchmarks
 
@@ -253,24 +260,24 @@ DRACO_CPP_BUILD_DIR=... DRACO_CPP_SOURCE_DIR=.../src cargo run --release \
 ```
 
 The arguments are rounds and iterations at 200,000 points; the smaller clouds
-take ten times the iterations. Measured 2026-12-11 at `94a0f142`, Ryzen AI 7
-350, one thread, C++ Draco 1.5.9, medians of nine rounds; C++ time over Rust
-time, encode / decode, every cell byte-identical:
+take ten times the iterations. Measured 2026-12-11 at `62833824`, Ryzen AI 7
+350, pinned to one core, C++ Draco 1.5.9, medians of nine rounds; C++ time over
+Rust time, encode / decode, every cell byte-identical:
 
 | cloud | points | sequential @5 | kd-tree @0 | kd-tree @5 | kd-tree @8 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| surface, position | 20,000 | `2.78x` / `3.54x` | `1.39x` / `1.48x` | `1.34x` / `1.65x` | `1.32x` / `1.57x` |
-| surface, position | 200,000 | `3.56x` / `3.21x` | `1.33x` / `1.40x` | `1.29x` / `1.55x` | `1.31x` / `1.42x` |
-| surface, pos+rgb | 20,000 | `3.41x` / `2.94x` | `1.19x` / `1.48x` | `1.31x` / `1.55x` | `1.35x` / `1.48x` |
-| surface, pos+rgb | 200,000 | `3.43x` / `2.61x` | `1.20x` / `1.31x` | `1.26x` / `1.45x` | `1.30x` / `1.37x` |
-| volume, position | 20,000 | `3.70x` / `4.62x` | `1.31x` / `1.49x` | `1.29x` / `1.69x` | `1.30x` / `1.58x` |
-| volume, position | 200,000 | `3.88x` / `3.47x` | `1.30x` / `1.36x` | `1.27x` / `1.53x` | `1.28x` / `1.42x` |
-| volume, pos+rgb | 20,000 | `3.78x` / `3.06x` | `1.19x` / `1.54x` | `1.29x` / `1.57x` | `1.29x` / `1.55x` |
-| volume, pos+rgb | 200,000 | `3.78x` / `2.76x` | `1.18x` / `1.39x` | `1.24x` / `1.40x` | `1.25x` / `1.36x` |
+| surface, position | 20,000 | `2.79x` / `3.40x` | `1.39x` / `1.47x` | `1.32x` / `1.66x` | `1.33x` / `1.54x` |
+| surface, position | 200,000 | `3.39x` / `3.22x` | `1.36x` / `1.36x` | `1.28x` / `1.50x` | `1.30x` / `1.40x` |
+| surface, pos+rgb | 20,000 | `3.40x` / `2.87x` | `1.20x` / `1.46x` | `1.30x` / `1.50x` | `1.34x` / `1.47x` |
+| surface, pos+rgb | 200,000 | `3.33x` / `2.47x` | `1.20x` / `1.28x` | `1.27x` / `1.36x` | `1.29x` / `1.30x` |
+| volume, position | 20,000 | `3.70x` / `4.53x` | `1.32x` / `1.47x` | `1.28x` / `1.66x` | `1.28x` / `1.54x` |
+| volume, position | 200,000 | `3.76x` / `3.39x` | `1.30x` / `1.31x` | `1.27x` / `1.47x` | `1.27x` / `1.41x` |
+| volume, pos+rgb | 20,000 | `3.67x` / `3.08x` | `1.18x` / `1.52x` | `1.28x` / `1.52x` | `1.28x` / `1.48x` |
+| volume, pos+rgb | 200,000 | `3.56x` / `2.64x` | `1.19x` / `1.30x` | `1.25x` / `1.35x` | `1.28x` / `1.29x` |
 
-At 200,000 points the kd-tree encodes POSITION alone in 29-37 ms on the Rust
-side and 38-50 ms on the C++ side; the sequential coder in 7.4-7.8 ms against
-28-29 ms. The suite's report carries every cell in microseconds with its
+At 200,000 points the kd-tree encodes POSITION alone in 20-25 ms on the Rust
+side and 26-34 ms on the C++ side; the sequential coder in 5.2-5.6 ms against
+19-20 ms. The suite's report carries every cell in microseconds with its
 range.
 
 ### Real Models, Compress Then Decompress, Every Speed
