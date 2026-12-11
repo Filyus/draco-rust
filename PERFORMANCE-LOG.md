@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-99 rounds: 62 landed, 16 diagnostic, 11 null, 8 retracted, 2 rejected.
+100 rounds: 62 landed, 17 diagnostic, 11 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -144,6 +144,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [KD-Tree Encode: Fused Axis Scan And `dim == 3` Partition](#kd-tree-encode-fused-axis-scan-and-dim--3-partition) | landed | `-7.6% to -13.3% dim=3 encode, -2.7% dim=6 cl=6, byte-identical` |
 | [`compress_primitive` Per Call: What A Scene Pays Each Time](#compress_primitive-per-call-what-a-scene-pays-each-time) | landed | `1.3 ms of ~18 ms per call; document clone 6.1 ms + validation 2.2 ms remain` |
 | [Point-Cloud POSITION Bounds Off The Packed Bytes](#point-cloud-position-bounds-off-the-packed-bytes) | landed | `bounds 4.8x; unquantized 200k-point encode -22%, quantized 0.5-7%` |
+| [The Whole Suite Re-Taken After The Point-Cloud Rounds](#the-whole-suite-re-taken-after-the-point-cloud-rounds) | diagnostic | `no figure moved; one sweep cell split by the boost clock` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -5995,3 +5996,49 @@ the bounds columns are the controlled comparison, and the encode difference
 matches their difference.
 
 Verdict: **landed**.
+
+## The Whole Suite Re-Taken After The Point-Cloud Rounds
+
+2026-12-11, `0fa13ff9`, AMD Ryzen AI 7 350, Windows, rustc 1.100.0, stock C++
+Draco 1.5.9 built with MSVC 19.44.35223.0 (`/O2 /Ob2`), C zstd 1.5.6. Every step
+of
+`tools/perf-suite`, 986 rows, every compared output equal. Report:
+[`.scratch/perf-suite/2026-12-11-0fa13ff9/report.md`](.scratch/perf-suite/2026-12-11-0fa13ff9/report.md),
+against the 1.5.9 run of 2026-11-24 at `180b9de7` that the Speed Snapshot
+quotes. That run's C++ build no
+longer exists; this one is the same tag, compiler and flags, so its columns
+are a like build rather than the same binary.
+
+Taken after the kd-tree encode round and the point-cloud bounds round, to see
+whether anything moved that no headline figure was watching. Nothing did.
+Per-cell ratios agree with 2026-11-24 within the run-to-run spread everywhere:
+named models `1.62-1.95x` at speed 4 against `1.58-1.99x`, the encode/decode
+matrix, both grid bridges, the real models, KTX2 (`0.68x` and `0.89x` of the
+reference's time against `0.69x` and `0.88x`), and the point clouds against
+the run of an hour before (sequential `3.50x` / `3.16x` against `3.65x` /
+`3.09x`, kd-tree within `0.01x`). Zstd, skipped on 2026-11-24, reads `3.37x`
+C's time against the `3.2x` of 2026-10-10.
+
+One cell looked like a change and is not. The seeded sweep's speed-1 encode
+read `2.74x` against `1.73x`:
+
+| Speed 1 encode, `us`/1k faces | grid | fan | ribbon | torus |
+| --- | ---: | ---: | ---: | ---: |
+| 2026-11-24, C++ / Rust | `344` / `210` | `1,309` / `141` | `380` / `252` | `431` / `252` |
+| 2026-12-11, C++ / Rust | `363` / `208` | `1,108` / `140` | `627` / `357` | `652` / `371` |
+
+The sweep runs speed by speed, family by family. Speed 0 and speed 1's first
+two families match the old run on both sides; from speed 1's ribbon on, both
+sides are about 1.5 times slower together, at the same point in all three
+runs. Both implementations slowing at once, in the same place, is the machine
+-- most likely the laptop leaving its boost clock some seconds into a step;
+the clock itself was not logged -- not either implementation. The
+per-family ratios stayed where they were (`1.75x`, `7.9x`, `1.76x`, `1.76x`).
+The table divides the median of the C++ column by the median of the Rust
+column rather than taking the median of the ratios, and with the 12 meshes
+split between two clock states the two medians landed on different meshes.
+Absolute figures from this run are therefore not comparable with earlier
+ones past speed 1's first families; the ratios are.
+
+Verdict: **diagnostic** -- no figure in `PERFORMANCE.md` moved, so it is
+unchanged.
