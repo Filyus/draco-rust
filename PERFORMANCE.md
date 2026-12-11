@@ -109,9 +109,8 @@ per-family ranges are `1.62x`-`19.53x` on encode and `1.20x`-`2.12x` on decode;
 the report breaks these out by family. All 88 family/operation/speed cells
 favor Rust against 1.5.9. This agrees with the 2026-11-24 run at `180b9de7`
 within the run-to-run spread, cell for cell; that run's C++ build no longer
-exists, and this one is the same tag, compiler and flags. The named-model and
-real-model tables below retain their original measurements; current 1.5.9
-results are in the linked full-suite report.
+exists, and this one is the same tag, compiler and flags. Every table below
+that compares against C++ was re-taken in the same run.
 
 Point clouds, from [`point_cloud_matrix`](#point-clouds-both-operations-one-process):
 eight generated clouds, 14-bit positions, `us` per 1,000 points, the median
@@ -187,25 +186,25 @@ DRACO_CPP_BUILD_DIR=... DRACO_CPP_SOURCE_DIR=.../src cargo run --release   --man
 A model that exists only as a `.drc` reaches the sibling matrices, which take
 `.obj`, through `examples/drc_to_obj.rs`.
 
-Ryzen AI 7 350, one thread, C++ Draco 1.5.7 release, 10-bit positions,
+Ryzen AI 7 350, one thread, C++ Draco 1.5.9 release, 10-bit positions,
 medians of nine rounds of twenty, at speed 4 (EdgeBreaker) and speed 10
 (sequential). Every cell wrote byte-identical output on both sides.
 
-Measured 2026-10-10 at `57d8cb22`, speed 4:
+Measured 2026-12-11 at `62833824`, pinned to one core, speed 4:
 
 | model | faces | C++ encode | Rust encode |  | C++ decode | Rust decode |  |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| bunny | 69,451 | `28,016.0 [20,733.0..32,612.0]` | `16,488.7 [12,512.9..18,283.6]` | `1.70x` | `8,903.0 [7,224.0..9,959.0]` | `6,431.8 [5,443.1..6,955.5]` | `1.38x` |
-| lamp | 12,082 | `4,226.0 [4,111.0..4,426.0]` | `2,971.3 [2,688.7..3,056.7]` | `1.42x` | `1,949.0 [1,873.0..2,059.0]` | `1,488.9 [1,397.5..1,515.2]` | `1.31x` |
-| car | 1,744 | `998.0 [938.0..1,034.0]` | `556.5 [501.7..576.2]` | `1.79x` | `411.0 [378.0..464.0]` | `228.7 [219.2..247.9]` | `1.80x` |
+| bunny | 69,451 | `19,787.0 [19,335.0..21,145.0]` | `11,393.1 [11,201.0..12,461.5]` | `1.74x` | `6,590.0 [6,437.0..7,422.0]` | `4,346.0 [4,285.7..5,198.0]` | `1.52x` |
+| lamp | 12,082 | `2,968.0 [2,908.0..3,140.0]` | `1,889.2 [1,815.3..1,959.8]` | `1.57x` | `1,415.0 [1,369.0..1,529.0]` | `948.0 [928.1..1,034.0]` | `1.49x` |
+| car | 1,744 | `692.0 [676.0..699.0]` | `353.1 [339.0..383.6]` | `1.96x` | `289.0 [280.0..313.0]` | `157.2 [149.2..160.6]` | `1.84x` |
 
 Speed 10:
 
 | model | faces | C++ encode | Rust encode |  | C++ decode | Rust decode |  |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| bunny | 69,451 | `4,083.0 [3,696.0..4,293.0]` | `1,487.7 [1,359.8..1,677.3]` | `2.74x` | `1,767.0 [1,460.0..2,135.0]` | `638.5 [468.7..738.2]` | `2.77x` |
-| lamp | 12,082 | `620.0 [558.0..650.0]` | `252.8 [229.9..270.4]` | `2.45x` | `286.0 [270.0..309.0]` | `115.7 [107.3..125.0]` | `2.47x` |
-| car | 1,744 | `158.0 [153.0..160.0]` | `65.3 [59.8..72.6]` | `2.42x` | `70.0 [68.0..75.0]` | `31.5 [29.9..33.6]` | `2.22x` |
+| bunny | 69,451 | `3,929.0 [3,638.0..4,046.0]` | `1,337.3 [1,109.2..1,401.9]` | `2.94x` | `1,756.0 [1,463.0..1,985.0]` | `617.3 [411.9..690.0]` | `2.84x` |
+| lamp | 12,082 | `593.0 [580.0..630.0]` | `212.9 [209.7..241.8]` | `2.79x` | `268.0 [261.0..285.0]` | `107.2 [101.5..111.9]` | `2.50x` |
+| car | 1,744 | `157.0 [154.0..163.0]` | `60.0 [54.7..67.1]` | `2.62x` | `71.0 [70.0..74.0]` | `30.8 [28.2..33.3]` | `2.30x` |
 
 Microseconds. The ratios are stable across runs to within about 0.02x; the
 absolute figures are not, and are comparable only inside their own run, which
@@ -297,31 +296,32 @@ previously catalogued in this document.
 cargo test --manifest-path crates/Cargo.toml -p draco-cpp-test-bridge --test bench_real_models --release -- --nocapture
 ```
 
-Ryzen AI 7 350, one thread, C++ Draco 1.5.7 release, 10-bit positions, median
-of 21 runs (5 for the two bunny meshes, over 30k faces). Measured 2026-10-10 at
-`57d8cb22`; C++/Rust ratio, `>1x` favors Rust.
+Ryzen AI 7 350, one thread, C++ Draco 1.5.9 release, 10-bit positions, median
+of 21 runs (5 for the two bunny meshes, over 30k faces). Measured 2026-12-11 at
+`62833824`, pinned to one core; C++/Rust ratio, `>1x` favors Rust.
 
 Encode:
 
 | model | faces | @0 | @1 | @2 | @3 | @4 | @5 | @6 | @7 | @8 | @9 | @10 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Stanford bunny | 69,451 | `1.37x` | `1.32x` | `1.09x` | `1.10x` | `1.08x` | `1.15x` | `1.11x` | `1.17x` | `1.14x` | `1.17x` | `3.09x` |
-| bunny (drc) | 69,451 | `1.41x` | `1.52x` | `1.36x` | `1.36x` | `1.30x` | `1.30x` | `1.23x` | `1.23x` | `1.31x` | `1.30x` | `3.15x` |
-| car | 1,744 | `3.10x` | `3.00x` | `2.25x` | `1.94x` | `1.83x` | `1.88x` | `1.59x` | `1.48x` | `1.78x` | `1.70x` | `2.23x` |
-| lamp | 12,082 | `1.55x` | `1.68x` | `1.67x` | `1.61x` | `1.61x` | `1.57x` | `1.85x` | `1.65x` | `1.81x` | `1.77x` | `2.59x` |
+| Stanford bunny | 69,451 | `1.36x` | `1.36x` | `1.13x` | `1.12x` | `1.12x` | `1.16x` | `1.16x` | `1.22x` | `1.24x` | `1.22x` | `3.45x` |
+| bunny (drc) | 69,451 | `1.41x` | `1.49x` | `1.40x` | `1.39x` | `1.37x` | `1.36x` | `1.30x` | `1.30x` | `1.33x` | `1.36x` | `3.75x` |
+| car | 1,744 | `3.20x` | `3.73x` | `2.18x` | `1.95x` | `1.95x` | `2.21x` | `1.85x` | `1.80x` | `1.78x` | `1.15x` | `2.94x` |
+| lamp | 12,082 | `1.62x` | `1.65x` | `1.68x` | `1.69x` | `1.68x` | `1.60x` | `1.84x` | `1.86x` | `1.96x` | `1.94x` | `3.31x` |
 
 Decode:
 
 | model | faces | @0 | @1 | @2 | @3 | @4 | @5 | @6 | @7 | @8 | @9 | @10 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Stanford bunny | 69,451 | `1.20x` | `1.04x` | `1.10x` | `1.21x` | `1.23x` | `1.04x` | `1.09x` | `1.17x` | `1.01x` | `1.17x` | `2.98x` |
-| bunny (drc) | 69,451 | `1.29x` | `1.16x` | `1.38x` | `1.45x` | `1.45x` | `1.18x` | `1.33x` | `1.33x` | `1.41x` | `1.40x` | `3.12x` |
-| car | 1,744 | `1.78x` | `1.09x` | `2.22x` | `1.63x` | `1.83x` | `1.84x` | `2.25x` | `2.23x` | `2.26x` | `2.26x` | `3.07x` |
-| lamp | 12,082 | `1.23x` | `1.23x` | `1.33x` | `1.40x` | `1.34x` | `1.37x` | `1.75x` | `1.70x` | `1.77x` | `1.79x` | `2.33x` |
+| Stanford bunny | 69,451 | `1.17x` | `1.20x` | `1.23x` | `1.26x` | `1.27x` | `1.15x` | `1.17x` | `1.27x` | `1.13x` | `1.37x` | `3.05x` |
+| bunny (drc) | 69,451 | `1.23x` | `1.34x` | `1.54x` | `1.51x` | `1.53x` | `1.58x` | `1.46x` | `1.49x` | `1.58x` | `1.58x` | `3.79x` |
+| car | 1,744 | `1.90x` | `2.00x` | `3.31x` | `1.93x` | `2.07x` | `3.63x` | `2.56x` | `2.56x` | `3.76x` | `1.53x` | `2.50x` |
+| lamp | 12,082 | `1.38x` | `1.35x` | `1.47x` | `1.40x` | `1.45x` | `1.46x` | `1.92x` | `1.85x` | `2.09x` | `2.13x` | `2.73x` |
 
 Every cell favors Rust. Speed 10, the sequential coder, is the widest margin on
-every model, `2.2x`-`3.2x` both ways; at the EdgeBreaker speeds the Stanford
-bunny decodes `1.0x`-`1.2x` faster and the smaller models mostly more. Speeds
+three of the four models, `2.5x`-`3.8x` both ways; at the EdgeBreaker speeds
+the Stanford bunny decodes `1.1x`-`1.4x` faster and the smaller models mostly
+more. Speeds
 6-9 write larger files than speed 5 on three of the four models (lamp `143,412` to
 `151,701` bytes), which is the compression side of this sweep rather than its
 subject. The harness's `--nocapture` output carries every model's per-speed
@@ -344,14 +344,14 @@ from `encode_matrix`/`decode_matrix`'s interleaved-in-one-process design.
 cargo test --manifest-path crates/Cargo.toml -p draco-cpp-test-bridge --test bench_decode_cpp_vs_rust --release -- --nocapture
 ```
 
-Ryzen AI 7 350, pristine C++ Draco 1.5.7, median per-iteration over 9 batches.
-Measured 2026-10-10 at `57d8cb22`, C++/Rust speedup (`>1x` favors Rust):
+Ryzen AI 7 350, pristine C++ Draco 1.5.9, median per-iteration over 9 batches.
+Measured 2026-12-11 at `62833824`, pinned to one core, C++/Rust speedup (`>1x` favors Rust):
 
 | grid | faces | @0 | @1 | @5 | @10 | overall |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 20x20 | 722 | `1.11x` | `1.11x` | `1.33x` | `1.64x` | `1.18x` |
-| 50x50 | 4,802 | `1.20x` | `1.28x` | `1.42x` | `2.24x` | `1.31x` |
-| 100x100 | 19,602 | `1.36x` | `1.22x` | `1.46x` | `2.14x` | `1.37x` |
+| 20x20 | 722 | `1.05x` | `1.29x` | `1.44x` | `1.88x` | `1.24x` |
+| 50x50 | 4,802 | `1.34x` | `1.42x` | `1.55x` | `2.21x` | `1.45x` |
+| 100x100 | 19,602 | `1.35x` | `1.36x` | `1.51x` | `2.10x` | `1.43x` |
 
 Every cell favors Rust, and speed 10 (sequential, no EdgeBreaker) is the
 largest margin on all three sizes -- the same shape the real-model and seeded
@@ -372,12 +372,13 @@ cargo test --manifest-path crates/Cargo.toml -p draco-cpp-test-bridge --test ben
 ```
 
 Same machine and reference build, averaged over 5 iterations. Measured
-2026-10-10 at `57d8cb22`, byte-identical output on every cell:
+2026-12-11 at `62833824`, pinned to one core, byte-identical output on every
+cell:
 
 | grid | faces | @0 | @1 | @5 | @10 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 50x50 | 4,802 | `1.42x` | `1.56x` | `1.49x` | `2.22x` |
-| 100x100 | 19,602 | `1.49x` | `1.54x` | `1.40x` | `2.48x` |
+| 50x50 | 4,802 | `1.58x` | `1.64x` | `1.61x` | `2.29x` |
+| 100x100 | 19,602 | `1.59x` | `1.60x` | `1.57x` | `2.58x` |
 
 ### Decode Matrix, One Process
 
@@ -463,21 +464,21 @@ two time side by side.
 cargo test --manifest-path crates/Cargo.toml -p draco-cpp-test-bridge --test bench_encode_decode_matrix --release -- --nocapture --test-threads=1
 ```
 
-Same machine and reference build. Measured 2026-10-10 at `57d8cb22`, byte
-size and decoded point and face counts matched on every cell. C++/Rust
-speedup:
+Same machine and reference build. Measured 2026-12-11 at `62833824`, pinned
+to one core, byte size and decoded point and face counts matched on every cell.
+C++/Rust speedup:
 
 | mesh | operation | @0 | @1 | @2 | @3 | @4 | @5 | @6 | @7 | @8 | @9 | @10 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| grid 100x100 | encode | `1.52x` | `1.52x` | `1.50x` | `1.52x` | `1.55x` | `1.48x` | `1.54x` | `1.71x` | `1.70x` | `1.72x` | `2.64x` |
-| grid 100x100 | decode | `1.37x` | `1.36x` | `1.41x` | `1.41x` | `1.47x` | `1.36x` | `1.37x` | `1.32x` | `1.41x` | `1.44x` | `2.22x` |
-| sphere 24x48 | encode | `1.68x` | `1.61x` | `1.63x` | `1.60x` | `1.46x` | `1.76x` | `1.73x` | `2.03x` | `1.72x` | `1.62x` | `2.03x` |
-| sphere 24x48 | decode | `1.31x` | `1.26x` | `1.42x` | `1.43x` | `1.51x` | `1.41x` | `1.33x` | `1.37x` | `1.36x` | `1.40x` | `1.88x` |
-| cube subdiv20 | encode | `1.65x` | `1.59x` | `1.67x` | `1.75x` | `1.65x` | `1.83x` | `1.74x` | `1.92x` | `1.88x` | `1.67x` | `3.07x` |
-| cube subdiv20 | decode | `1.32x` | `1.34x` | `1.44x` | `1.48x` | `1.47x` | `1.39x` | `1.46x` | `1.40x` | `1.45x` | `1.52x` | `2.03x` |
+| grid 100x100 | encode | `1.62x` | `1.62x` | `1.53x` | `1.54x` | `1.57x` | `1.56x` | `1.64x` | `1.54x` | `1.69x` | `1.77x` | `2.79x` |
+| grid 100x100 | decode | `1.45x` | `1.38x` | `1.54x` | `1.49x` | `1.52x` | `1.41x` | `1.42x` | `1.48x` | `1.54x` | `1.58x` | `2.15x` |
+| sphere 24x48 | encode | `1.78x` | `1.75x` | `1.80x` | `1.84x` | `1.85x` | `1.91x` | `1.83x` | `1.82x` | `1.77x` | `1.83x` | `2.58x` |
+| sphere 24x48 | decode | `1.36x` | `1.39x` | `1.51x` | `1.42x` | `1.52x` | `1.46x` | `1.60x` | `1.50x` | `1.51x` | `1.46x` | `1.80x` |
+| cube subdiv20 | encode | `1.67x` | `1.73x` | `1.80x` | `1.84x` | `1.95x` | `1.94x` | `1.93x` | `1.95x` | `1.91x` | `1.94x` | `3.23x` |
+| cube subdiv20 | decode | `1.70x` | `1.43x` | `1.60x` | `1.58x` | `1.61x` | `1.51x` | `1.56x` | `1.48x` | `1.67x` | `1.54x` | `2.07x` |
 
-Encode leads by `1.5x`-`3.1x` and decode by `1.3x`-`2.2x`, widest at or near
-speed 10 on every mesh.
+Encode leads by `1.5x`-`3.2x` and decode by `1.4x`-`2.2x`, widest at speed
+10 on every mesh.
 
 ### Decode Real Files
 
@@ -599,14 +600,21 @@ was slow.
 cargo run --release --manifest-path tools/basis-cpp-oracle/Cargo.toml --example speed
 ```
 
-Where it stands, measured 2026-10-10 at `57d8cb22` on Windows, as time against
-the reference's:
+Where it stands, measured 2026-12-11 at `62833824` on Windows, pinned to one
+core, built with rustc 1.100.0, as time against the reference's:
 
 | codec | all targets | slowest target |
 | --- | ---: | ---: |
 | ETC1S | `0.68x` | ASTC, `0.81x` |
-| UASTC | `0.82x` | BC7, `0.93x` |
-| both | `0.71x` | |
+| UASTC | `0.89x` | BC7, `0.95x` |
+| both | `0.73x` | |
+
+UASTC read `0.82x` on 2026-10-10. The source did not change; the compiler did.
+The same tree built with rustc 1.99.1 and 1.100.0, run alternately on one
+core, takes 3.62 and 4.24 ms on UASTC to EAC R11 and 4.47 and 5.07 ms on
+UASTC to EAC RG11; every other target of either codec moves 2% or less, except
+UASTC to ASTC, 5% faster under 1.100.0. The reference, compiled by MSVC in
+both, holds within 1.3%.
 
 Every target is faster than the reference. The fixtures' UASTC blocks are 88%
 solid-colour, which weights the UASTC figure toward that path; how a busy
@@ -631,8 +639,9 @@ crate alone.
 ZSTD_SOURCE_DIR=<a facebook/zstd checkout> cargo run --release --manifest-path tools/zstd-bench/Cargo.toml
 ```
 
-Where it stands, measured 2026-10-10 at `57d8cb22` on Windows against zstd
-1.5.6: about `3.2x` C's time over the four fixtures (3.2 MB out). The decoder is `ruzstd`; the
+Where it stands, measured 2026-12-11 at `62833824` on Windows, pinned to one
+core, against zstd 1.5.6: `3.28x` C's time over the four fixtures (3.2 MB
+out), `1.74x`-`3.86x` per fixture. The decoder is `ruzstd`; the
 candidates measured against it, and why none was taken, are in
 `PERFORMANCE-LOG.md` under *KTX2: Zstd, And Which Decoder*.
 

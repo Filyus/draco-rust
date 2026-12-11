@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-100 rounds: 63 landed, 16 diagnostic, 11 null, 8 retracted, 2 rejected.
+101 rounds: 63 landed, 17 diagnostic, 11 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -145,6 +145,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [`compress_primitive` Per Call: What A Scene Pays Each Time](#compress_primitive-per-call-what-a-scene-pays-each-time) | landed | `1.3 ms of ~18 ms per call; document clone 6.1 ms + validation 2.2 ms remain` |
 | [Point-Cloud POSITION Bounds Off The Packed Bytes](#point-cloud-position-bounds-off-the-packed-bytes) | landed | `bounds 4.8x; unquantized 200k-point encode -22%, quantized 0.5-7%` |
 | [The Whole Suite Re-Taken After The Point-Cloud Rounds](#the-whole-suite-re-taken-after-the-point-cloud-rounds) | landed (pinning) | `no ratio moved; unpinned steps slowed ~1.5x partway, now pinned to one CPU` |
+| [KTX2 UASTC To EAC: Slower Under rustc 1.100](#ktx2-uastc-to-eac-slower-under-rustc-1100) | diagnostic | `UASTC to EAC R11 +17%, RG11 +13%, same source` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6078,3 +6079,36 @@ for Rust (`1.62x`-`19.53x` encode, `1.20x`-`2.12x` decode), the sweep summary
 
 Verdict: **landed** -- the pinning. `PERFORMANCE.md` now quotes the pinned
 sweep and point clouds, and says why the suite pins.
+
+## KTX2 UASTC To EAC: Slower Under rustc 1.100
+
+2026-12-11, `62833824`, AMD Ryzen AI 7 350, Windows, pinned to CPU 0.
+
+Re-quoting `PERFORMANCE.md` from the pinned suite run moved KTX2's UASTC
+figure from `0.82x` of the reference's time (2026-10-10, rustc 1.99.0) to
+`0.89x`; the suite had read `0.88x` since 2026-11-24, already on rustc
+1.100.0. Nearly all of it sat in two targets, EAC R11 `0.76x` to `0.92x` and
+EAC RG11 `0.75x` to `0.89x`, and on our side: our time rose while the
+reference's fell with the rest of the run. Between the two runs
+`draco-texture` changed only by a clippy commit (`4c40342a`) touching BC7 and
+ASTC, neither on the EAC path.
+
+The same tree built twice, `tools/basis-cpp-oracle --example speed`, rustc
+1.99.1 and 1.100.0 into separate target directories, run alternately (A B B A,
+twice) on CPU 0. Medians of four runs, our time:
+
+| UASTC target | rustc 1.99.1 | rustc 1.100.0 | change |
+| --- | ---: | ---: | ---: |
+| EAC R11 | `3.62 ms` | `4.24 ms` | `+17.2%` |
+| EAC RG11 | `4.47 ms` | `5.07 ms` | `+13.4%` |
+| ASTC | `2.05 ms` | `1.94 ms` | `-5.2%` |
+| all nine | `30.4 ms` | `31.7 ms` | `+4.4%` |
+
+Every other target of either codec moved 2% or less; the reference, compiled
+by MSVC in both builds, held within 1.3%, and the four runs of each build
+spread under 1% on the EAC targets. Which function the codegen diverged in was
+not looked at.
+
+Verdict: **diagnostic** -- a compiler regression on one path, not a change in
+the source. `PERFORMANCE.md` quotes `0.89x` and says why; getting
+1.99's speed back under the current compiler is left open.
