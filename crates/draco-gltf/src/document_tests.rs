@@ -44,6 +44,50 @@ impl ExtensionHandler for VendorBinaryLayout {
     }
 }
 
+/// Holds one accessor through the root extension object, as a vendor
+/// extension may: the accessor is used though no primitive names it.
+#[cfg(feature = "draco-encode")]
+struct VendorAccessorRef;
+
+#[cfg(feature = "draco-encode")]
+impl ExtensionHandler for VendorAccessorRef {
+    fn name(&self) -> &'static str {
+        "VENDOR_accessor_ref"
+    }
+    fn allows_binary_transform(&self) -> bool {
+        true
+    }
+    fn collect_binary_references(
+        &self,
+        document: &Document,
+        accessors: &mut [bool],
+        _buffer_views: &mut [bool],
+    ) -> crate::Result<()> {
+        let index = document.as_value()["extensions"][self.name()]["accessor"]
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|index| *index < accessors.len())
+            .ok_or_else(|| crate::Error::Extension("vendor accessor is invalid".into()))?;
+        accessors[index] = true;
+        Ok(())
+    }
+    fn remap_binary_references(
+        &self,
+        document: &mut Document,
+        accessors: &[Option<usize>],
+        _buffer_views: &[Option<usize>],
+    ) -> crate::Result<()> {
+        let value = &mut document.as_value_mut()["extensions"][self.name()]["accessor"];
+        let index = value
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .and_then(|index| accessors.get(index).and_then(|value| *value))
+            .ok_or_else(|| crate::Error::Extension("vendor accessor was removed".into()))?;
+        *value = crate::JsonValue::from(index);
+        Ok(())
+    }
+}
+
 #[test]
 fn document_preserves_untouched_json() {
     let bytes = br#"{"asset":{"version":"2.1"},"unknown":{"a":[1,2,3]}}"#;
@@ -2222,6 +2266,85 @@ mod compression_tests {
             .filter_map(|(uid, _)| import.document().unique_id(uid).map(|_| uid))
             .collect();
         assert_eq!(named, ["name", "tag", "uv"]);
+    }
+
+    /// A unique ID moves to a replacement accessor only as far as the
+    /// replacement has what it names: an ID naming a member the replacement
+    /// lacks refuses the rewrite, leaving the import as it was, and one
+    /// naming an accessor an extension still holds -- or may hold, having no
+    /// handler to say -- stays where it is.
+    #[test]
+    fn rewriting_a_primitive_refuses_or_keeps_ids_it_cannot_move() {
+        let input = |unique_ids: &str| {
+            format!(
+                r#"{{"asset":{{"version":"2.1"}},
+                "extensionsUsed":["VENDOR_accessor_ref"],
+                "extensions":{{"VENDOR_accessor_ref":{{"accessor":0}}}},
+                "buffers":[{{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}}],
+                "bufferViews":[{{"buffer":0,"byteLength":36}}],
+                "accessors":[{{"bufferView":0,"byteOffset":0,"componentType":5126,"type":"VEC3","count":3,"min":[0,0,0],"max":[1,1,0]}}],
+                "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],
+                "uniqueIds":{unique_ids}}}"#
+            )
+        };
+        let fallback = crate::CompressionOptions {
+            mode: crate::CompressionMode::Fallback,
+            ..crate::CompressionOptions::default()
+        };
+        let parse = |registry: &ExtensionRegistry, json: &str| {
+            crate::parse_with_options(
+                json.as_bytes(),
+                None,
+                None,
+                &crate::ResourceLimits::default(),
+                &crate::DracoDecodeOptions::default(),
+                ValidationProfile::Gltf21Draft,
+                registry,
+            )
+            .unwrap()
+        };
+        let mut registry = ExtensionRegistry::default();
+        registry.register(VendorAccessorRef).unwrap();
+
+        // Held by the extension, the accessor keeps its ID.
+        let mut held = parse(
+            &registry,
+            &input(r#"{"p":{"pointer":"/accessors/0/byteOffset"}}"#),
+        );
+        held.compress_primitive(crate::MeshIndex(0), 0, fallback)
+            .unwrap();
+        assert_eq!(
+            held.document().unique_ids().collect::<Vec<_>>(),
+            [("p", "/accessors/0/byteOffset")]
+        );
+        // Unregistered, the extension may hold it all the same, so it does.
+        let mut unknown = parse(
+            &ExtensionRegistry::default(),
+            &input(r#"{"p":{"pointer":"/accessors/0/byteOffset"}}"#),
+        );
+        unknown
+            .compress_primitive(crate::MeshIndex(0), 0, fallback)
+            .unwrap();
+        assert_eq!(
+            unknown.document().unique_ids().collect::<Vec<_>>(),
+            [("p", "/accessors/0/byteOffset")]
+        );
+
+        // Not held, it would move to a replacement with no `byteOffset`.
+        let mut registry = ExtensionRegistry::default();
+        registry.register(VendorAccessorRef).unwrap();
+        let json = input(r#"{"p":{"pointer":"/accessors/0/byteOffset"}}"#)
+            .replace(r#""accessor":0"#, r#""accessor":1"#)
+            .replace(
+                r#""max":[1,1,0]}],"#,
+                r#""max":[1,1,0]},{"bufferView":0,"componentType":5126,"type":"SCALAR","count":1}],"#,
+            );
+        let mut orphaned = parse(&registry, &json);
+        let before = orphaned.document().to_json_bytes().unwrap();
+        assert!(orphaned
+            .compress_primitive(crate::MeshIndex(0), 0, fallback)
+            .is_err());
+        assert_eq!(orphaned.document().to_json_bytes().unwrap(), before);
     }
 
     /// Compaction keeps `uint64` sparse indices on eight bytes, as glTF 2.1

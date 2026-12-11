@@ -409,7 +409,8 @@ impl Import {
     /// longer uses, and nothing else does, moves to the accessor that
     /// `replaced` it, as the accessor of the same attribute; whatever the new
     /// accessor lacks then names nothing and is refused. An accessor still
-    /// used elsewhere keeps its IDs.
+    /// used elsewhere keeps its IDs, and so does every accessor while the
+    /// document uses an extension no handler describes.
     pub(crate) fn move_unique_ids_to_replacements(
         &mut self,
         replaced: &[(usize, usize)],
@@ -419,6 +420,28 @@ impl Import {
         }
         let document = self.document();
         let root = document.as_value();
+        // An extension with no handler may hold an accessor index this crate
+        // cannot see, so a replaced accessor may still be in use: its IDs
+        // then stay with it, still naming what they named.
+        let opaque = root
+            .get("extensionsUsed")
+            .and_then(Value::as_array)
+            .is_some_and(|names| {
+                names.iter().any(|name| {
+                    name.as_str().is_none_or(|name| {
+                        !self.extensions.allows_binary_transform(name)
+                            && !matches!(
+                                name,
+                                crate::attribute_rules::MESH_QUANTIZATION
+                                    | crate::extensions::EXT_MESHOPT_COMPRESSION
+                                    | crate::extensions::KHR_MESHOPT_COMPRESSION
+                            )
+                    })
+                })
+            });
+        if opaque {
+            return document.check_unique_ids_resolve("rewriting a primitive");
+        }
         let mut used = vec![false; root["accessors"].as_array().map_or(0, <[Value]>::len)];
         visit_core_accessor_refs(root, &mut used)?;
         let mut views = vec![false; root["bufferViews"].as_array().map_or(0, <[Value]>::len)];

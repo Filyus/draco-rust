@@ -1395,15 +1395,57 @@ impl Import {
                 }
             }
             for field in ["extensionsUsed", "extensionsRequired"] {
-                if let Some(values) = root.get_mut(field).and_then(Value::as_array_mut) {
-                    values.retain(|value| {
-                        !matches!(
+                let Some(values) = root.get_mut(field).and_then(Value::as_array_mut) else {
+                    continue;
+                };
+                // Where each entry goes, so a unique ID naming one follows
+                // it; one naming a meshopt entry names nothing afterwards.
+                let mut next = 0;
+                let remap: Vec<Option<usize>> = values
+                    .iter()
+                    .map(|value| {
+                        let meshopt = matches!(
                             value.as_str(),
                             Some(EXT_MESHOPT_COMPRESSION | KHR_MESHOPT_COMPRESSION)
-                        )
-                    });
-                    if values.is_empty() {
-                        remove_json_key(root, field);
+                        );
+                        (!meshopt).then(|| {
+                            next += 1;
+                            next - 1
+                        })
+                    })
+                    .collect();
+                values.retain(|value| {
+                    !matches!(
+                        value.as_str(),
+                        Some(EXT_MESHOPT_COMPRESSION | KHR_MESHOPT_COMPRESSION)
+                    )
+                });
+                if values.is_empty() {
+                    remove_json_key(root, field);
+                }
+                if let Some(entries) = root.get_mut("uniqueIds").and_then(Value::as_object_mut) {
+                    for (uid, entry) in entries {
+                        let Some(slot) = entry.get_mut("pointer") else {
+                            continue;
+                        };
+                        let Some((index, rest)) = slot
+                            .as_str()
+                            .and_then(|pointer| crate::document::pointer_into(field, pointer))
+                        else {
+                            continue;
+                        };
+                        match remap.get(index) {
+                            Some(Some(new_index)) => {
+                                *slot = Value::String(format!("/{field}/{new_index}{rest}"));
+                            }
+                            Some(None) => {
+                                return Err(Error::Validation(vec![format!(
+                                    "materializing meshopt drops {field}[{index}], which \
+                                     unique ID {uid:?} names"
+                                )]));
+                            }
+                            None => {}
+                        }
                     }
                 }
             }
@@ -3642,6 +3684,49 @@ mod tests {
                 .as_value()
                 .get("extensionsRequired")
                 .is_none());
+        }
+    }
+
+    /// Materializing drops the meshopt entries of `extensionsUsed` and
+    /// `extensionsRequired`: a unique ID naming a later entry follows it,
+    /// and one naming a dropped entry is refused with the import unchanged.
+    #[cfg(feature = "write")]
+    #[test]
+    fn materialize_meshopt_in_place_moves_unique_ids_in_extension_lists() {
+        let encoded = meshopt_vertex_stream();
+        let import = |unique_ids: &str| {
+            let json = format!(
+                r#"{{"asset":{{"version":"2.1"}},
+                "extensionsUsed":["{EXT_MESHOPT_COMPRESSION}","KHR_mesh_quantization"],
+                "extensionsRequired":["{EXT_MESHOPT_COMPRESSION}"],
+                "buffers":[{{"byteLength":{}}},
+                           {{"byteLength":4,"extensions":{{"{EXT_MESHOPT_COMPRESSION}":{{"fallback":true}}}}}}],
+                "bufferViews":[{{"buffer":1,"byteLength":4,
+                    "extensions":{{"{EXT_MESHOPT_COMPRESSION}":{{"buffer":0,"byteOffset":0,"byteLength":{},
+                        "byteStride":4,"count":1,"mode":"ATTRIBUTES"}}}}}}],
+                "uniqueIds":{unique_ids}}}"#,
+                encoded.len(),
+                encoded.len(),
+            );
+            let glb = crate::container::build_glb_from_json(
+                json.as_bytes(),
+                &encoded,
+                GltfContainerFormat::GlbV2,
+            )
+            .unwrap();
+            parse(&glb, ValidationProfile::Gltf21Draft).unwrap()
+        };
+        let mut moved = import(r#"{"quantization":{"pointer":"/extensionsUsed/1"}}"#);
+        assert!(moved.materialize_meshopt_in_place().unwrap());
+        assert_eq!(
+            moved.document().unique_ids().collect::<Vec<_>>(),
+            [("quantization", "/extensionsUsed/0")]
+        );
+        for pointer in ["/extensionsUsed/0", "/extensionsRequired/0"] {
+            let mut dropped = import(&format!(r#"{{"meshopt":{{"pointer":"{pointer}"}}}}"#));
+            let before = dropped.document().to_json_bytes().unwrap();
+            assert!(dropped.materialize_meshopt_in_place().is_err(), "{pointer}");
+            assert_eq!(dropped.document().to_json_bytes().unwrap(), before);
         }
     }
 

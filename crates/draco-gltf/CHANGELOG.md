@@ -227,6 +227,12 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not a non-negative integer, and a view with no `buffer` or
   `byteLength`, which the check could not reach and a writer carried out
   as it came in.
+- **`materialize_meshopt_in_place` moves unique IDs in the extension
+  lists.** It drops the meshopt entries of `extensionsUsed` and
+  `extensionsRequired`, which shifted the entries after them under any ID
+  naming one, so the ID silently named a neighbour. An ID now follows its
+  entry, and one naming a dropped meshopt entry is refused with the import
+  unchanged.
 - **A rewritten primitive's accessors keep their `name`, `extras` and
   bounds.** `write_primitive`, Fallback compression and
   `decompress_in_place` built each replacement accessor from the geometry
