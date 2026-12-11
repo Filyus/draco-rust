@@ -776,6 +776,9 @@ impl Import {
                 }
             }
         }
+        // A meshopt fallback buffer the reader decodes into is written as it
+        // is, with no file: its bytes are the decoder's to produce.
+        let derived = untagged_meshopt_placeholders(root);
         let mut document = self.document().clone();
         let mut resources: Vec<GltfResource> = Vec::new();
         // The resource each written file went to, by the file a URI names
@@ -793,6 +796,12 @@ impl Import {
         };
         for (index, (buffer, bytes)) in buffers.iter_mut().zip(&self.resources.buffers).enumerate()
         {
+            if derived.get(index).copied().unwrap_or(false) {
+                if let Some(entries) = buffer.as_object_mut() {
+                    entries.retain(|(key, _)| key != "chunk");
+                }
+                continue;
+            }
             let uri = buffer.get("uri").and_then(Value::as_str).map(str::to_owned);
             // A buffer reads a prefix of its file, so one file serves two
             // buffers when the bytes of one begin the other's; it then holds
@@ -956,6 +965,12 @@ impl Import {
         let glb_2_1 = format == GltfContainerFormat::GlbV3 && version_2_1;
         let extras = &self.glb_extra_chunks;
         if glb_2_1 && declared > 1 {
+            // Buffer 0 without a chunk would read chunk 1, so it keeps one.
+            let mut derived = self.meshopt_derived_buffers(declared);
+            if let Some(first) = derived.first_mut() {
+                *first = false;
+            }
+            let derived = |index: usize| derived.get(index).copied().unwrap_or(false);
             let preferred: Vec<Option<usize>> = self
                 .document()
                 .buffers()
@@ -968,15 +983,27 @@ impl Import {
                         .and_then(|chunk| usize::try_from(chunk).ok())
                 })
                 .collect();
-            let placement = place_v3_bin_chunks(extras, &preferred, self.output_json_chunk())?;
-            let json = chunked_glb_json(self.document(), &self.resources.buffers, &placement.bins)?;
+            let stored: Vec<Option<usize>> = preferred
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !derived(*index))
+                .map(|(_, preferred)| *preferred)
+                .collect();
+            let placement = place_v3_bin_chunks(extras, &stored, self.output_json_chunk())?;
+            let mut placed = placement.bins.iter().copied();
+            let chunks: Vec<Option<usize>> = (0..declared)
+                .map(|index| if derived(index) { None } else { placed.next() })
+                .collect();
+            let json = chunked_glb_json(self.document(), &self.resources.buffers, &chunks)?;
             check_unique_ids_survive(self.document(), &json)?;
             let bins: Vec<GlbChunkOut<'_>> = self
                 .document()
                 .buffers()
                 .into_iter()
                 .zip(&self.resources.buffers)
-                .map(|(buffer, bytes)| {
+                .enumerate()
+                .filter(|(index, _)| !derived(*index))
+                .map(|(_, (buffer, bytes))| {
                     GlbChunkOut::buffer(self.buffer_chunk_kind(buffer.value(), bytes), bytes)
                 })
                 .collect();
@@ -996,7 +1023,8 @@ impl Import {
         } else {
             Vec::new()
         };
-        let (offsets, bin) = self.consolidated_glb_bin()?;
+        let derived = self.meshopt_derived_buffers(declared);
+        let (offsets, bin) = self.consolidated_glb_bin(&derived)?;
         // A declared buffer needs its chunk even when it is empty: buffer 0
         // without one is read from chunk 1 and fails to load where it is
         // missing.
@@ -1020,7 +1048,8 @@ impl Import {
             // moves behind them, as version 2 output moves it, keeping the
             // order of the extra chunks; the output says where each went.
             if !glb_2_1 && extras.iter().any(|extra| extra.index < 1 + bins.len()) {
-                let json = consolidated_glb_json(self.document(), &offsets, bin.len(), None)?;
+                let json =
+                    consolidated_glb_json(self.document(), &offsets, &derived, bin.len(), None)?;
                 check_unique_ids_survive(self.document(), &json)?;
                 let first = 1 + bins.len();
                 let chunks: Vec<GlbChunkOut<'_>> = std::iter::once(GlbChunkOut::json(&json))
@@ -1045,6 +1074,7 @@ impl Import {
             let json = consolidated_glb_json(
                 self.document(),
                 &offsets,
+                &derived,
                 bin.len(),
                 chunk.filter(|_| glb_2_1),
             )?;
@@ -1120,6 +1150,7 @@ impl Import {
         let json = consolidated_glb_json(
             self.document(),
             &offsets,
+            &derived,
             bin.len(),
             (version_2_1 && !bins.is_empty()).then_some(1),
         )?;
@@ -1143,15 +1174,39 @@ impl Import {
         })
     }
 
+    /// The buffers a merge leaves out of the BIN chunk: meshopt fallback
+    /// buffers a reader fills by decoding, whose bytes nothing reads. Only a
+    /// merge of more than one buffer leaves any out, and none while a unique
+    /// ID names a buffer, which a new buffer index would leave naming
+    /// another.
+    fn meshopt_derived_buffers(&self, declared: usize) -> Vec<bool> {
+        let root = self.document().as_json();
+        let ids_name_buffers = self
+            .document()
+            .unique_ids()
+            .any(|(_, pointer)| pointer.starts_with("/buffers"));
+        if declared < 2 || ids_name_buffers {
+            return Vec::new();
+        }
+        untagged_meshopt_placeholders(root)
+    }
+
     /// Concatenates the resolved buffers and says where each one starts: on
     /// eight bytes, the widest alignment glTF 2.1 asks of a component, so
     /// every view keeps the alignment it had in its own buffer -- also one
     /// only an extension reads, whose components the document does not name.
-    fn consolidated_glb_bin(&self) -> Result<(Vec<usize>, Vec<u8>)> {
+    ///
+    /// A buffer `derived` marks is left out, its offset zero: it keeps a
+    /// buffer of its own, which holds no bytes.
+    fn consolidated_glb_bin(&self, derived: &[bool]) -> Result<(Vec<usize>, Vec<u8>)> {
         let align = 8;
         let mut offsets = Vec::with_capacity(self.resources.buffers.len());
         let mut bin = Vec::new();
-        for resource in &self.resources.buffers {
+        for (index, resource) in self.resources.buffers.iter().enumerate() {
+            if derived.get(index).copied().unwrap_or(false) {
+                offsets.push(0);
+                continue;
+            }
             while !bin.len().is_multiple_of(align) {
                 bin.push(0);
             }
@@ -1896,11 +1951,28 @@ impl Import {
 fn consolidated_glb_json(
     document: &Document,
     offsets: &[usize],
+    derived: &[bool],
     bin_len: usize,
     explicit_chunk: Option<usize>,
 ) -> Result<Vec<u8>> {
     let root = document.as_json();
     let mut patches = Patches::default();
+    // Where each declared buffer lands: a stored one inside buffer 0 at its
+    // offset, a derived one in a buffer of its own after it.
+    let mut kept = 0;
+    let targets: Vec<(usize, usize)> = offsets
+        .iter()
+        .enumerate()
+        .map(|(index, &offset)| {
+            if derived.get(index).copied().unwrap_or(false) {
+                kept += 1;
+                (kept, 0)
+            } else {
+                (0, offset)
+            }
+        })
+        .collect();
+    let offsets = &targets[..];
     if let Some(views) = root.get("bufferViews").and_then(JsonRef::as_array) {
         for (index, view) in views.iter().enumerate() {
             // The compressed range of a meshopt view names its own buffer,
@@ -1926,7 +1998,31 @@ fn consolidated_glb_json(
         .and_then(JsonRef::as_array)
         .filter(|buffers| buffers.len() == 1)
         .and_then(|buffers| buffers.get(0));
-    if let Some(buffer) = single_buffer {
+    if kept > 0 {
+        // The derived buffers keep their own objects -- the meshopt
+        // `fallback` tag a reader decodes into them included -- without the
+        // `uri` or `chunk` that would store bytes nobody reads.
+        let mut buffers = vec![Value::object([("byteLength", Value::from(bin_len))])];
+        if let Some(chunk) = explicit_chunk {
+            buffers[0]["chunk"] = Value::from(chunk);
+        }
+        for (buffer, _) in existing_buffers
+            .and_then(JsonRef::as_array)
+            .unwrap_or_default()
+            .iter()
+            .zip(derived)
+            .filter(|(_, derived)| **derived)
+        {
+            let mut output = buffer.to_value();
+            if let Some(members) = output.as_object_mut() {
+                members.retain(|(name, _)| !matches!(name.as_str(), "uri" | "chunk"));
+            }
+            buffers.push(output);
+        }
+        if let Some(value) = existing_buffers {
+            patches.replace(value, Value::Array(buffers).to_vec());
+        }
+    } else if let Some(buffer) = single_buffer {
         let mut output = buffer.to_value();
         if let Some(members) = output.as_object_mut() {
             members.retain(|(name, _)| !matches!(name.as_str(), "uri" | "chunk" | "byteLength"));
@@ -2035,7 +2131,13 @@ fn place_v3_bin_chunks(
 /// written at; its name, extras and extensions stay. No index moves, so
 /// buffer views, meshopt ranges and any extension keep addressing what they
 /// addressed.
-fn chunked_glb_json(document: &Document, buffers: &[Vec<u8>], chunks: &[usize]) -> Result<Vec<u8>> {
+/// `chunks` holds each buffer's chunk, or `None` for a derived meshopt
+/// fallback buffer, which keeps no chunk and no URI.
+fn chunked_glb_json(
+    document: &Document,
+    buffers: &[Vec<u8>],
+    chunks: &[Option<usize>],
+) -> Result<Vec<u8>> {
     let root = document.as_json();
     let declared = root
         .get("buffers")
@@ -2049,7 +2151,9 @@ fn chunked_glb_json(document: &Document, buffers: &[Vec<u8>], chunks: &[usize]) 
             .ok_or_else(|| Error::Validation(vec![format!("buffers[{index}] is not an object")]))?;
         members.retain(|(name, _)| !matches!(name.as_str(), "uri" | "chunk" | "byteLength"));
         output["byteLength"] = Value::from(bytes.len());
-        output["chunk"] = Value::from(chunk);
+        if let Some(chunk) = chunk {
+            output["chunk"] = Value::from(chunk);
+        }
         patches.replace(buffer, output.to_vec());
     }
     let mut json = Vec::new();
@@ -2066,7 +2170,7 @@ fn chunked_glb_json(document: &Document, buffers: &[Vec<u8>], chunks: &[usize]) 
 /// which is where assigning it on a tree would put it.
 fn rebase_buffer_reference(
     value: JsonRef<'_>,
-    offsets: &[usize],
+    offsets: &[(usize, usize)],
     label: &str,
     patches: &mut Patches,
 ) -> Result<()> {
@@ -2075,7 +2179,7 @@ fn rebase_buffer_reference(
         .and_then(JsonRef::as_u64)
         .and_then(|value| usize::try_from(value).ok())
         .ok_or_else(|| Error::Validation(vec![format!("{label}.buffer is not a valid index")]))?;
-    let prefix = *offsets.get(buffer).ok_or_else(|| {
+    let (target, prefix) = *offsets.get(buffer).ok_or_else(|| {
         Error::Validation(vec![format!(
             "{label}.buffer references missing buffer {buffer}"
         )])
@@ -2087,7 +2191,7 @@ fn rebase_buffer_reference(
         .and_then(|offset| prefix.checked_add(offset))
         .ok_or_else(|| Error::ResourceLimit(format!("{label} byteOffset overflow")))?;
     if let Some(field) = field {
-        patches.replace(field, b"0".to_vec());
+        patches.replace(field, target.to_string().into_bytes());
     }
     match declared {
         Some(declared) => patches.replace(declared, offset.to_string().into_bytes()),
@@ -2481,8 +2585,9 @@ fn can_compact_buffers_safely(root: JsonRef<'_>, registry: &ExtensionRegistry) -
 /// rebases `bufferViews[*].buffer` plus `{EXT,KHR}_meshopt_compression.buffer`,
 /// so extensions that refer only to those stable indices can be preserved.
 /// Extensions attached to a buffer object would lose that object during the
-/// merge. The meshopt fallback marker can be dropped because the BIN chunk
-/// stores both the compressed and the fallback data.
+/// merge. A meshopt fallback buffer whose bytes a reader decodes keeps its
+/// own object, and with it the marker, while one that stores bytes is merged
+/// and the marker dropped, since the BIN chunk then stores those bytes.
 ///
 /// Those two refusals, and an animation pointer into `/buffers`, stand in
 /// every mode: each is a loss the merge would certainly cause. An extension
@@ -3090,7 +3195,7 @@ mod tests {
         for source in documents {
             let document = Document::from_json_bytes(source.as_bytes()).unwrap();
             let tree = consolidated_glb_json_on_a_tree(&document, &offsets, 5000).unwrap();
-            let tape = consolidated_glb_json(&document, &offsets, 5000, None).unwrap();
+            let tape = consolidated_glb_json(&document, &offsets, &[], 5000, None).unwrap();
             assert_eq!(
                 String::from_utf8_lossy(&tape),
                 String::from_utf8_lossy(&tree),
@@ -3344,9 +3449,10 @@ mod tests {
         assert_eq!(import.resources.buffers[1], vec![1, 2, 3, 4]);
     }
 
-    /// GLB output merges every declared buffer into one binary chunk, so a
+    /// GLB output merges the stored buffers into one binary chunk, so a
     /// compressed range that does not start the chunk only survives when the
-    /// extension's own offsets are rebased along with the buffer view's.
+    /// extension's own offsets are rebased along with the buffer view's; the
+    /// fallback buffer it decodes into stays a buffer of its own.
     #[test]
     fn glb_output_rebases_a_meshopt_source_buffer_that_is_not_first() {
         let stream = meshopt_vertex_stream();
@@ -3374,11 +3480,53 @@ mod tests {
         let glb = import.to_bytes(crate::OutputFormat::GlbV2).unwrap();
         let reimported = parse(&glb, ValidationProfile::Gltf20).unwrap();
 
+        // The fallback buffer, which the reader decodes into, keeps a buffer
+        // of its own and stores nothing; the BIN chunk holds the stream alone.
         assert_eq!(
-            &reimported.resources.buffers[0][..4],
-            &[1, 2, 3, 4],
-            "the consolidated buffer must still decode to the same vertex"
+            reimported.resources.buffers[1],
+            [1, 2, 3, 4],
+            "the fallback buffer must still decode to the same vertex"
         );
+        assert_eq!(reimported.resources.buffers[0], stream);
+        let fallback = &reimported.document().as_value()["buffers"][1];
+        assert!(fallback.get("uri").is_none());
+        assert_eq!(
+            fallback["extensions"]["EXT_meshopt_compression"]["fallback"],
+            Value::Bool(true)
+        );
+    }
+
+    /// GLB v3 output of a glTF 2.1 document gives each stored buffer a chunk
+    /// and a meshopt fallback buffer none, since the reader decodes it.
+    #[test]
+    fn glb_v3_stores_no_meshopt_fallback_buffer() {
+        let stream = meshopt_vertex_stream();
+        let uri: String = stream.iter().map(|byte| format!("%{byte:02X}")).collect();
+        let json = format!(
+            r#"{{"asset":{{"version":"2.1"}},
+            "extensionsUsed":["EXT_meshopt_compression"],
+            "extensionsRequired":["EXT_meshopt_compression"],
+            "buffers":[{{"byteLength":{},"uri":"data:application/octet-stream,{uri}"}},
+                       {{"byteLength":4,"extensions":{{"EXT_meshopt_compression":{{"fallback":true}}}}}}],
+            "bufferViews":[{{"buffer":1,"byteOffset":0,"byteLength":4,"byteStride":4,
+                "extensions":{{"EXT_meshopt_compression":{{"buffer":0,"byteOffset":0,"byteLength":{},
+                "byteStride":4,"mode":"ATTRIBUTES","count":1}}}}}}]}}"#,
+            stream.len(),
+            stream.len()
+        );
+        let import = parse(json.as_bytes(), ValidationProfile::Gltf21Draft).unwrap();
+        let glb = import.to_bytes(crate::OutputFormat::GlbV3).unwrap();
+        assert_eq!(chunks_after_json(&glb), [(BIN, 0, stream.clone())]);
+        let reimported = parse(&glb, ValidationProfile::Gltf21Draft).unwrap();
+        assert_eq!(reimported.resources.buffers, [stream, vec![1, 2, 3, 4]]);
+        assert!(reimported.document().as_value()["buffers"][1]
+            .get("chunk")
+            .is_none());
+        // `.gltf` output writes no file for it either.
+        let output = import.to_gltf_output().unwrap();
+        assert!(output.resources.is_empty());
+        let written = Document::from_json_bytes(&output.json).unwrap();
+        assert!(written.as_value()["buffers"][1].get("uri").is_none());
     }
 
     /// A version 3 rewrite keeps the chunk of another type where it was, and

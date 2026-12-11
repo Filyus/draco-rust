@@ -227,6 +227,14 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not a non-negative integer, and a view with no `buffer` or
   `byteLength`, which the check could not reach and a writer carried out
   as it came in.
+- **Output stores no meshopt fallback buffer a reader decodes into.** With
+  the meshopt extension required, a fallback buffer holds what its
+  compressed views decode to, and GLB and `.gltf` output wrote those decoded
+  bytes beside the compressed ones -- a merged GLB v2 BIN chunk, a GLB v3
+  chunk or a `buffer-N.bin` file. Such a buffer now keeps its own object,
+  `fallback` tag included, with no bytes, as in the source: three.js's
+  `coffeemat.glb` writes back at its own 4.8 MB rather than 12.1 MB. A
+  buffer stored for readers without the extension is written as before.
 - **GLB v2 output starts the BIN payload on eight bytes.** The JSON chunk is
   padded with up to four more spaces, so a reader that maps the BIN chunk in
   place finds 8-byte components aligned, as in GLB v3.
