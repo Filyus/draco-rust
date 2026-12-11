@@ -5549,8 +5549,7 @@ and npm-pin edits were present; no Rust source was modified. The perf-suite used
 Both full suites completed with 950 rows each. The 1.5.7 and 1.5.9 runs each
 repeated the seeded sweep three times (264 rows per sweep), and every compared
 output matched. KTX2 also completed; Zstd was skipped because no
-`ZSTD_SOURCE_DIR` was supplied. Reports: [C++ 1.5.7](.scratch/perf-suite/2026-11-24-180b9de7-draco-1.5.7-rerun/report.md),
-[C++ 1.5.9](.scratch/perf-suite/2026-11-24-180b9de7/report.md).
+`ZSTD_SOURCE_DIR` was supplied.
 
 Seeded sweep speedup (`C++ time / Rust time`), across the 12 position-only
 meshes and all four families:
@@ -6003,12 +6002,9 @@ Verdict: **landed**.
 
 2026-12-11, `0fa13ff9`, AMD Ryzen AI 7 350, Windows, rustc 1.100.0, stock C++
 Draco 1.5.9 built with MSVC 19.44.35223.0 (`/O2 /Ob2`), C zstd 1.5.6. Every step
-of
-`tools/perf-suite`, 986 rows, every compared output equal. Report:
-[`.scratch/perf-suite/2026-12-11-0fa13ff9/report.md`](.scratch/perf-suite/2026-12-11-0fa13ff9/report.md),
-against the 1.5.9 run of 2026-11-24 at `180b9de7` that the Speed Snapshot
-quotes. That run's C++ build no
-longer exists; this one is the same tag, compiler and flags, so its columns
+of `tools/perf-suite`, 986 rows, every compared output equal, against the 1.5.9
+run of 2026-11-24 at `180b9de7` that the Speed Snapshot quotes. That run's C++
+build no longer exists; this one is the same tag, compiler and flags, so its columns
 are a like build rather than the same binary.
 
 Taken after the kd-tree encode round and the point-cloud bounds round, to see
@@ -6071,8 +6067,7 @@ unpinned run had inflated.
 
 Change: the suite now pins itself to one logical CPU once its builds are done,
 and its steps inherit that (`62833824`; `--cpu <n>`, `--no-pin`, recorded in
-`meta.json` and stated in the report). Re-taken whole, pinned, at `62833824`:
-[`.scratch/perf-suite/2026-12-11-62833824/report.md`](.scratch/perf-suite/2026-12-11-62833824/report.md).
+`meta.json` and stated in the report). Re-taken whole, pinned, at `62833824`.
 Every step 14 s per sweep run, every compared output equal, all 88 sweep cells
 for Rust (`1.62x`-`19.53x` encode, `1.20x`-`2.12x` decode), the sweep summary
 `1.73x`-`3.23x` encode and `1.27x`-`2.06x` decode against 2026-11-24's
