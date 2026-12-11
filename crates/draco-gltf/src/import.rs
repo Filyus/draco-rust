@@ -1079,6 +1079,28 @@ impl Import {
                 extra.index
             )));
         }
+        // The merged chunk keeps the type of the chunks the buffers named,
+        // where they agree; version 2 has room for no second buffer chunk to
+        // keep a second type in.
+        let kind = if version_2_1 {
+            let mut kinds = self
+                .document()
+                .buffers()
+                .into_iter()
+                .zip(&self.resources.buffers)
+                .map(|(buffer, bytes)| self.buffer_chunk_kind(buffer.value(), bytes));
+            let first = kinds.next().unwrap_or(crate::container::GLB_CHUNK_BIN);
+            if kinds.any(|kind| kind != first) {
+                return Err(Error::Extension(
+                    "the buffers name GLB chunks of different types, which GLB v2 cannot keep \
+                     apart; write GLB v3"
+                        .into(),
+                ));
+            }
+            first
+        } else {
+            crate::container::GLB_CHUNK_BIN
+        };
         // glTF 2.1 buffers should name their chunk, even the one GLB v2 holds.
         let json = consolidated_glb_json(
             self.document(),
@@ -1089,7 +1111,7 @@ impl Import {
         check_unique_ids_survive(self.document(), &json)?;
         let chunks: Vec<GlbChunkOut<'_>> = bins
             .iter()
-            .map(|bin| GlbChunkOut::bin(bin))
+            .map(|bin| GlbChunkOut::buffer(kind, bin))
             .chain(extras.iter().map(|extra| GlbChunkOut::extra(extra)))
             .collect();
         let first = bins.len() + 1;
@@ -4766,7 +4788,8 @@ mod tests {
         assert!(!import.glb_extra_chunks()[0].fits_glb_v2());
         assert!(import.to_bytes(crate::OutputFormat::GlbV2).is_err());
         import.retain_glb_extra_chunks(|_| false);
-        assert!(import.to_bytes(crate::OutputFormat::GlbV2).is_ok());
+        // Nor has it room for buffer chunks of three types side by side.
+        assert!(import.to_bytes(crate::OutputFormat::GlbV2).is_err());
     }
 
     /// Bytes appended to a buffer are no longer its chunk's, so the buffer
@@ -4930,6 +4953,40 @@ mod tests {
             let reread = parse(&glb, ValidationProfile::Gltf21Draft).unwrap();
             assert!(reread.document().unique_id("id").is_some());
         }
+    }
+
+    /// GLB v2 holds the merged buffers in one chunk, which keeps the type of
+    /// the chunks a glTF 2.1 document's buffers named where they agree; two
+    /// types it cannot keep apart, so it refuses rather than lose one.
+    #[test]
+    fn glb_v2_keeps_the_type_of_a_buffer_chunk() {
+        let json = br#"{"asset":{"version":"2.1"},
+            "buffers":[{"byteLength":4,"chunk":1}],
+            "bufferViews":[{"buffer":0,"byteLength":4}]}"#;
+        let source = crate::container::build_glb_chunks(
+            json,
+            &[chunk(XTRA, 0, b"xtra")],
+            GltfContainerFormat::GlbV3,
+        )
+        .unwrap();
+        let import = parse(&source, ValidationProfile::Gltf21Draft).unwrap();
+        let glb = import.to_bytes(crate::OutputFormat::GlbV2).unwrap();
+        assert_eq!(chunks_after_json(&glb), [(XTRA, 0, b"xtra".to_vec())]);
+        let reread = parse(&glb, ValidationProfile::Gltf21Draft).unwrap();
+        assert_eq!(reread.resources.buffers, [b"xtra".to_vec()]);
+
+        let json = br#"{"asset":{"version":"2.1"},
+            "buffers":[{"byteLength":4,"chunk":1},{"byteLength":4,"chunk":2}],
+            "bufferViews":[{"buffer":0,"byteLength":4},{"buffer":1,"byteLength":4}]}"#;
+        let source = crate::container::build_glb_chunks(
+            json,
+            &[chunk(XTRA, 0, b"xtra"), chunk(BIN, 0, b"bin!")],
+            GltfContainerFormat::GlbV3,
+        )
+        .unwrap();
+        let import = parse(&source, ValidationProfile::Gltf21Draft).unwrap();
+        assert!(import.to_bytes(crate::OutputFormat::GlbV2).is_err());
+        import.to_bytes(crate::OutputFormat::GlbV3).unwrap();
     }
 
     /// GLB v2 pads a chunk to four bytes, so a version 3 extra chunk of

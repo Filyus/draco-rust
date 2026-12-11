@@ -227,6 +227,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not a non-negative integer, and a view with no `buffer` or
   `byteLength`, which the check could not reach and a writer carried out
   as it came in.
+- **GLB v2 output keeps the type of a glTF 2.1 buffer's chunk.** The merged
+  chunk was always written as BIN, so a buffer that named a chunk of
+  another type lost it. The chunk now keeps the type the buffers named
+  where they agree; buffers naming chunks of two types, which version 2 has
+  no room to keep apart, are refused with a pointer to GLB v3.
 - **JSON after a byte order mark or before NUL padding is read.** glTF lets
   a reader ignore a byte order mark, which RFC 8259 also allows, and some
   writers pad a GLB JSON chunk with NULs rather than spaces; both were
