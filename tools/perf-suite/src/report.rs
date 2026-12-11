@@ -188,6 +188,15 @@ fn render(run: &Run) -> String {
         meta.text("cpp_version"),
         meta.text("cpp_library"),
     );
+    match meta.text("pinned_cpu").as_str() {
+        "" | "none" => out.push_str(
+            "**The steps were not pinned to a core**, so absolute figures may mix \
+             cells the scheduler ran on different kinds of core.\n",
+        ),
+        cpu => {
+            let _ = writeln!(out, "Every step ran pinned to logical CPU {cpu}.");
+        }
+    }
     for name in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"] {
         if meta.contains_key(name) {
             let _ = writeln!(out, "`{name}` was `{}`.", meta.text(name));
@@ -859,6 +868,10 @@ mod tests {
         assert!(report
             .contains("`2.00x` | `600.0 [500.0..700.0]` | `400.0 [300.0..500.0]` | `1.50x` |"));
         assert!(report.contains("step `grid_encode` failed: cargo exited with 101"));
+        assert!(
+            report.contains("**The steps were not pinned to a core**"),
+            "a run whose meta names no CPU says it was unpinned"
+        );
         assert!(report.contains("seeded_sweep_2: grid 0x1 speed 5 encode: encoded sizes differ"));
         assert!(report.contains("C++ wrote 100 bytes and Rust 101"));
         // Per 1,000 points: encode 150 and 200 C++ against 100 and 100 Rust,

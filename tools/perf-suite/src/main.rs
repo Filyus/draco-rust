@@ -11,10 +11,12 @@
 //!    The tree is clean, so the figures belong to a commit.
 //! 2. Every harness is built first, with `DRACO_REQUIRE_CPP_BRIDGE=1` so a
 //!    missing bridge fails the build instead of skipping the comparisons.
-//! 3. The harnesses run one at a time, each with
+//! 3. The suite pins itself to one logical CPU, so every step runs on the
+//!    same core (see `pin`).
+//! 4. The harnesses run one at a time, each with
 //!    `PERF_JSONL` naming the file it appends its rows to, and its printed
 //!    output kept beside that file.
-//! 4. `report.md` collects the rows into the tables `PERFORMANCE.md` carries.
+//! 5. `report.md` collects the rows into the tables `PERFORMANCE.md` carries.
 //!
 //! ```text
 //! DRACO_CPP_BUILD_DIR=... DRACO_CPP_SOURCE_DIR=... [ZSTD_SOURCE_DIR=...] \
@@ -24,6 +26,7 @@
 //! Run with `--help` for the options.
 
 mod json;
+mod pin;
 mod preflight;
 mod report;
 
@@ -45,6 +48,8 @@ options:
   --only <names>     comma-separated step names or prefixes, e.g. model_matrix,ktx2
   --sweep-runs <n>   runs of the seeded sweep, reported as their median (default 3)
   --allow-dirty      measure a tree with uncommitted changes, and say so
+  --cpu <n>          the logical CPU every step is pinned to (default 0)
+  --no-pin           let the scheduler place the steps, and say so
   --dry-run          check the preconditions and print the plan, run nothing
   --list             print the steps
   --report <dir>     rewrite the report of an earlier run from its rows
@@ -59,6 +64,8 @@ struct Options {
     only: Vec<String>,
     sweep_runs: usize,
     allow_dirty: bool,
+    /// The logical CPU the steps are pinned to; `None` leaves them unpinned.
+    cpu: Option<u32>,
     dry_run: bool,
     list: bool,
     report: Option<PathBuf>,
@@ -71,6 +78,7 @@ impl Options {
             only: Vec::new(),
             sweep_runs: 3,
             allow_dirty: false,
+            cpu: Some(0),
             dry_run: false,
             list: false,
             report: None,
@@ -95,6 +103,14 @@ impl Options {
                         .ok_or_else(|| "--sweep-runs takes a positive count".to_owned())?;
                 }
                 "--allow-dirty" => options.allow_dirty = true,
+                "--cpu" => {
+                    options.cpu = Some(
+                        value()?
+                            .parse()
+                            .map_err(|_| "--cpu takes a logical CPU number".to_owned())?,
+                    );
+                }
+                "--no-pin" => options.cpu = None,
                 "--dry-run" => options.dry_run = true,
                 "--list" => options.list = true,
                 "--report" => options.report = Some(value()?.into()),
@@ -422,6 +438,10 @@ fn run(options: Options) -> Result<ExitCode, String> {
         }
     );
     println!("output {}", out.display());
+    match options.cpu {
+        Some(cpu) => println!("steps pinned to logical CPU {cpu}"),
+        None => println!("steps unpinned"),
+    }
     if options.dry_run {
         println!("\nbuilds:");
         for args in &builds {
@@ -451,6 +471,12 @@ fn run(options: Options) -> Result<ExitCode, String> {
         ("cpp_library", reference.library.display().to_string()),
         ("cpp_source", reference.source_dir.display().to_string()),
         ("cpp_build", reference.build_dir.display().to_string()),
+        (
+            "pinned_cpu",
+            options
+                .cpu
+                .map_or_else(|| "none".to_owned(), |cpu| cpu.to_string()),
+        ),
     ];
     // Anything here changes the code being timed, so the report names it.
     for name in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "ZSTD_SOURCE_DIR"] {
@@ -472,6 +498,11 @@ fn run(options: Options) -> Result<ExitCode, String> {
                 log.display()
             ));
         }
+    }
+
+    // After the builds, which keep the whole machine.
+    if let Some(cpu) = options.cpu {
+        pin::to_cpu(cpu)?;
     }
 
     let steps_path = out.join("steps.jsonl");
@@ -578,6 +609,15 @@ mod tests {
         assert_eq!(options.only, ["model_matrix", "ktx2"]);
         assert_eq!(options.sweep_runs, 2);
         assert!(options.allow_dirty && !options.dry_run);
+        assert_eq!(
+            options.cpu,
+            Some(0),
+            "pinned to CPU 0 unless told otherwise"
+        );
+        let parse = |args: &[&str]| Options::parse(args.iter().map(|&arg| arg.to_owned()));
+        assert_eq!(parse(&["--cpu", "4"]).unwrap().cpu, Some(4));
+        assert_eq!(parse(&["--cpu", "4", "--no-pin"]).unwrap().cpu, None);
+        assert!(parse(&["--cpu", "fast"]).is_err());
         assert!(Options::parse(["--sweep-runs", "0"].iter().map(|&a| a.to_owned())).is_err());
         assert!(Options::parse(["--sweep-runs"].iter().map(|&a| a.to_owned())).is_err());
         assert!(Options::parse(["--pause", "5"].iter().map(|&a| a.to_owned())).is_err());
