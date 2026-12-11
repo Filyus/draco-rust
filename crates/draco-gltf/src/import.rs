@@ -859,21 +859,16 @@ impl Import {
             )));
         }
         let root = self.document().as_json();
+        // Every file the document names, wherever it names it: an
+        // extension's or a nested object's `uri` is as much a file beside
+        // the output as a buffer's, and a generated name must miss them all.
         let mut used_uris = HashSet::new();
-        for field in ["buffers", "images", "files", "externalAssets"] {
-            for entry in root
-                .get(field)
-                .and_then(JsonRef::as_array)
-                .unwrap_or_default()
-            {
-                if let Some(uri) = entry.get("uri").and_then(JsonRef::as_str) {
-                    if !uri.starts_with("data:") {
-                        used_uris.insert(uri.to_ascii_lowercase());
-                    }
-                    if let Some(name) = reserved_root_companion_name(uri) {
-                        used_uris.insert(name);
-                    }
-                }
+        for uri in every_uri_member(root) {
+            if !uri.starts_with("data:") {
+                used_uris.insert(companion_file_key(uri));
+            }
+            if let Some(name) = reserved_root_companion_name(uri) {
+                used_uris.insert(name);
             }
         }
         // A meshopt fallback buffer the reader decodes into is written as it
@@ -929,7 +924,7 @@ impl Import {
                 (Some(_), Some(None)) | (None, _) => {
                     let mut uri = format!("buffer-{index}.bin");
                     let mut suffix = 1;
-                    while used_uris.contains(uri.as_str()) {
+                    while used_uris.contains(&companion_file_key(&uri)) {
                         uri = format!("buffer-{index}-{suffix}.bin");
                         suffix += 1;
                     }
@@ -938,7 +933,7 @@ impl Import {
                     if let Some(entries) = buffer.as_object_mut() {
                         entries.retain(|(key, _)| key != "chunk");
                     }
-                    used_uris.insert(uri.to_ascii_lowercase());
+                    used_uris.insert(companion_file_key(&uri));
                     uri
                 }
             };
@@ -2398,14 +2393,39 @@ fn rebase_buffer_reference(
     Ok(())
 }
 
-/// Returns the lowercase root-directory filename that a relative companion
-/// `uri` resolves to (accounting for percent-encoding, `./`, `sub/../`, and
-/// case-insensitive filesystems), or `None` when `uri` is a `data:` URI, has
-/// an explicit URI scheme, or stays inside a subdirectory.
+/// Every string `uri` member of the document, at any depth.
+fn every_uri_member(root: JsonRef<'_>) -> Vec<&str> {
+    let mut uris = Vec::new();
+    let mut pending = vec![root];
+    while let Some(value) = pending.pop() {
+        if let Some(object) = value.as_object() {
+            for (key, member) in object.iter() {
+                match member.as_str() {
+                    Some(uri) if key == "uri" => uris.push(uri),
+                    _ => pending.push(member),
+                }
+            }
+        } else if let Some(items) = value.as_array() {
+            pending.extend(items.iter());
+        }
+    }
+    uris
+}
+
+/// A path segment as Windows opens it: trailing dots and spaces dropped, so
+/// `a.bin.` and `a.bin ` are the file `a.bin`. `.` and `..` keep theirs.
+fn windows_segment(segment: &str) -> &str {
+    match segment {
+        "." | ".." => segment,
+        _ => segment.trim_end_matches(['.', ' ']),
+    }
+}
+
 /// The file a relative URI names, as one key for every spelling of it: the
-/// query and fragment dropped, escapes decoded, `.` and `..` segments
-/// resolved, either slash, ASCII case folded. A URI that names no relative
-/// file keys as its case-folded self.
+/// query and fragment dropped, escapes decoded (`%2F` is a slash), `.` and
+/// `..` segments resolved, either slash, trailing dots and spaces of a
+/// segment dropped as Windows drops them, ASCII case folded. A URI that
+/// names no relative file keys as its case-folded self.
 fn companion_file_key(uri: &str) -> String {
     let path = uri.split(['?', '#']).next().unwrap_or(uri);
     if uri.starts_with("data:") || uri.contains("://") {
@@ -2417,7 +2437,7 @@ fn companion_file_key(uri: &str) -> String {
         .unwrap_or_else(|| path.to_owned());
     let mut segments: Vec<&str> = Vec::new();
     let mut above = 0usize;
-    for segment in decoded.split(['/', '\\']) {
+    for segment in decoded.split(['/', '\\']).map(windows_segment) {
         match segment {
             "" | "." => {}
             ".." => {
@@ -2438,6 +2458,11 @@ fn companion_file_key(uri: &str) -> String {
     key.to_ascii_lowercase()
 }
 
+/// Returns the lowercase root-directory filename that a relative companion
+/// `uri` resolves to (accounting for percent-encoding, `./`, `sub/../`,
+/// trailing dots and spaces, and case-insensitive filesystems), or `None`
+/// when `uri` is a `data:` URI, has an explicit URI scheme, or stays inside a
+/// subdirectory.
 fn reserved_root_companion_name(uri: &str) -> Option<String> {
     if uri.starts_with("data:") || uri.contains("://") {
         return None;
@@ -2459,7 +2484,7 @@ fn reserved_root_companion_name(uri: &str) -> Option<String> {
     }
     let mut segments: Vec<&str> = Vec::new();
     let mut escaped_root = false;
-    for segment in candidate.split(['/', '\\']) {
+    for segment in candidate.split(['/', '\\']).map(windows_segment) {
         match segment {
             "" | "." => continue,
             ".." => {

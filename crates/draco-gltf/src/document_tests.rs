@@ -699,7 +699,10 @@ fn embedded_nested_files_are_held_to_the_quota() {
         )
     };
     let error = load(32).err().unwrap();
-    assert!(error.to_string().contains("embedded file is 64 bytes"), "{error}");
+    assert!(
+        error.to_string().contains("embedded file is 64 bytes"),
+        "{error}"
+    );
 }
 
 #[cfg(feature = "strict-validation")]
@@ -4399,6 +4402,11 @@ fn gltf_output_writes_a_shared_uri_once() {
         "./shared.bin",
         "shared%2Ebin",
         "sub/../shared.bin",
+        "sub%2F..%2Fshared.bin",
+        "sub\\\\..\\\\shared.bin",
+        "shared.bin.",
+        "shared.bin ",
+        "shared.bin%20.",
     ] {
         // The shorter buffer comes first or second: the file holds the longer.
         for (first, second) in [(4, 8), (8, 4)] {
@@ -4445,6 +4453,25 @@ fn gltf_output_writes_a_shared_uri_once() {
             );
         }
     }
+}
+
+/// A name generated for a buffer misses every file the document names: an
+/// extension's `uri` as well as an image's, and spellings Windows opens as
+/// the same file.
+#[cfg(feature = "write")]
+#[test]
+fn gltf_output_generates_names_no_uri_holds() {
+    let json = br#"{"asset":{"version":"2.0"},"extensionsUsed":["X_sound"],"extensions":{"X_sound":{"clips":[{"uri":"buffer-0.bin"}]}},"images":[{"uri":"BUFFER-0-1.bin."},{"uri":"buffer-0-2.bin%20"}],"buffers":[{"byteLength":4}]}"#;
+    let glb = crate::container::build_glb_from_json(
+        json,
+        &[1, 2, 3, 4],
+        crate::GltfContainerFormat::GlbV2,
+    )
+    .unwrap();
+    let import = crate::parse(&glb, ValidationProfile::Gltf20).unwrap();
+    let output = import.to_gltf_output().unwrap();
+    assert_eq!(output.resources.len(), 1);
+    assert_eq!(output.resources[0].uri, "buffer-0-3.bin");
 }
 
 /// A document with no `buffers` writes as `.gltf` with no companion files,

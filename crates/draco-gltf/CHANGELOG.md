@@ -227,6 +227,12 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not a non-negative integer, and a view with no `buffer` or
   `byteLength`, which the check could not reach and a writer carried out
   as it came in.
+- **`.gltf` output names a generated buffer file away from every URI.** It
+  looked only at the `uri` of buffers, images, files and external assets, so
+  an extension naming `buffer-0.bin` could have that file written over; any
+  `uri` member at any depth now counts. Two spellings Windows opens as one
+  file -- `a.bin.` or `a.bin ` beside `a.bin` -- count as one when files are
+  named and when buffers naming one file share it.
 - **A nested asset reads its URIs in its own scope.** Relative URIs in a
   file loaded with `load_asset` resolve from that file's directory rather
   than the root's (`sub/child.gltf` naming `mesh.bin` asks for
