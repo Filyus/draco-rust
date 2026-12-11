@@ -257,7 +257,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A primitive `mode` outside the seven topology types is refused.** Strict
   validation accepted one, and the reader took a value too large for `u32`,
   a string or a negative as TRIANGLES -- or, in another path, truncated it to a
-  different mode.
+  different mode. A document that declares an extension may use another
+  integer, the custom topology type the schema admits, as it may an
+  extension's component or accessor type.
 - **Extension accessor types are accepted.** Strict validation refused an
   accessor `componentType` or `type` outside the specification's tables,
   which glTF 2.0 and 2.1 let extensions add. A document that declares an

@@ -1182,6 +1182,8 @@ fn morph_target_counts_are_read_once_however_long() {
 
 /// A primitive `mode` is one of the seven topology types: anything else is
 /// refused by validation and read as no mode at all, never as the default.
+/// A document declaring an extension may use another integer, a custom
+/// topology type the schema admits, and still not a non-integer.
 #[test]
 fn primitive_mode_is_one_of_seven() {
     for mode in ["4294967297", "4294967300", "\"4\"", "-1", "7", "4.5"] {
@@ -1194,6 +1196,24 @@ fn primitive_mode_is_one_of_seven() {
         #[cfg(feature = "strict-validation")]
         assert!(
             document.validate(ValidationProfile::Gltf20).is_err(),
+            "{mode}"
+        );
+    }
+    #[cfg(feature = "strict-validation")]
+    for (mode, valid) in [
+        ("7", true),
+        ("4294967300", true),
+        ("\"4\"", false),
+        ("-1", false),
+        ("4.5", false),
+    ] {
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"extensionsUsed":["FOO_topology"],"meshes":[{{"primitives":[{{"attributes":{{}},"mode":{mode}}}]}}]}}"#
+        );
+        let document = Document::from_json_bytes(json.as_bytes()).unwrap();
+        assert_eq!(
+            document.validate(ValidationProfile::Gltf20).is_ok(),
+            valid,
             "{mode}"
         );
     }
