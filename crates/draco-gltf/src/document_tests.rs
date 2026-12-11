@@ -918,7 +918,8 @@ fn strict_validation_follows_texture_and_sparse_references() {
     }
 }
 
-/// A buffer view ends inside its buffer, which every build checks: read
+/// A buffer view names its buffer and length and ends inside the buffer,
+/// which every build checks: read
 /// lazily, an overrun failed only when the view was read, and a GLB written
 /// back, its buffers end to end, gave the view the next buffer's bytes.
 #[test]
@@ -940,6 +941,7 @@ fn buffer_views_end_inside_their_buffer() {
         r#","byteOffset":4,"byteLength":5"#,
         r#","byteOffset":18446744073709551615,"byteLength":1"#,
         r#","byteLength":"8""#,
+        "",
     ] {
         let json = document(view);
         assert!(
@@ -947,6 +949,11 @@ fn buffer_views_end_inside_their_buffer() {
             "{json}"
         );
     }
+    let json = document(r#","byteLength":8"#).replace(r#"{"buffer":0,"#, "{");
+    assert!(
+        parse(json.as_bytes(), ValidationProfile::Gltf20).is_err(),
+        "{json}"
+    );
 }
 
 /// A reference a reader would take as absent when it is not an index -- an

@@ -374,6 +374,15 @@ impl Document {
             for field in ["byteOffset", "byteStride", "byteLength"] {
                 integer(view.get(field), &|| format!("bufferViews[{index}].{field}"))?;
             }
+            // Both are required: without them the range below is not checked,
+            // and a writer would carry the view out as it came in.
+            for field in ["buffer", "byteLength"] {
+                if view.get(field).is_none() {
+                    return Err(Error::Validation(vec![format!(
+                        "bufferViews[{index}] has no {field}"
+                    )]));
+                }
+            }
             // A view ends inside its buffer. Read lazily, an overrun is an
             // error only when something reads the view; a GLB written back
             // places the buffers end to end, and the view would then read the
