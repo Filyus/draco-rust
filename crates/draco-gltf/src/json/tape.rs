@@ -1578,17 +1578,26 @@ mod tests {
     /// quadratic in the padding.
     #[test]
     fn long_integer_lexemes_are_read_in_constant_time() {
+        // Rescanned per read, 2000 reads cost about 2000 parses; decided once,
+        // about one. The bound sits far from both, and each side is the
+        // fastest of a few runs, so a loaded machine moves neither across it.
         let json = format!(r#"{{"byteOffset":0.{}}}"#, "0".repeat(200_000));
-        let start = std::time::Instant::now();
-        let tape = Tape::parse(json.as_bytes()).unwrap();
-        let parsed = start.elapsed();
-        let offset = tape.root().as_object().unwrap().get("byteOffset").unwrap();
-        let start = std::time::Instant::now();
-        for _ in 0..2_000 {
-            assert_eq!(offset.as_u64(), Some(0));
-        }
-        let read = start.elapsed();
-        assert!(read < parsed * 8, "{read:?} to read, {parsed:?} to parse");
+        let fastest = |run: &dyn Fn() -> std::time::Duration| (0..3).map(|_| run()).min().unwrap();
+        let parsed = fastest(&|| {
+            let start = std::time::Instant::now();
+            std::hint::black_box(Tape::parse(json.as_bytes()).unwrap());
+            start.elapsed()
+        });
+        let read = fastest(&|| {
+            let tape = Tape::parse(json.as_bytes()).unwrap();
+            let offset = tape.root().as_object().unwrap().get("byteOffset").unwrap();
+            let start = std::time::Instant::now();
+            for _ in 0..2_000 {
+                assert_eq!(offset.as_u64(), Some(0));
+            }
+            start.elapsed()
+        });
+        assert!(read < parsed * 100, "{read:?} to read, {parsed:?} to parse");
     }
 
     /// The resolver finds what `JsonRef::pointer` finds, for every kind of
