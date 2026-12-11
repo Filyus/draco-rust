@@ -936,12 +936,22 @@ mod tests {
             for length in [size - 1, size + 1] {
                 assert!(decode(&mut vec![0; length], count, stride, source).is_err());
             }
-            assert!(decode(&mut [], usize::MAX / 2 / 3 * 3, stride, source).is_err());
+            // `count * stride` wraps to exactly zero, the empty destination's
+            // length, for both strides: only the overflow check refuses it.
+            let wraps_to_zero = (usize::MAX / stride).wrapping_add(1);
+            assert_eq!(wraps_to_zero.wrapping_mul(stride), 0);
+            assert!(decode(&mut [], wraps_to_zero, stride, source).is_err());
         }
         for length in [7, 9] {
             assert!(apply_filter(&mut vec![0; length], MeshoptFilter::Exponential, 2, 4).is_err());
         }
-        assert!(apply_filter(&mut [], MeshoptFilter::Exponential, usize::MAX / 2, 4).is_err());
+        assert!(apply_filter(
+            &mut [],
+            MeshoptFilter::Exponential,
+            1 << (usize::BITS - 2),
+            4
+        )
+        .is_err());
     }
 
     /// Builds a version 0 vertex stream from raw per-byte delta planes.
