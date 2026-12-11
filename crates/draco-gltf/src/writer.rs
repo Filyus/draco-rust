@@ -202,6 +202,11 @@ impl Import {
     /// it -- the extension lists, unique IDs, validation -- is the caller's,
     /// and so is [`validate_morph_targets`], which reads through a tape: the
     /// tree reads a number's lexeme in full on every read.
+    ///
+    /// It is not atomic: it appends the buffer and its views before
+    /// `position_bounds` can fail. Every caller runs it on a copy it drops on
+    /// error -- `write_primitive`, `compress_primitive` and
+    /// `decompress_in_place` alike.
     pub(crate) fn rewrite_raw_primitive(
         &mut self,
         location: PrimitiveIndex,
