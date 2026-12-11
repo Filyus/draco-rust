@@ -204,8 +204,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`to_gltf_output` writes a URI that several buffers share once.** Each
   buffer became a resource of its own under the shared URI, so writing them
   to disk put the second over the first. Buffers whose bytes begin one
-  another share the file, which holds the longer; a buffer whose bytes
-  differ gets a file of its own.
+  another share the file, which holds the longer, and are written under one
+  spelling of its URI, however the document spelled it (`A.bin`, `./a.bin`,
+  `a%2Ebin`); a buffer whose bytes differ gets a file of its own.
 - **An offset or stride that is not a non-negative integer is refused.** A
   `byteOffset` of a buffer view, an accessor or its sparse indices or values,
   or a `byteStride`, written as `-12`, `"12"`, `12.5`, `null` or past `u64`,

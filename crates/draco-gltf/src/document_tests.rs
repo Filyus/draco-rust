@@ -3789,42 +3789,60 @@ fn write_rejects_incompatible_morph_targets_atomically() {
 #[cfg(feature = "resources")]
 #[test]
 fn gltf_output_writes_a_shared_uri_once() {
-    let input = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":"shared.bin"},{"byteLength":8,"uri":"Shared.bin"}]}"#;
     let file: Vec<u8> = (1..=8).collect();
-    let resolver = |uri: &str| match uri {
-        "shared.bin" | "Shared.bin" => Ok(file.clone()),
-        _ => Err(crate::GltfError::ExternalResourceDenied(uri.into())),
-    };
-    let mut import = crate::parse_with_options(
-        input,
-        None,
-        Some(&resolver),
-        &crate::ResourceLimits::default(),
-        &crate::DracoDecodeOptions::default(),
-        ValidationProfile::Gltf20,
-        &crate::ExtensionRegistry::default(),
-    )
-    .unwrap();
-    let output = import.to_gltf_output().unwrap();
-    assert_eq!(output.resources.len(), 1);
-    assert_eq!(output.resources[0].uri, "shared.bin");
-    assert_eq!(output.resources[0].bytes, file);
+    let resolver = |_: &str| Ok(file.clone());
+    for spelling in [
+        "shared.bin",
+        "Shared.bin",
+        "./shared.bin",
+        "shared%2Ebin",
+        "sub/../shared.bin",
+    ] {
+        // The shorter buffer comes first or second: the file holds the longer.
+        for (first, second) in [(4, 8), (8, 4)] {
+            let input = format!(
+                r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{first},"uri":"shared.bin"}},{{"byteLength":{second},"uri":"{spelling}"}}]}}"#
+            );
+            let mut import = crate::parse_with_options(
+                input.as_bytes(),
+                None,
+                Some(&resolver),
+                &crate::ResourceLimits::default(),
+                &crate::DracoDecodeOptions::default(),
+                ValidationProfile::Gltf20,
+                &crate::ExtensionRegistry::default(),
+            )
+            .unwrap();
+            let output = import.to_gltf_output().unwrap();
+            assert_eq!(output.resources.len(), 1, "{spelling}");
+            assert_eq!(output.resources[0].uri, "shared.bin");
+            assert_eq!(output.resources[0].bytes, file);
+            let json = crate::json::Value::parse(&output.json).unwrap();
+            for index in 0..2 {
+                assert_eq!(
+                    json["buffers"][index]["uri"].as_str(),
+                    Some("shared.bin"),
+                    "{spelling}"
+                );
+            }
 
-    import.resources.buffers[1][0] = 9;
-    let output = import.to_gltf_output().unwrap();
-    assert_eq!(output.resources.len(), 2);
-    let json = crate::json::Value::parse(&output.json).unwrap();
-    for (index, resource) in output.resources.iter().enumerate() {
-        assert_eq!(
-            json["buffers"][index]["uri"].as_str(),
-            Some(resource.uri.as_str())
-        );
-        assert_eq!(resource.bytes, import.resources.buffers[index]);
+            import.resources.buffers[1][0] = 9;
+            let output = import.to_gltf_output().unwrap();
+            assert_eq!(output.resources.len(), 2, "{spelling}");
+            let json = crate::json::Value::parse(&output.json).unwrap();
+            for (index, resource) in output.resources.iter().enumerate() {
+                assert_eq!(
+                    json["buffers"][index]["uri"].as_str(),
+                    Some(resource.uri.as_str())
+                );
+                assert_eq!(resource.bytes, import.resources.buffers[index]);
+            }
+            assert_ne!(
+                output.resources[0].uri.to_ascii_lowercase(),
+                output.resources[1].uri.to_ascii_lowercase()
+            );
+        }
     }
-    assert_ne!(
-        output.resources[0].uri.to_ascii_lowercase(),
-        output.resources[1].uri.to_ascii_lowercase()
-    );
 }
 
 #[cfg(feature = "write")]

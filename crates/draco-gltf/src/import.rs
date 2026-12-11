@@ -778,9 +778,10 @@ impl Import {
         }
         let mut document = self.document().clone();
         let mut resources: Vec<GltfResource> = Vec::new();
-        // The resource each written URI went to, by its case-folded spelling:
-        // two buffers naming one file must not become two files of one name,
-        // the second written over the first.
+        // The resource each written file went to, by the file a URI names
+        // whatever its spelling (`a.bin`, `A.bin`, `./a.bin`, `a%2Ebin`): two
+        // buffers naming one file must not become two files of one name, the
+        // second written over the first.
         let mut written: HashMap<String, usize> = HashMap::new();
         let buffers = document
             .as_value_mut()
@@ -794,22 +795,26 @@ impl Import {
             // buffers when the bytes of one begin the other's; it then holds
             // the longer. Bytes that differ get a file of their own.
             let shared = uri.as_ref().and_then(|uri| {
-                let slot = *written.get(&uri.to_ascii_lowercase())?;
-                let kept = &mut resources[slot].bytes;
-                if kept.starts_with(bytes) {
-                    Some(true)
-                } else if bytes.starts_with(kept) {
-                    kept.clone_from(bytes);
-                    Some(true)
+                let slot = *written.get(&companion_file_key(uri))?;
+                let kept = &mut resources[slot];
+                if kept.bytes.starts_with(bytes) {
+                    Some(Some(kept.uri.clone()))
+                } else if bytes.starts_with(&kept.bytes) {
+                    kept.bytes.clone_from(bytes);
+                    Some(Some(kept.uri.clone()))
                 } else {
-                    Some(false)
+                    Some(None)
                 }
             });
             let uri = match (uri, shared) {
                 (Some(uri), _) if uri.starts_with("data:") => continue,
-                (Some(_), Some(true)) => continue,
+                (Some(_), Some(Some(kept))) => {
+                    // One spelling for one file, the one it is written under.
+                    buffer["uri"] = Value::from(kept.as_str());
+                    continue;
+                }
                 (Some(uri), None) => uri,
-                (Some(_), Some(false)) | (None, _) => {
+                (Some(_), Some(None)) | (None, _) => {
                     let mut uri = format!("buffer-{index}.bin");
                     let mut suffix = 1;
                     while used_uris.contains(uri.as_str()) {
@@ -825,7 +830,7 @@ impl Import {
                     uri
                 }
             };
-            written.insert(uri.to_ascii_lowercase(), resources.len());
+            written.insert(companion_file_key(&uri), resources.len());
             resources.push(GltfResource {
                 uri,
                 bytes: bytes.clone(),
@@ -2064,6 +2069,42 @@ fn rebase_buffer_reference(
 /// `uri` resolves to (accounting for percent-encoding, `./`, `sub/../`, and
 /// case-insensitive filesystems), or `None` when `uri` is a `data:` URI, has
 /// an explicit URI scheme, or stays inside a subdirectory.
+/// The file a relative URI names, as one key for every spelling of it: the
+/// query and fragment dropped, escapes decoded, `.` and `..` segments
+/// resolved, either slash, ASCII case folded. A URI that names no relative
+/// file keys as its case-folded self.
+fn companion_file_key(uri: &str) -> String {
+    let path = uri.split(['?', '#']).next().unwrap_or(uri);
+    if uri.starts_with("data:") || uri.contains("://") {
+        return uri.to_ascii_lowercase();
+    }
+    let decoded = crate::container::percent_decode(path)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_else(|| path.to_owned());
+    let mut segments: Vec<&str> = Vec::new();
+    let mut above = 0usize;
+    for segment in decoded.split(['/', '\\']) {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                if segments.pop().is_none() {
+                    above += 1;
+                }
+            }
+            other => segments.push(other),
+        }
+    }
+    let mut key = String::from(if decoded.starts_with(['/', '\\']) {
+        "/"
+    } else {
+        ""
+    });
+    key.push_str(&"../".repeat(above));
+    key.push_str(&segments.join("/"));
+    key.to_ascii_lowercase()
+}
+
 fn reserved_root_companion_name(uri: &str) -> Option<String> {
     if uri.starts_with("data:") || uri.contains("://") {
         return None;
