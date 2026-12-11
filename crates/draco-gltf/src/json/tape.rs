@@ -422,7 +422,7 @@ impl<'a> JsonRef<'a> {
         (node.kind == Kind::Number).then(|| self.tape.span(node))
     }
     /// Parses a non-negative integer without changing its stored lexeme:
-    /// see [`integer_lexeme`].
+    /// an integer, or one written with a zero fraction or an exponent.
     pub fn as_u64(self) -> Option<u64> {
         let node = self.node();
         if node.kind != Kind::Number {
