@@ -1262,6 +1262,90 @@ DracoBytes* draco_encode_generic(
     }
     return bytes_from_buffer(buffer);
 }
+
+// Times `EncodePointCloudToBuffer` alone on the cloud `source` decodes to,
+// `iterations` times, and returns the last encode's bytes. The decode of
+// `source`, the encoder, its options and the output buffer are all outside
+// the clock, as in `draco_profile_reencode_mesh`. `encoding_method` is 0 for
+// the sequential coder and 1 for the kd-tree one; only POSITION is quantized.
+// `*total_ns` is the sum over the iterations.
+DracoBytes* draco_profile_point_cloud_encode(
+    const uint8_t* source,
+    size_t source_size,
+    int encoding_method,
+    int encoding_speed,
+    int decoding_speed,
+    int position_bits,
+    uint32_t iterations,
+    int64_t* total_ns
+) {
+    if (iterations == 0 || source == nullptr || total_ns == nullptr) {
+        return nullptr;
+    }
+    draco::DecoderBuffer input;
+    input.Init(reinterpret_cast<const char*>(source), source_size);
+    draco::Decoder decoder;
+    auto decoded = decoder.DecodePointCloudFromBuffer(&input);
+    if (!decoded.ok()) {
+        return nullptr;
+    }
+    const auto cloud = std::move(decoded).value();
+
+    *total_ns = 0;
+    DracoBytes* last = nullptr;
+    for (uint32_t iter = 0; iter < iterations; ++iter) {
+        draco::Encoder encoder;
+        encoder.SetSpeedOptions(encoding_speed, decoding_speed);
+        encoder.SetEncodingMethod(encoding_method == 1
+                                      ? draco::POINT_CLOUD_KD_TREE_ENCODING
+                                      : draco::POINT_CLOUD_SEQUENTIAL_ENCODING);
+        encoder.SetAttributeQuantization(draco::GeometryAttribute::POSITION, position_bits);
+        draco::EncoderBuffer buffer;
+
+        const auto start = std::chrono::steady_clock::now();
+        const draco::Status status = encoder.EncodePointCloudToBuffer(*cloud, &buffer);
+        const auto end = std::chrono::steady_clock::now();
+        if (!status.ok()) {
+            delete last;
+            return nullptr;
+        }
+        *total_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count();
+        delete last;
+        last = bytes_from_buffer(buffer);
+    }
+    return last;
+}
+
+// Times `DecodePointCloudFromBuffer` alone on `stream`, `iterations` times;
+// the buffer and decoder are built outside the clock, as in
+// `draco_profile_decode`. `*total_ns` is the sum over the iterations.
+int draco_profile_point_cloud_decode(
+    const uint8_t* stream,
+    size_t stream_size,
+    uint32_t iterations,
+    int64_t* total_ns,
+    uint32_t* num_points
+) {
+    if (iterations == 0 || stream == nullptr || total_ns == nullptr || num_points == nullptr) {
+        return -1;
+    }
+    *total_ns = 0;
+    for (uint32_t iter = 0; iter < iterations; ++iter) {
+        draco::DecoderBuffer buffer;
+        buffer.Init(reinterpret_cast<const char*>(stream), stream_size);
+        draco::Decoder decoder;
+
+        const auto start = std::chrono::steady_clock::now();
+        auto result = decoder.DecodePointCloudFromBuffer(&buffer);
+        const auto end = std::chrono::steady_clock::now();
+        if (!result.ok()) {
+            return -1;
+        }
+        *total_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count();
+        *num_points = result.value()->num_points();
+    }
+    return 0;
+}
 } // extern "C"
 
 // Time CornerTable::Create alone, the C++ side of the Rust-only construction

@@ -231,6 +231,7 @@ fn render(run: &Run) -> String {
     let mut body = String::new();
     seeded_sweep(run, &mut body, &mut checks);
     model_matrix(run, &mut body, &mut checks);
+    point_cloud_matrix(run, &mut body, &mut checks);
     real_models(run, &mut body);
     grid_decode(run, &mut body);
     grid_encode(run, &mut body, &mut checks);
@@ -409,6 +410,119 @@ fn model_matrix(run: &Run, out: &mut String, checks: &mut Vec<String>) {
                     figure(row.number("rust_bytes"), 0),
                 ));
             }
+        }
+    }
+}
+
+fn point_cloud_matrix(run: &Run, out: &mut String, checks: &mut Vec<String>) {
+    out.push_str("## Point Clouds, Both Operations, One Process\n\n");
+    let rows = run.table("point_cloud_matrix");
+    if rows.is_empty() {
+        return no_rows(out);
+    }
+    let coder = |row: &Row| format!("{} @{}", row.text("coder"), speed(row));
+    let clouds = distinct(&rows, |row| {
+        (
+            row.text("shape"),
+            row.text("attributes"),
+            row.text("points"),
+        )
+    })
+    .len();
+    let _ = writeln!(
+        out,
+        "`point_cloud_matrix`, {clouds} generated clouds, {}-bit positions. \
+         `us` per 1,000 points, the median over the clouds:\n",
+        rows[0].text("qp"),
+    );
+    let per_k = |row: &Row, key: &str| row.number(key) / row.number("points") * 1000.0;
+    let summary: Vec<Vec<String>> = distinct(&rows, coder)
+        .into_iter()
+        .map(|name| {
+            let mine: Vec<&&Row> = rows.iter().filter(|row| coder(row) == name).collect();
+            let side = |key: &str| median(mine.iter().map(|row| per_k(row, key)));
+            let (encode_cpp, encode_rust) = (side("cpp_enc_us"), side("rust_enc_us"));
+            let (decode_cpp, decode_rust) = (side("cpp_dec_us"), side("rust_dec_us"));
+            vec![
+                name,
+                format!("{} / {}", code(us(encode_cpp)), code(us(encode_rust))),
+                ratio(encode_cpp, encode_rust),
+                format!("{} / {}", code(us(decode_cpp)), code(us(decode_rust))),
+                ratio(decode_cpp, decode_rust),
+            ]
+        })
+        .collect();
+    markdown(
+        out,
+        &[
+            "Coder",
+            "Encode C++ / Rust",
+            "Encode",
+            "Decode C++ / Rust",
+            "Decode",
+        ],
+        &summary,
+        1,
+    );
+
+    out.push_str(
+        "Every cell, microseconds: the median of its rounds with the range across them.\n\n",
+    );
+    let spread = |row: &Row, key: &str| {
+        code(format!(
+            "{} [{}..{}]",
+            us(row.number(&format!("{key}_us"))),
+            us(row.number(&format!("{key}_min"))),
+            us(row.number(&format!("{key}_max"))),
+        ))
+    };
+    let table: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| {
+            vec![
+                row.text("shape"),
+                row.text("attributes"),
+                coder(row),
+                figure(row.number("points"), 0),
+                figure(row.number("rust_bytes"), 0),
+                spread(row, "cpp_enc"),
+                spread(row, "rust_enc"),
+                ratio(row.number("cpp_enc_us"), row.number("rust_enc_us")),
+                spread(row, "cpp_dec"),
+                spread(row, "rust_dec"),
+                ratio(row.number("cpp_dec_us"), row.number("rust_dec_us")),
+            ]
+        })
+        .collect();
+    markdown(
+        out,
+        &[
+            "shape",
+            "attributes",
+            "coder",
+            "points",
+            "bytes",
+            "C++ encode",
+            "Rust encode",
+            "",
+            "C++ decode",
+            "Rust decode",
+            "",
+        ],
+        &table,
+        3,
+    );
+    for row in &rows {
+        if row.flag("bytes_match") != Some(true) {
+            checks.push(format!(
+                "point_cloud_matrix {} {} {} points, {}: C++ wrote {} bytes and Rust {}, not the same",
+                row.text("shape"),
+                row.text("attributes"),
+                figure(row.number("points"), 0),
+                coder(row),
+                figure(row.number("cpp_bytes"), 0),
+                figure(row.number("rust_bytes"), 0),
+            ));
         }
     }
 }
@@ -691,6 +805,7 @@ mod tests {
             r#"{"step":"seeded_sweep_1","status":"ok","rows":"2","seconds":"1.0","note":""}"#,
             r#"{"step":"seeded_sweep_2","status":"ok","rows":"2","seconds":"1.0","note":""}"#,
             r#"{"step":"model_matrix_speed4","status":"ok","rows":"1","seconds":"1.0","note":""}"#,
+            r#"{"step":"point_cloud_matrix","status":"ok","rows":"2","seconds":"1.0","note":""}"#,
             r#"{"step":"grid_encode","status":"failed","rows":"0","seconds":"1.0","note":"cargo exited with 101"}"#,
         ];
         std::fs::write(dir.join("steps.jsonl"), steps.join("\n") + "\n").unwrap();
@@ -715,6 +830,22 @@ mod tests {
         )
         .unwrap();
 
+        let cloud = |points: u32, enc: (u32, u32), dec: (u32, u32), matched: bool| {
+            format!(
+                r#"{{"table":"point_cloud_matrix","shape":"surface","attributes":"position","points":{points},"coder":"kd-tree","speed":5,"qp":14,"cpp_enc_us":{},"cpp_enc_min":1,"cpp_enc_max":2,"rust_enc_us":{},"rust_enc_min":1,"rust_enc_max":2,"cpp_dec_us":{},"cpp_dec_min":1,"cpp_dec_max":2,"rust_dec_us":{},"rust_dec_min":1,"rust_dec_max":2,"cpp_bytes":500,"rust_bytes":500,"bytes_match":{matched}}}"#,
+                enc.0, enc.1, dec.0, dec.1
+            )
+        };
+        std::fs::write(
+            dir.join("point_cloud_matrix.jsonl"),
+            [
+                cloud(200_000, (30_000, 20_000), (10_000, 8_000), true),
+                cloud(20_000, (4_000, 2_000), (1_300, 800), false),
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+
         let report = std::fs::read_to_string(write(&dir).unwrap()).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
 
@@ -730,6 +861,17 @@ mod tests {
         assert!(report.contains("step `grid_encode` failed: cargo exited with 101"));
         assert!(report.contains("seeded_sweep_2: grid 0x1 speed 5 encode: encoded sizes differ"));
         assert!(report.contains("C++ wrote 100 bytes and Rust 101"));
+        // Per 1,000 points: encode 150 and 200 C++ against 100 and 100 Rust,
+        // decode 50 and 65 against 40 and 40; medians of two are means.
+        assert!(
+            report.contains(
+                "| kd-tree @5 | `175.0` / `100.0` | `1.75x` | `57.5` / `40.0` | `1.44x` |"
+            ),
+            "{report}"
+        );
+        assert!(report.contains(
+            "point_cloud_matrix surface position 20,000 points, kd-tree @5: C++ wrote 500 bytes and Rust 500, not the same"
+        ));
         assert!(report.contains("## Zstd Decompression Against C zstd\n\nNo rows in this run."));
     }
 }

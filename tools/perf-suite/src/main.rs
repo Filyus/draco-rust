@@ -196,6 +196,13 @@ fn steps(sweep_runs: usize, zstd: bool) -> Vec<Step> {
             unavailable: None,
         });
     }
+    // Nine rounds of three iterations at 200,000 points; the harness scales
+    // the iterations up for the smaller clouds.
+    steps.push(Step {
+        name: "point_cloud_matrix".to_owned(),
+        args: bridge("run", &["--example", "point_cloud_matrix", "--", "9", "3"]),
+        unavailable: None,
+    });
     for (name, test, filter) in [
         ("real_models", "bench_real_models", None),
         ("grid_decode", "bench_decode_cpp_vs_rust", None),

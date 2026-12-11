@@ -241,6 +241,27 @@ mod ffi {
             result: *mut DracoDecodeProfileResult,
         ) -> c_int;
 
+        /// Time `EncodePointCloudToBuffer` alone on a decoded cloud.
+        pub fn draco_profile_point_cloud_encode(
+            source: *const u8,
+            source_size: usize,
+            encoding_method: c_int,
+            encoding_speed: c_int,
+            decoding_speed: c_int,
+            position_bits: c_int,
+            iterations: u32,
+            total_ns: *mut i64,
+        ) -> *mut DracoBytes;
+
+        /// Time `DecodePointCloudFromBuffer` alone.
+        pub fn draco_profile_point_cloud_decode(
+            stream: *const u8,
+            stream_size: usize,
+            iterations: u32,
+            total_ns: *mut i64,
+            num_points: *mut u32,
+        ) -> c_int;
+
         /// Time `CornerTable::Create` alone on a prebuilt face array.
         pub fn draco_profile_corner_table(
             num_faces: u32,
@@ -857,6 +878,69 @@ pub fn profile_cpp_decode(
     _encoded_data: &[u8],
     _iterations: u32,
 ) -> Option<CppDecodeProfileResult> {
+    None
+}
+
+/// Times C++ `EncodePointCloudToBuffer` alone on the cloud `source` decodes
+/// to, `iterations` times: the mean in nanoseconds and the last encode's bytes.
+/// `encoding_method` is 0 for sequential and 1 for kd-tree; only POSITION is
+/// quantized, to `position_bits`.
+#[cfg(not(cpp_test_bridge_disabled))]
+pub fn profile_cpp_point_cloud_encode(
+    source: &[u8],
+    encoding_method: i32,
+    speed: i32,
+    position_bits: i32,
+    iterations: u32,
+) -> Option<(f64, Vec<u8>)> {
+    let mut total_ns = 0i64;
+    let bytes = unsafe {
+        ffi::draco_profile_point_cloud_encode(
+            source.as_ptr(),
+            source.len(),
+            encoding_method,
+            speed,
+            speed,
+            position_bits,
+            iterations,
+            &mut total_ns,
+        )
+    };
+    let bytes = CppBytes::take(bytes)?.into_vec();
+    Some((total_ns as f64 / f64::from(iterations), bytes))
+}
+
+#[cfg(cpp_test_bridge_disabled)]
+pub fn profile_cpp_point_cloud_encode(
+    _source: &[u8],
+    _encoding_method: i32,
+    _speed: i32,
+    _position_bits: i32,
+    _iterations: u32,
+) -> Option<(f64, Vec<u8>)> {
+    None
+}
+
+/// Times C++ `DecodePointCloudFromBuffer` alone, `iterations` times: the mean
+/// in nanoseconds and the decoded point count.
+#[cfg(not(cpp_test_bridge_disabled))]
+pub fn profile_cpp_point_cloud_decode(stream: &[u8], iterations: u32) -> Option<(f64, u32)> {
+    let mut total_ns = 0i64;
+    let mut points = 0u32;
+    let status = unsafe {
+        ffi::draco_profile_point_cloud_decode(
+            stream.as_ptr(),
+            stream.len(),
+            iterations,
+            &mut total_ns,
+            &mut points,
+        )
+    };
+    (status == 0).then(|| (total_ns as f64 / f64::from(iterations), points))
+}
+
+#[cfg(cpp_test_bridge_disabled)]
+pub fn profile_cpp_point_cloud_decode(_stream: &[u8], _iterations: u32) -> Option<(f64, u32)> {
     None
 }
 
