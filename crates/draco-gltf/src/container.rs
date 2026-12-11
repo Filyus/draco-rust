@@ -581,6 +581,11 @@ pub struct ResourceLimits {
     /// Maximum decoded size of any one resource.
     pub max_resource_bytes: Option<usize>,
     /// Maximum decoded size of all glTF buffers combined.
+    ///
+    /// Every buffer holds bytes of its own, so buffers sharing one GLB chunk
+    /// each count what they read of it: a short document can declare many
+    /// buffers over one large chunk, and this is the bound on what it can
+    /// make a reader allocate.
     pub max_total_buffer_bytes: Option<usize>,
     /// Maximum decoded image pixel count. Image decoders enforce this limit.
     pub max_image_pixels: Option<u64>,
