@@ -169,10 +169,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     indices. `PackedGeometry::validate` under the draft profile allows those
     gaps whatever the document's `minVersion`, which geometry does not know;
     document validation holds the rest.
-  - In a 2.1 document `node.visible` must be a boolean and a channel
-    animating it, by the `visible` path or a `KHR_animation_pointer` to
-    `/nodes/<n>/visible`, must use `STEP`. A 2.0 document's `visible` is an
-    unknown property and accepted under either profile.
+  - Where `asset.minVersion` is 2.1, `node.visible` must be a boolean and a
+    channel animating it, by the `visible` path or a `KHR_animation_pointer`
+    to `/nodes/<n>/visible`, must use `STEP` and a `uint8` output. Elsewhere
+    `visible` is an unknown property, which the specification lets a reader
+    ignore, and accepted under either profile.
   - An animation channel's `path` may be any string, as the schema allows:
     an unknown one was refused, losing the asset over an animation a reader
     may skip. `pointer` still needs `KHR_animation_pointer` on the target.
@@ -226,6 +227,12 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not a non-negative integer, and a view with no `buffer` or
   `byteLength`, which the check could not reach and a writer carried out
   as it came in.
+- **glTF 2.1's objects are its own only in a 2.1 document.** In a 2.0
+  document `files`, `externalAssets`, `shapes`, `uniqueIds` and a node's
+  `externalAsset` and `boundingVolume` are unknown properties: the 2.0
+  profile refused the root ones and the draft profile validated them all.
+  Both now accept them as they accept any unknown name, and
+  `Document::files`, `external_assets`, `shapes` and `unique_ids` list none.
 - **`buffer.chunk` is read in every version from 2.1 on.** Import and GLB
   output compared `asset.version` with the literal `"2.1"` while validation
   took 2.1 and later, so a `"2.2"` document's chunk buffers were refused.

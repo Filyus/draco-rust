@@ -323,15 +323,12 @@ impl Document {
             "buffers",
             "bufferViews",
             "cameras",
-            "externalAssets",
-            "files",
             "images",
             "materials",
             "meshes",
             "nodes",
             "samplers",
             "scenes",
-            "shapes",
             "skins",
             "textures",
         ] {
@@ -473,15 +470,21 @@ impl Document {
                 }
             }
         }
-        if profile == ValidationProfile::Gltf20
-            && (root.get("externalAssets").is_some()
-                || root.get("files").is_some()
-                || root.get("shapes").is_some()
-                || root.get("uniqueIds").is_some())
-        {
-            return Err(Error::Validation(vec![
-                "glTF 2.1 fields require the draft profile".into(),
-            ]));
+        // glTF 2.1's root arrays are its properties only in a 2.1 document;
+        // in a 2.0 one they are unknown names, which no asset is invalid for.
+        if version_2_1 {
+            for name in ["externalAssets", "files", "shapes"] {
+                if let Some(value) = root.get(name) {
+                    let array = value.as_array().ok_or_else(|| {
+                        Error::Validation(vec![format!("{name} is not an array")])
+                    })?;
+                    if array.iter().any(|object| !object.is_object()) {
+                        return Err(Error::Validation(vec![format!(
+                            "{name} contains a non-object entry"
+                        )]));
+                    }
+                }
+            }
         }
         #[cfg(feature = "strict-validation")]
         validation::validate_references(root, profile)?;
@@ -491,9 +494,12 @@ impl Document {
     /// Iterates over the glTF 2.1 `uniqueIds` entries in document order, each
     /// as its UID and the JSON pointer it names. Entries whose `pointer` is
     /// not a string are skipped; `validate` refuses them.
+    /// A 2.0 document has no unique IDs: there `uniqueIds` is an unknown
+    /// property.
     pub fn unique_ids(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
-        self.as_json()
-            .get("uniqueIds")
+        let root = self.as_json();
+        root.get("uniqueIds")
+            .filter(|_| version_at_least_2_1(root))
             .and_then(JsonRef::as_object)
             .into_iter()
             .flat_map(|entries| entries.iter())
@@ -559,9 +565,10 @@ impl Document {
     pub fn cameras(&self) -> Objects<'_, CameraIndex> {
         self.objects("cameras")
     }
-    /// Iterates over draft external-asset declarations.
+    /// Iterates over draft external-asset declarations; none in a 2.0
+    /// document, where `externalAssets` is an unknown property.
     pub fn external_assets(&self) -> Objects<'_, ExternalAssetIndex> {
-        self.objects("externalAssets")
+        self.objects_2_1("externalAssets")
     }
     /// Returns one external-asset declaration by typed index.
     pub fn external_asset(&self, index: ExternalAssetIndex) -> Option<ExternalAsset<'_>> {
@@ -571,9 +578,10 @@ impl Document {
     pub fn camera(&self, index: CameraIndex) -> Option<Camera<'_>> {
         self.cameras().get(index).map(Camera)
     }
-    /// Iterates over draft packaged-file declarations.
+    /// Iterates over draft packaged-file declarations; none in a 2.0
+    /// document, where `files` is an unknown property.
     pub fn files(&self) -> Objects<'_, FileIndex> {
-        self.objects("files")
+        self.objects_2_1("files")
     }
     /// Returns one packaged-file view by typed index.
     pub fn file(&self, index: FileIndex) -> Option<File<'_>> {
@@ -638,9 +646,10 @@ impl Document {
             .and_then(|asset| index_value(asset, "thumbnail"))
             .map(ImageIndex)
     }
-    /// Iterates over draft shape declarations.
+    /// Iterates over draft shape declarations; none in a 2.0 document, where
+    /// `shapes` is an unknown property.
     pub fn shapes(&self) -> Objects<'_, ShapeIndex> {
-        self.objects("shapes")
+        self.objects_2_1("shapes")
     }
     /// Returns one shape view by typed index.
     pub fn shape(&self, index: ShapeIndex) -> Option<Shape<'_>> {
@@ -676,6 +685,18 @@ impl Document {
             mesh,
             primitive,
         })
+    }
+
+    /// A root array glTF 2.1 adds, read only in a document of that version.
+    fn objects_2_1<I>(&self, key: &'static str) -> Objects<'_, I> {
+        if version_at_least_2_1(self.as_json()) {
+            self.objects(key)
+        } else {
+            Objects {
+                values: Default::default(),
+                marker: PhantomData,
+            }
+        }
     }
 
     fn objects<I>(&self, key: &'static str) -> Objects<'_, I> {

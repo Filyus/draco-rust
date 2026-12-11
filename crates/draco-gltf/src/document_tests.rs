@@ -1377,12 +1377,20 @@ fn draft_validation_checks_unique_ids() {
             "{invalid}"
         );
     }
-    // glTF 2.0 has no `uniqueIds`.
+    // glTF 2.0 has no `uniqueIds`, `files`, `shapes` or `externalAssets`:
+    // there they are unknown properties, which no asset is invalid for and
+    // nothing reads, under either profile, however malformed.
     let v20 = Document::from_json_bytes(
-        br#"{"asset":{"version":"2.0"},"nodes":[{}],"uniqueIds":{"a":{"pointer":"/nodes/0"}}}"#,
+        br#"{"asset":{"version":"2.0"},"nodes":[{"externalAsset":9,"boundingVolume":5}],"uniqueIds":{"a":{"pointer":"/nodes/9"}},"files":7,"shapes":[1],"externalAssets":[{"file":3}]}"#,
     )
     .unwrap();
-    assert!(v20.validate(ValidationProfile::Gltf20).is_err());
+    for profile in [ValidationProfile::Gltf20, ValidationProfile::Gltf21Draft] {
+        v20.validate(profile).unwrap();
+    }
+    assert_eq!(v20.unique_ids().count(), 0);
+    assert_eq!(v20.files().len(), 0);
+    assert_eq!(v20.shapes().len(), 0);
+    assert_eq!(v20.external_assets().len(), 0);
 }
 
 /// glTF 2.1 promotes four extensions; under `asset.minVersion` 2.1 their

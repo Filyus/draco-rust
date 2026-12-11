@@ -269,11 +269,17 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
     if let Some(asset) = root.get("asset") {
         check(asset, "thumbnail", "images")?;
     }
-    for file in root
-        .get("files")
-        .and_then(JsonRef::as_array)
-        .unwrap_or_default()
-    {
+    // The objects glTF 2.1 adds -- files, external assets, shapes, unique
+    // IDs, a node's external asset and bounding volume -- are its properties
+    // only in a 2.1 document: in a 2.0 one they are unknown, which no asset
+    // is invalid for, as `visible` is without minVersion 2.1.
+    let list_2_1 = |name: &str| {
+        root.get(name)
+            .and_then(JsonRef::as_array)
+            .filter(|_| version_2_1)
+            .unwrap_or_default()
+    };
+    for file in list_2_1("files") {
         if file.get("mimeType").and_then(JsonRef::as_str).is_none() {
             return Err(Error::Validation(vec![
                 "file mimeType is missing or not a string".into(),
@@ -333,15 +339,8 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
             }
         }
     }
-    let files = root
-        .get("files")
-        .and_then(JsonRef::as_array)
-        .unwrap_or_default();
-    for asset in root
-        .get("externalAssets")
-        .and_then(JsonRef::as_array)
-        .unwrap_or_default()
-    {
+    let files = list_2_1("files");
+    for asset in list_2_1("externalAssets") {
         if asset.get("file").and_then(JsonRef::as_u64).is_none() {
             return Err(Error::Validation(vec![
                 "external asset file is missing or not an index".into(),
@@ -476,7 +475,9 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
             };
             check(node, field, target)?;
         }
-        check(node, "externalAsset", "externalAssets")?;
+        if version_2_1 {
+            check(node, "externalAsset", "externalAssets")?;
+        }
         validate_transform(&format!("nodes[{node_index}]"), node, &TRANSFORM_FIELDS)?;
         // `visible` is recognized only when the asset's minimum version is at
         // least 2.1; otherwise it is an unknown property, which does not make
@@ -490,7 +491,7 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
                 "nodes[{node_index}].visible is not a boolean"
             )]));
         }
-        if let Some(volume) = node.get("boundingVolume") {
+        if let Some(volume) = node.get("boundingVolume").filter(|_| version_2_1) {
             if !volume.is_object() {
                 return Err(Error::Validation(vec![
                     "node boundingVolume is not an object".into(),
@@ -791,7 +792,7 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
         }
     }
     validate_draco_extension(root, &check)?;
-    if profile == ValidationProfile::Gltf21Draft {
+    if version_2_1 {
         validate_shapes(root)?;
         validate_unique_ids(root)?;
     }
