@@ -141,6 +141,13 @@ impl PrimitiveIndex {
 /// builds only the tape, [`Document::as_value_mut`] turns it into a tree and
 /// drops the tape, and the next read lays the edited tree out as a tape again.
 /// At least one of them is always present, and when both are they agree.
+///
+/// # Panics
+///
+/// The tape addresses its text with 32-bit offsets, so a document holds at
+/// most 4 GiB of JSON text. Parsing refuses a larger input with an error, and
+/// no glTF container carries one (a GLB's lengths are 32-bit too); a tree
+/// edited past that size panics when it is next read.
 #[derive(Clone)]
 pub struct Document {
     tape: OnceLock<Tape>,

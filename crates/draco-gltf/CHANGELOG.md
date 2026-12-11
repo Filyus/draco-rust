@@ -227,6 +227,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not a non-negative integer, and a view with no `buffer` or
   `byteLength`, which the check could not reach and a writer carried out
   as it came in.
+- **`Document` states its 4 GiB bound.** Its tape addresses JSON text with
+  32-bit offsets: parsing refuses a larger input, and a tree edited past that
+  size panics when next read, which its documentation now says.
 - **`.gltf` output names a generated buffer file away from every URI.** It
   looked only at the `uri` of buffers, images, files and external assets, so
   an extension naming `buffer-0.bin` could have that file written over; any
