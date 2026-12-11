@@ -263,6 +263,12 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   whole by compaction, which hands the old vector back. Each call on an
   8 MB scene sheds about 1.3 ms; the document clone and validation it still
   pays are recorded in `PERFORMANCE-LOG.md`.
+- **A compressed point cloud's POSITION bounds are read in one pass.** The
+  bounds its accessor declares come from the decoded stream, read a component
+  at a time through the point map; packed `Float32` VEC3 values, the shape a
+  decoded POSITION has, are now read straight off the bytes, 4.8x faster. An
+  unquantized cloud of 200,000 points compresses in 2.4 ms instead of 3.0;
+  a quantized one gains 0.5-7%, as its encode dominates.
 - **A unique ID stays on a replaced accessor an unknown extension may
   hold.** Rewriting a primitive moved an ID to the replacement accessor
   whenever no core reference or registered extension still used the old

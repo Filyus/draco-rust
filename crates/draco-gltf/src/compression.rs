@@ -7,6 +7,8 @@ use draco_core::{
 };
 
 #[cfg(test)]
+mod position_bounds_tests;
+#[cfg(test)]
 mod quantization_tests;
 mod resource_compaction;
 mod splat_quantization;
@@ -254,9 +256,53 @@ impl DracoGeometryLayout {
     }
 }
 
-/// POSITION's bounds as its accessor declares them, from a decoded attribute
-/// read a component at a time.
+/// POSITION's bounds as its accessor declares them, from a decoded attribute.
 fn decoded_position_bounds(
+    attribute: &draco_core::PointAttribute,
+    points: usize,
+) -> Result<(Vec<f64>, Vec<f64>)> {
+    match packed_f32_vec3_bounds(attribute, points) {
+        Some(bounds) => Ok(bounds),
+        None => general_position_bounds(attribute, points),
+    }
+}
+
+/// The bounds of the shape a decoded POSITION almost always has -- three
+/// `Float32` components packed point after point -- in one pass over the
+/// bytes, without the per-component type dispatch and offset arithmetic of
+/// [`general_position_bounds`]. `None` for any other shape, and for a buffer
+/// too short to hold `points` values, which the general pass reports.
+///
+/// The comparisons run on `f32` and widen afterwards: widening is exact and
+/// monotonic, so the result is the general pass's, value for value.
+fn packed_f32_vec3_bounds(
+    attribute: &draco_core::PointAttribute,
+    points: usize,
+) -> Option<(Vec<f64>, Vec<f64>)> {
+    if attribute.data_type() != draco_core::DataType::Float32
+        || attribute.num_components() != 3
+        || attribute.byte_stride() != 12
+        || !attribute.is_mapping_identity()
+    {
+        return None;
+    }
+    let data = attribute.buffer().data().get(..points.checked_mul(12)?)?;
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for value in data.as_chunks::<12>().0 {
+        for component in 0..3 {
+            let bytes = &value[component * 4..component * 4 + 4];
+            let value = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            min[component] = min[component].min(value);
+            max[component] = max[component].max(value);
+        }
+    }
+    Some((min.map(f64::from).to_vec(), max.map(f64::from).to_vec()))
+}
+
+/// POSITION's bounds read a component at a time, through the point map, for
+/// any component type and layout.
+fn general_position_bounds(
     attribute: &draco_core::PointAttribute,
     points: usize,
 ) -> Result<(Vec<f64>, Vec<f64>)> {

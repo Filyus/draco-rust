@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-98 rounds: 61 landed, 16 diagnostic, 11 null, 8 retracted, 2 rejected.
+99 rounds: 62 landed, 16 diagnostic, 11 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -143,6 +143,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Draco 1.5.7 vs 1.5.9 On The Same Rust Commit](#draco-157-vs-159-on-the-same-rust-commit) | diagnostic | `all output cells equal; Rust ahead in every 1.5.9 family and speed` |
 | [KD-Tree Encode: Fused Axis Scan And `dim == 3` Partition](#kd-tree-encode-fused-axis-scan-and-dim--3-partition) | landed | `-7.6% to -13.3% dim=3 encode, -2.7% dim=6 cl=6, byte-identical` |
 | [`compress_primitive` Per Call: What A Scene Pays Each Time](#compress_primitive-per-call-what-a-scene-pays-each-time) | landed | `1.3 ms of ~18 ms per call; document clone 6.1 ms + validation 2.2 ms remain` |
+| [Point-Cloud POSITION Bounds Off The Packed Bytes](#point-cloud-position-bounds-off-the-packed-bytes) | landed | `bounds 4.8x; unquantized 200k-point encode -22%, quantized 0.5-7%` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -5960,3 +5961,37 @@ clone, one validation, one compaction -- which is an API change across
 draco-gltf and gltf-wasm, not a fix to this function.
 
 Verdict: **landed** (the buffer copy); the document cost is open.
+
+## Point-Cloud POSITION Bounds Off The Packed Bytes
+
+2026-12-11, AMD Ryzen AI 7 350, single-threaded `--release`, draco-gltf from
+`98a1281f`. A generated cloud of uniform random `Float32` VEC3 positions in
+`[-50, 50)`, encoded through `encode_point_cloud_primitive` -- encode, decode
+of the stream just written, and the POSITION bounds the accessor declares from
+that decode. Medians of 7 encodes and 31 bounds passes, the two bounds passes
+interleaved on the same decoded attribute; the probe is on branch
+`probe/gltf-position-bounds-probe`.
+
+The bounds pass read a component at a time: `mapped_index` per point, checked
+offset arithmetic and a `DataType` dispatch per component. A decoded POSITION
+is packed `Float32` VEC3 under identity mapping, which reads straight off the
+bytes as 12-byte chunks:
+
+| 200,000 points | encode + decode + bounds | bounds, general | bounds, packed |
+| --- | ---: | ---: | ---: |
+| unquantized (sequential, raw floats) | `3.05 -> 2.38 ms` | `0.70 ms` | `0.146 ms` |
+| 14-bit, sequential | `8.98 -> 8.32 ms` | `0.62 ms` | `0.131 ms` |
+| 14-bit, kd-tree (the auto choice) | `27.8 ms`, unresolved | `0.64 ms` | `0.131 ms` |
+
+At one million points the shares hold: unquantized `13.2 -> 10.8 ms`, 14-bit
+sequential `44.7 -> 42.3 ms`, kd-tree `~2%` of `146-215 ms`. The unquantized
+row is the crate's default -- `QuantizationBits::default()` quantizes nothing
+-- and there the bounds were a quarter of the whole call. The packed pass
+compares as `f32` and widens after, which is exact and monotonic, so its
+bounds equal the general pass's; a test holds the two equal over NaN and
+infinities and sends any other layout, an explicit point map or a short buffer
+to the general pass. The before and after encode columns are separate runs;
+the bounds columns are the controlled comparison, and the encode difference
+matches their difference.
+
+Verdict: **landed**.
