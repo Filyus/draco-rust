@@ -600,21 +600,21 @@ was slow.
 cargo run --release --manifest-path tools/basis-cpp-oracle/Cargo.toml --example speed
 ```
 
-Where it stands, measured 2026-12-11 at `62833824` on Windows, pinned to one
-core, built with rustc 1.100.0, as time against the reference's:
+Where it stands, measured 2026-12-11 at `fd7aac86` on Windows, pinned to one
+core, built with rustc 1.100.0, as time against the reference's, the median of
+four runs:
 
 | codec | all targets | slowest target |
 | --- | ---: | ---: |
 | ETC1S | `0.68x` | ASTC, `0.81x` |
-| UASTC | `0.89x` | BC7, `0.95x` |
-| both | `0.73x` | |
+| UASTC | `0.79x` | BC7, `0.95x` |
+| both | `0.70x` | |
 
-UASTC read `0.82x` on 2026-10-10. The source did not change; the compiler did.
-The same tree built with rustc 1.99.1 and 1.100.0, run alternately on one
-core, takes 3.62 and 4.24 ms on UASTC to EAC R11 and 4.47 and 5.07 ms on
-UASTC to EAC RG11; every other target of either codec moves 2% or less, except
-UASTC to ASTC, 5% faster under 1.100.0. The reference, compiled by MSVC in
-both, holds within 1.3%.
+UASTC to EAC R11 and RG11 are the widest UASTC margins, `0.55x` and `0.58x`.
+Their packer searches each texel's nearest step with 16-bit keys, eight to a
+register; with 32-bit keys, as before `fd7aac86`, it read `0.92x` and `0.89x`
+under rustc 1.100.0, which spilled that loop worse than 1.99 did and cost it
+17%.
 
 Every target is faster than the reference. The fixtures' UASTC blocks are 88%
 solid-colour, which weights the UASTC figure toward that path; how a busy

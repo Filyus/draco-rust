@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-101 rounds: 63 landed, 17 diagnostic, 11 null, 8 retracted, 2 rejected.
+102 rounds: 64 landed, 17 diagnostic, 11 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -146,6 +146,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Point-Cloud POSITION Bounds Off The Packed Bytes](#point-cloud-position-bounds-off-the-packed-bytes) | landed | `bounds 4.8x; unquantized 200k-point encode -22%, quantized 0.5-7%` |
 | [The Whole Suite Re-Taken After The Point-Cloud Rounds](#the-whole-suite-re-taken-after-the-point-cloud-rounds) | landed (pinning) | `no ratio moved; unpinned steps slowed ~1.5x partway, now pinned to one CPU` |
 | [KTX2 UASTC To EAC: Slower Under rustc 1.100](#ktx2-uastc-to-eac-slower-under-rustc-1100) | diagnostic | `UASTC to EAC R11 +17%, RG11 +13%, same source` |
+| [KTX2 UASTC To EAC: Sixteen-Bit Keys](#ktx2-uastc-to-eac-sixteen-bit-keys) | landed | `UASTC to EAC R11 -40%, RG11 -35%; UASTC 0.89x -> 0.79x of the reference` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6110,5 +6111,56 @@ spread under 1% on the EAC targets. Which function the codegen diverged in was
 not looked at.
 
 Verdict: **diagnostic** -- a compiler regression on one path, not a change in
-the source. `PERFORMANCE.md` quotes `0.89x` and says why; getting
-1.99's speed back under the current compiler is left open.
+the source. `PERFORMANCE.md` quotes `0.89x` and says why; the next
+round gets 1.99's speed back under the current compiler.
+
+## KTX2 UASTC To EAC: Sixteen-Bit Keys
+
+2026-12-11, `fd7aac86`, AMD Ryzen AI 7 350, Windows, rustc 1.100.0, pinned to
+CPU 0.
+
+Where the previous round's 17% went. A probe looping only our UASTC
+transcode over the three UASTC fixtures (Zstd undone beforehand, as `speed`
+does) reproduced it, EAC R11 3.64 against 4.28 ms with BC4 as a control that
+held. AMD uProf, time-based, 300 passes each: `uastc_to_eac_r11::pack` 4.37 s
+under 1.99.1 and 5.35 s under 1.100.0, about 70% of the difference;
+`unpack_block` took 0.16 s more, and 1.100.0 stopped inlining `unquantize`
+(0.17 s on its own).
+
+`pack`'s assembly is the same length under both, 1,311 instructions, and its
+hot loop the same 589: vectorized four texels wide, the same instructions,
+different stack slots. The loop keeps sixteen broadcast vectors live, eight
+restored values per table clamped and unclamped, in sixteen `xmm` registers,
+and the key it minimizes, `distance << 3 | step`, is a 32-bit unsigned value
+that baseline SSE2 has no minimum for, so each comparison is a sign flip
+and a signed compare. What the two compilers spill where decides the speed.
+
+Rather than coax one register allocation out of the compiler, the search
+changed shape. A restored value lies in `-225..=480`, so a key is at most
+3,847 and fits an `i16`; the eight keys of one texel and table are one
+register, `pminsw` is baseline SSE2, and the restored values are built once
+per table rather than inside the texel loop. An exhaustive test runs the new
+search against the 32-bit one over every table the packer uses, every
+multiplier and base, every value, clamped and not (seen red with the `abs`
+removed), and the 20 UASTC EAC goldens hold.
+
+`tools/basis-cpp-oracle --example speed`, both builds by rustc 1.100.0, A B B A
+twice on CPU 0, medians of four:
+
+| UASTC target | before | after | change | ratio before | ratio after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| EAC R11 | `4.26 ms` | `2.54 ms` | `-40.3%` | `0.92x` | `0.55x` |
+| EAC RG11 | `5.09 ms` | `3.32 ms` | `-34.8%` | `0.89x` | `0.58x` |
+| all nine | `31.85 ms` | `28.46 ms` | `-10.7%` | `0.89x` | `0.79x` |
+
+The ranges of the two builds do not overlap on either EAC target, and the
+reference held within 0.9%. Every other target moved 1.3% or less, except UASTC
+to ASTC, `1.95` to `2.05 ms` (`+5.2%`), on a path that does not call `pack`;
+`2.05 ms` is also what it took under rustc 1.99.1, so that path sits on a
+layout edge, not on this change. The probe built with 1.99.1 takes 2.47 ms
+on EAC R11 against 2.55 under 1.100.0: the compilers now differ by the 3% that
+`unpack_block` and `unquantize` account for. The WebAssembly build was not
+measured.
+
+Verdict: **landed**. `PERFORMANCE.md` and
+`crates/draco-texture/STATUS.md` quote the new figures.
