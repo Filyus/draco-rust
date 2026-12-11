@@ -226,6 +226,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not a non-negative integer, and a view with no `buffer` or
   `byteLength`, which the check could not reach and a writer carried out
   as it came in.
+- **Merged and compacted buffers keep every offset modulo eight.** GLB
+  output started each merged buffer on four bytes, and Draco compaction kept
+  offsets modulo four, unless an accessor had 8-byte components; a view only
+  an extension reads names none, so its 8-byte data could lose alignment.
+  Both now use eight, at a cost of at most four more bytes per buffer.
 - **`strict-validation` holds the formats core data is read in.** Primitive
   indices are a `SCALAR` of unsigned bytes, shorts or ints; inverse bind
   matrices a `MAT4` of floats; an animation input a `SCALAR` of floats with

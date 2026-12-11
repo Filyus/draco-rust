@@ -1112,15 +1112,12 @@ impl Import {
         })
     }
 
-    /// Concatenates the resolved buffers and says where each one starts. Each
-    /// starts on four bytes, or on eight when an accessor has 8-byte
-    /// components, which glTF 2.1 aligns to their size within the buffer.
+    /// Concatenates the resolved buffers and says where each one starts: on
+    /// eight bytes, the widest alignment glTF 2.1 asks of a component, so
+    /// every view keeps the alignment it had in its own buffer -- also one
+    /// only an extension reads, whose components the document does not name.
     fn consolidated_glb_bin(&self) -> Result<(Vec<usize>, Vec<u8>)> {
-        let align = if self.document().has_8_byte_components() {
-            8
-        } else {
-            4
-        };
+        let align = 8;
         let mut offsets = Vec::with_capacity(self.resources.buffers.len());
         let mut bin = Vec::new();
         for resource in &self.resources.buffers {
@@ -3698,7 +3695,10 @@ mod tests {
 
         let glb = import.to_bytes(crate::OutputFormat::GlbV2).unwrap();
         let binary = parse(&glb, ValidationProfile::Gltf20).unwrap();
-        assert_eq!(binary.resources.buffers, vec![vec![1, 2, 3, 4, 9, 9, 9, 9]]);
+        assert_eq!(
+            binary.resources.buffers,
+            vec![vec![1, 2, 3, 4, 0, 0, 0, 0, 9, 9, 9, 9]]
+        );
 
         // Equivalent relative paths (`./`, percent-encoding, `sub/../`, and
         // uppercase on case-insensitive filesystems) must also prevent filename
@@ -4108,7 +4108,10 @@ mod tests {
         .unwrap();
         let glb = import.to_bytes(crate::OutputFormat::GlbV2).unwrap();
         let reread = parse(&glb, ValidationProfile::Gltf20).unwrap();
-        assert_eq!(reread.resources.buffers, vec![vec![1, 2, 3, 4, 5, 6, 7, 8]]);
+        assert_eq!(
+            reread.resources.buffers,
+            vec![vec![1, 2, 3, 4, 0, 0, 0, 0, 5, 6, 7, 8]]
+        );
         assert_eq!(
             reread.document().as_value()["extensions"]["VENDOR_metadata"]["tag"].as_u64(),
             Some(7)
@@ -4161,7 +4164,10 @@ mod tests {
             let import = parse(splat_multi, ValidationProfile::Gltf20).unwrap();
             let glb = import.to_bytes(crate::OutputFormat::GlbV2).unwrap();
             let reread = parse(&glb, ValidationProfile::Gltf20).unwrap();
-            assert_eq!(reread.resources.buffers, vec![vec![1, 2, 3, 4, 5, 6, 7, 8]]);
+            assert_eq!(
+                reread.resources.buffers,
+                vec![vec![1, 2, 3, 4, 0, 0, 0, 0, 5, 6, 7, 8]]
+            );
         }
 
         let buffer_ref = br#"{"asset":{"version":"2.0"},
@@ -4235,7 +4241,10 @@ mod tests {
             .unverified_extensions
             .contains(&"VENDOR_b".to_owned()));
         let reread = parse(&export.bytes, ValidationProfile::Gltf20).unwrap();
-        assert_eq!(reread.resources.buffers, [vec![1, 2, 3, 4, 5, 6, 7, 8]]);
+        assert_eq!(
+            reread.resources.buffers,
+            [vec![1, 2, 3, 4, 0, 0, 0, 0, 5, 6, 7, 8]]
+        );
 
         // A single buffer merges nothing, so there is nothing to vouch for.
         let single = br#"{"asset":{"version":"2.0"},"extensionsUsed":["VENDOR_a"],
@@ -4319,7 +4328,10 @@ mod tests {
         let import = parse(json_2_0, ValidationProfile::Gltf20).unwrap();
         let glb = import.to_bytes(crate::OutputFormat::GlbV3).unwrap();
         let reread = parse(&glb, ValidationProfile::Gltf20).unwrap();
-        assert_eq!(reread.resources.buffers, [vec![1, 2, 3, 0, 9, 10]]);
+        assert_eq!(
+            reread.resources.buffers,
+            [vec![1, 2, 3, 0, 0, 0, 0, 0, 9, 10]]
+        );
     }
 
     const XTRA: u32 = u32::from_le_bytes(*b"XTRA");
@@ -4441,10 +4453,12 @@ mod tests {
                     (
                         BIN,
                         0,
-                        vec![1, 2, 3, 4, 5, 6, 0, 0][..if format == crate::OutputFormat::GlbV2 {
-                            8
+                        vec![1, 2, 3, 4, 0, 0, 0, 0, 5, 6, 0, 0][..if format
+                            == crate::OutputFormat::GlbV2
+                        {
+                            12
                         } else {
-                            6
+                            10
                         }]
                             .to_vec()
                     ),
@@ -4868,10 +4882,11 @@ mod tests {
         assert_eq!(chunk_of("2.0", ValidationProfile::Gltf20), None);
     }
 
-    /// glTF 2.1 aligns an accessor to its component size, so merging the
-    /// buffers of a document with 8-byte components starts each on eight.
+    /// glTF 2.1 aligns an accessor to its component size, so merging buffers
+    /// starts each on eight: with 8-byte components, and with any other, since
+    /// a view only an extension reads may hold some the document does not name.
     #[test]
-    fn glb_buffer_merge_keeps_8_byte_components_aligned() {
+    fn glb_buffer_merge_starts_each_buffer_on_eight() {
         let offset_of_second = |component: u32| {
             let json = format!(
                 r#"{{"asset":{{"version":"2.1"}},"buffers":[{{"byteLength":4,"uri":"data:application/octet-stream;base64,AAAAAA=="}},{{"byteLength":8,"uri":"data:application/octet-stream;base64,AAAAAAAA8D8="}}],"bufferViews":[{{"buffer":1,"byteLength":8}}],"accessors":[{{"bufferView":0,"componentType":{component},"count":1,"type":"SCALAR"}}]}}"#
@@ -4884,7 +4899,7 @@ mod tests {
                 .unwrap_or(0)
         };
         assert_eq!(offset_of_second(5130), 8);
-        assert_eq!(offset_of_second(5126), 4);
+        assert_eq!(offset_of_second(5126), 8);
     }
 
     /// GLB output folds every buffer into the first and moves the bytes of a

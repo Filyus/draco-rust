@@ -62,7 +62,7 @@ buffer view's `byteOffset` and the view's `byteStride` are multiples of the
 component size, and so are a sparse accessor's value offsets, its index
 offsets being multiples of the index size. Consolidating buffers into one BIN chunk starts each buffer
 on eight bytes when the document has such an accessor, and Draco compression
-compacts the remaining views keeping each offset modulo four, or eight where the document has 8-byte components.
+compacts the remaining views keeping each offset modulo eight.
 
 **Unique IDs.** The per-object `uid` property is gone; UIDs are the keys of a
 root `uniqueIds` object whose entries name an element by JSON pointer.
