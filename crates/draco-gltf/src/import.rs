@@ -2553,9 +2553,9 @@ fn check_unique_ids_survive(document: &Document, json: &[u8]) -> Result<()> {
         return Ok(());
     }
     let output = crate::json::Tape::parse(json).map_err(Error::Json)?;
-    let mut resolver = crate::json::PointerResolver::new(output.root());
+    let root = output.root();
     for (uid, pointer) in document.unique_ids() {
-        if resolver.resolve(pointer).is_none() {
+        if root.pointer(pointer).is_none() {
             return Err(Error::Validation(vec![format!(
                 "GLB output removes {pointer:?}, which unique ID {uid:?} names"
             )]));

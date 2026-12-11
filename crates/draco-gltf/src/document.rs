@@ -521,9 +521,9 @@ impl Document {
         if self.unique_ids().next().is_none() {
             return Ok(());
         }
-        let mut resolver = crate::json::PointerResolver::new(self.as_json());
+        let root = self.as_json();
         for (uid, pointer) in self.unique_ids() {
-            if resolver.resolve(pointer).is_none() {
+            if root.pointer(pointer).is_none() {
                 return Err(Error::Validation(vec![format!(
                     "{action} removes {pointer:?}, which unique ID {uid:?} names"
                 )]));

@@ -1000,6 +1000,40 @@ fn buffer_views_end_inside_their_buffer() {
     );
 }
 
+/// Unique IDs resolve through the tape's member index: `n` IDs into an
+/// object of `n` members cost about one pass, not a scan per ID.
+#[test]
+fn unique_ids_into_a_large_object_resolve_in_linear_time() {
+    let count = 20_000;
+    let members: Vec<String> = (0..count)
+        .map(|index| format!(r#""k{index}":{index}"#))
+        .collect();
+    let ids: Vec<String> = (0..count)
+        .map(|index| format!(r#""id{index}":{{"pointer":"/extras/k{index}"}}"#))
+        .collect();
+    let json = format!(
+        r#"{{"asset":{{"version":"2.1"}},"extras":{{{}}},"uniqueIds":{{{}}}}}"#,
+        members.join(","),
+        ids.join(",")
+    );
+    let fastest = |run: &dyn Fn() -> std::time::Duration| (0..3).map(|_| run()).min().unwrap();
+    let parsed = fastest(&|| {
+        let start = std::time::Instant::now();
+        std::hint::black_box(Document::from_json_bytes(json.as_bytes()).unwrap());
+        start.elapsed()
+    });
+    let document = Document::from_json_bytes(json.as_bytes()).unwrap();
+    let validated = fastest(&|| {
+        let start = std::time::Instant::now();
+        document.validate(ValidationProfile::Gltf21Draft).unwrap();
+        start.elapsed()
+    });
+    assert!(
+        validated < parsed * 20,
+        "{validated:?} to validate, {parsed:?} to parse"
+    );
+}
+
 /// A POSITION accessor's bounds are read once however many primitives share
 /// it: read per primitive, a padded lexeme costs the document its length once
 /// per primitive, quadratic in the input.

@@ -7,7 +7,6 @@ use std::slice;
 
 mod tape;
 
-pub(crate) use tape::PointerResolver;
 pub use tape::{JsonArray, JsonIndex, JsonItems, JsonMembers, JsonObject, JsonRef};
 pub(crate) use tape::{Patches, Tape};
 
