@@ -18,6 +18,7 @@ PreToolUse hook refuses the call.
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -111,13 +112,40 @@ def push_base():
     return [f'{upstream}..HEAD'] if upstream else ['HEAD', '--not', '--remotes']
 
 
+def commit_message(command, cwd):
+    """The message a `git commit` command line carries, as far as it can be read.
+
+    Only the message: the rest of the line (a `cd` into a checkout, a path
+    passed to another tool) never reaches the history."""
+    parts = []
+    # -m / --message, quoted or bare, as many as are given.
+    for match in re.finditer(
+            r'(?:^|\s)(?:-m|--message)(?:=|\s+)("(?:[^"\\]|\\.)*"|\'[^\']*\'|\S+)', command):
+        value = match.group(1)
+        parts.append(value[1:-1] if value[:1] in '"\'' else value)
+    # Heredoc bodies, which is how `-F -` is fed.
+    for match in re.finditer(r'<<-?\s*([\'"]?)(\w+)\1[^\n]*\n(.*?)\n\s*\2\s*(?:\n|$)',
+                             command, re.S):
+        parts.append(match.group(3))
+    # -F / --file naming a file, read relative to where the command runs.
+    for match in re.finditer(r'(?:^|\s)(?:-F|--file)(?:=|\s+)("[^"]*"|\'[^\']*\'|\S+)', command):
+        path = match.group(1).strip('"\'')
+        if path != '-':
+            try:
+                with open(os.path.join(cwd, path), encoding='utf-8', errors='replace') as f:
+                    parts.append(f.read())
+            except OSError:
+                pass
+    return '\n'.join(parts)
+
+
 def hook():
     payload = json.load(sys.stdin)
     command = (payload.get('tool_input') or {}).get('command') or ''
-    if not re.search(r'\bgit\b[^\n|;&]*\b(?:commit|push)\b', command):
-        return 0
-    found = findings(command, lambda n: f'command line {n}')
+    found = []
     if re.search(r'\bgit\b[^\n|;&]*\bcommit\b', command):
+        message = commit_message(command, payload.get('cwd') or os.getcwd())
+        found += findings(message, lambda n: f'commit message line {n}')
         found += check_staged()
     if re.search(r'\bgit\b[^\n|;&]*\bpush\b', command):
         found += check_range(push_base())
