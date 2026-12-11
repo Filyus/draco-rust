@@ -20,7 +20,12 @@ pub struct AccessorData {
     pub components: u8,
     /// Original glTF component type code.
     pub component_type: u32,
-    /// Draco storage type used for materialization.
+    /// Draco storage type used for materialization: the width and layout of
+    /// each component in `bytes`.
+    ///
+    /// Draco has no 16-bit float type, so a `float16` accessor (component
+    /// type 5131) is `Uint16` here and its components are the raw IEEE 754
+    /// half-precision bits. Read `component_type` to tell the two apart.
     pub data_type: DataType,
     /// Whether integer values use normalized interpretation.
     pub normalized: bool,
@@ -120,7 +125,8 @@ impl<'a> DocumentAccessorSource<'a> {
             5126 => DataType::Float32,
             5124 => DataType::Int32,
             // `DataType` has no f16 variant. Its on-disk layout is identical
-            // to u16; `component` is preserved separately for packed output.
+            // to u16; `component` is preserved separately, and
+            // `AccessorData::data_type` says how to tell them apart.
             5131 => DataType::Uint16,
             5130 => DataType::Float64,
             5134 => DataType::Int64,

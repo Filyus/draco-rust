@@ -227,6 +227,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not a non-negative integer, and a view with no `buffer` or
   `byteLength`, which the check could not reach and a writer carried out
   as it came in.
+- **`AccessorData::data_type` says what a `float16` accessor reads as.**
+  Draco has no half-precision type, so it is `Uint16` holding the raw bits,
+  told apart by `component_type` 5131.
 - **`Document` states its 4 GiB bound.** Its tape addresses JSON text with
   32-bit offsets: parsing refuses a larger input, and a tree edited past that
   size panics when next read, which its documentation now says.
