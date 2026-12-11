@@ -146,8 +146,8 @@ assert.match(invalidResult.errors.join('\n'), /hierarchy cycle/);
 // A glTF 2.1 GLB names its BIN chunk; the embedded `.gltf` keeps only the URI,
 // and the rest of the JSON as it was written, 64-bit bounds past 2^53 included.
 {
-  const glbOf = (document: string) => {
-    const json = new TextEncoder().encode(document.padEnd(Math.ceil(document.length / 4) * 4 + 4, ' '));
+  const glbOf = (document: string, padding = ' ') => {
+    const json = new TextEncoder().encode(document.padEnd(Math.ceil(document.length / 4) * 4 + 4, padding));
     const bin = new Uint8Array([1, 2, 3, 0]);
     const glb = new Uint8Array(12 + 8 + json.length + 8 + bin.length);
     const view = new DataView(glb.buffer);
@@ -177,6 +177,35 @@ assert.match(invalidResult.errors.join('\n'), /hierarchy cycle/);
     )),
     /unique ID "c"/,
   );
+
+  // NUL padding is padding too.
+  const nulPadded = glbToEmbeddedGltf(glbOf('{"asset":{"version":"2.0"},"buffers":[{"byteLength":3}]}', '\0'));
+  assert.equal(JSON.parse(nulPadded).buffers[0].uri, 'data:application/octet-stream;base64,AQID');
+  // A buffer with any `uri` is not the BIN chunk, and gets no second one.
+  for (const uri of ['""', 'null']) {
+    const kept = glbToEmbeddedGltf(glbOf(`{"asset":{"version":"2.0"},"buffers":[{"byteLength":3,"uri":${uri}}]}`));
+    assert.equal(kept.match(/"uri"/g)?.length, 1, `uri ${uri}`);
+  }
+  // The scanner and JSON.parse disagree on which of two keys counts.
+  for (const document of [
+    '{"asset":{"version":"2.0"},"buffers":[{"byteLength":3}],"buffers":[{"byteLength":3,"uri":"a.bin"}]}',
+    '{"asset":{"version":"2.0"},"buffers":[{"byteLength":3,"byteLength":2}]}',
+  ]) {
+    assert.throws(() => glbToEmbeddedGltf(glbOf(document)), /twice/, document);
+  }
+  // A string too long for the engine is said in words.
+  const btoaOf = globalThis.btoa;
+  globalThis.btoa = () => {
+    throw new RangeError('Invalid string length');
+  };
+  try {
+    assert.throws(
+      () => glbToEmbeddedGltf(glbOf('{"asset":{"version":"2.0"},"buffers":[{"byteLength":3}]}')),
+      /export as GLB/,
+    );
+  } finally {
+    globalThis.btoa = btoaOf;
+  }
 }
 
 console.log('SceneDocument contract validation passed');

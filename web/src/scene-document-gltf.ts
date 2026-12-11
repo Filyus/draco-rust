@@ -285,10 +285,20 @@ export function glbToEmbeddedGltf(glb: Uint8Array): string {
   }
   if (!json) throw new Error('GLB has no JSON chunk');
 
-  json = json.trimEnd();
+  // The chunk is padded with spaces, or NUL from some writers; nothing else
+  // past the closing brace is JSON, and `trimEnd` would take Unicode spaces a
+  // parser refuses as well.
+  json = json.replace(/[ \t\r\n\0]+$/, '');
   const document = JSON.parse(json);
+  // The text below is patched where the scanner finds a member and the checks
+  // read what `JSON.parse` kept, which are the first and the last of a
+  // duplicated key: with one of each they are the same member.
+  const rootMembers = jsonMembers(json, skipJsonSpace(json, 0));
+  refuseDuplicateKeys(rootMembers, 'the glTF root');
   const buffer = document.buffers?.[0];
-  if (!binary || !buffer || buffer.uri) return json;
+  // Any `uri`, an empty or a malformed one too, means the buffer is not the
+  // BIN chunk, and keeping it beside a new one would write the key twice.
+  if (!binary || !buffer || typeof buffer !== 'object' || 'uri' in buffer) return json;
   // A glTF 2.1 buffer names its GLB chunk, and a `.gltf` file has no chunks:
   // the `chunk` goes, and with it anything a unique ID could name there.
   for (const [uid, entry] of Object.entries(document.uniqueIds ?? {})) {
@@ -300,14 +310,25 @@ export function glbToEmbeddedGltf(glb: Uint8Array): string {
   // The chunk is padded to four bytes and the buffer is not, so the declared
   // length decides how much of it is the buffer.
   const bytes = binary.subarray(0, buffer.byteLength ?? binary.byteLength);
-  const buffers = jsonMembers(json, skipJsonSpace(json, 0)).find((member) => member.key === 'buffers');
+  const buffers = rootMembers.find((member) => member.key === 'buffers');
   const open = buffers && skipJsonSpace(json, buffers.value + 1);
   if (open === undefined || json[open] !== '{') throw new Error('GLB JSON has no buffers[0] object');
-  const kept = jsonMembers(json, open)
+  const bufferMembers = jsonMembers(json, open);
+  refuseDuplicateKeys(bufferMembers, 'buffers[0]');
+  const kept = bufferMembers
     .filter((member) => member.key !== 'chunk')
     .map((member) => json.slice(member.start, member.end));
   kept.push(`"uri":"data:application/octet-stream;base64,${base64(bytes)}"`);
   return `${json.slice(0, open)}{${kept.join(',')}}${json.slice(skipJsonValue(json, open))}`;
+}
+
+/** Refuses an object that names one key twice; see `glbToEmbeddedGltf`. */
+function refuseDuplicateKeys(members: { key: string }[], where: string) {
+  const seen = new Set<string>();
+  for (const { key } of members) {
+    if (seen.has(key)) throw new Error(`GLB JSON names ${JSON.stringify(key)} twice in ${where}`);
+    seen.add(key);
+  }
 }
 
 function skipJsonSpace(text: string, index: number): number {
@@ -362,13 +383,27 @@ function jsonMembers(text: string, open: number): { key: string; start: number; 
 }
 
 /** Base64, in chunks: one `String.fromCharCode` over a megabyte overflows. */
+/**
+ * Base64 of `bytes`, encoded a few kilobytes at a time so no intermediate
+ * string is as long as the input. The output itself is a third longer than
+ * the input, and past a few hundred megabytes that is longer than a browser
+ * lets a string be; that is said in words rather than as a `RangeError`.
+ */
 function base64(bytes: Uint8Array): string {
-  let binary = '';
-  const step = 0x8000;
-  for (let offset = 0; offset < bytes.length; offset += step) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + step));
+  // A multiple of three, so every piece but the last encodes without padding.
+  const step = 3 * 0x2000;
+  const pieces: string[] = [];
+  try {
+    for (let offset = 0; offset < bytes.length; offset += step) {
+      pieces.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + step))));
+    }
+    return pieces.join('');
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    throw new Error(
+      `A ${bytes.length}-byte buffer does not fit in a JSON glTF string in this browser; export as GLB instead`,
+    );
   }
-  return btoa(binary);
 }
 
 function lowerAccessor(

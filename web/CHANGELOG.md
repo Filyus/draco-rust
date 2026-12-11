@@ -8,6 +8,20 @@ has changed in them; each package version has a section of its own.
 
 ## Unreleased
 
+- JSON glTF export of a GLB (`glbToEmbeddedGltf`) refuses JSON that names
+  a key twice in the root or in `buffers[0]`, where it patched the first and
+  checked the last; leaves a buffer with any `uri`, an empty one or `null`
+  too, as it is rather than giving it a second; trims only JSON whitespace
+  and NUL padding after the document; and encodes base64 in pieces, saying a
+  buffer is too large for a JSON glTF string in the browser instead of
+  throwing a bare `RangeError`.
+- Folder intake finds the companions of a GLB v3, reading its first plain
+  JSON chunk where it read the version 2 offsets, and the URIs a glTF 2.1
+  document's `files` name, alongside its buffers and images. A `buffers`,
+  `images` or `files` that is not an array, or a URI that does not decode,
+  names nothing, and a GLB header cut short of its chunk length reads as no
+  document, so the reader refuses such a file with its own reason instead
+  of a `TypeError`, `URIError` or `RangeError`.
 - `GltfAsset` opens a document, its resources and the nested assets
   `loadAsset` reads under resource quotas -- 1 GiB a buffer, 2 GiB in all --
   so an input declaring a larger buffer is refused with an error rather than
