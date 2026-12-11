@@ -8,6 +8,10 @@ has changed in them; each package version has a section of its own.
 
 ## Unreleased
 
+- `GltfAsset` opens a document, its resources and the nested assets
+  `loadAsset` reads under resource quotas -- 1 GiB a buffer, 2 GiB in all --
+  so an input declaring a larger buffer is refused with an error rather than
+  aborting the module when WASM memory runs out.
 - `GltfAsset.glbExport(version, allowUnverifiedExtensions)` returns a
   `GlbExport` whose `bytes()` is the container and `unverifiedExtensions()`
   names the extensions a buffer merge carried without verifying them. The

@@ -599,6 +599,21 @@ pub fn supported_extensions() -> Vec<String> {
     vec!["gltf".into(), "glb".into()]
 }
 
+/// The resource quotas every asset this module opens is read under.
+///
+/// WASM32 has at most 4 GiB of linear memory, and an allocation that cannot
+/// grow it aborts the module where an infallible one is made. Refusing a
+/// buffer larger than a quarter of that, or buffers above half of it in all,
+/// turns such an input into an error before anything is copied, while
+/// leaving room for the input, its decoded geometry and the output.
+fn asset_limits() -> ResourceLimits {
+    ResourceLimits {
+        max_resource_bytes: Some(1 << 30),
+        max_total_buffer_bytes: Some(1 << 31),
+        ..ResourceLimits::default()
+    }
+}
+
 /// Inspects JSON glTF or GLB without resolving external resources.
 #[wasm_bindgen]
 pub fn inspect_gltf(data: &[u8]) -> JsValue {
@@ -641,7 +656,7 @@ impl GltfAsset {
             data,
             None,
             None,
-            &ResourceLimits::default(),
+            &asset_limits(),
             &decode_options,
             profile(validation_profile)?,
             &ExtensionRegistry::default(),
@@ -667,7 +682,7 @@ impl GltfAsset {
             data,
             None,
             Some(&resolver),
-            &ResourceLimits::default(),
+            &asset_limits(),
             &decode_options,
             profile(validation_profile)?,
             &ExtensionRegistry::default(),
@@ -977,7 +992,7 @@ impl GltfAsset {
             .load_asset_with_depth(
                 draco_gltf::FileIndex(file),
                 &self.resolver,
-                &ResourceLimits::default(),
+                &asset_limits(),
                 profile(validation_profile)?,
                 &ExtensionRegistry::default(),
                 max_depth,
@@ -1362,5 +1377,36 @@ impl GltfBundle {
             .get(index)
             .map(|resource| resource.bytes.clone())
             .ok_or_else(|| JsValue::from_str("resource index is out of range"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A buffer past the quota is refused before it is allocated: here a
+    /// meshopt fallback buffer, which a reader allocates zeroed from its
+    /// declared `byteLength` alone.
+    #[test]
+    fn asset_limits_refuse_a_buffer_past_the_quota() {
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"extensionsUsed":["EXT_meshopt_compression"],"extensionsRequired":["EXT_meshopt_compression"],"buffers":[{{"byteLength":{},"extensions":{{"EXT_meshopt_compression":{{"fallback":true}}}}}}]}}"#,
+            (1usize << 30) + 1
+        );
+        let error = parse_with_options(
+            json.as_bytes(),
+            None,
+            None,
+            &asset_limits(),
+            &draco_gltf::DracoDecodeOptions::default(),
+            ValidationProfile::Gltf20,
+            &ExtensionRegistry::default(),
+        )
+        .err()
+        .expect("a buffer past the quota is refused");
+        assert!(
+            error.to_string().contains("meshopt fallback buffer"),
+            "{error}"
+        );
     }
 }
