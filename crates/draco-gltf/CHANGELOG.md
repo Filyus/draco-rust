@@ -227,6 +227,14 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not a non-negative integer, and a view with no `buffer` or
   `byteLength`, which the check could not reach and a writer carried out
   as it came in.
+- **A rewritten primitive's accessors keep their `name`, `extras` and
+  bounds.** `write_primitive`, Fallback compression and
+  `decompress_in_place` built each replacement accessor from the geometry
+  alone, dropping what described the attribute and writing `min`/`max` for
+  `POSITION` only, so a unique ID naming one of those was refused. The
+  replacement now takes the old accessor's `name` and `extras`, and bounds
+  recomputed from the new values where the old one had them; its
+  `extensions`, which may describe the old bytes, still go.
 - **Output stores no meshopt fallback buffer a reader decodes into.** With
   the meshopt extension required, a fallback buffer holds what its
   compressed views decode to, and GLB and `.gltf` output wrote those decoded

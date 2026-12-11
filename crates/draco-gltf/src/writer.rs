@@ -229,6 +229,38 @@ impl Import {
             .get("indices")
             .and_then(Value::as_u64)
             .and_then(|index| usize::try_from(index).ok());
+        // What a replacement keeps of the accessor it replaces: its `name`
+        // and `extras`, which describe the attribute rather than its bytes,
+        // and bounds, recomputed from the new values where the old accessor
+        // had them. Its `extensions` may describe the old bytes, and go.
+        let accessor_of = |index: Option<usize>| {
+            index.and_then(|index| root.get("accessors")?.as_array()?.get(index))
+        };
+        let kept = |accessor: Option<&Value>| -> (Vec<(String, Value)>, bool) {
+            let Some(accessor) = accessor else {
+                return (Vec::new(), false);
+            };
+            let members = ["name", "extras"]
+                .into_iter()
+                .filter_map(|name| Some((name.to_owned(), accessor.get(name)?.clone())))
+                .collect();
+            (
+                members,
+                accessor.get("min").is_some() || accessor.get("max").is_some(),
+            )
+        };
+        let attribute_kept: Vec<(Vec<(String, Value)>, bool)> = geometry
+            .attributes()
+            .iter()
+            .map(|attribute| {
+                let source = source_attributes
+                    .iter()
+                    .find(|(semantic, _)| semantic == attribute.semantic())
+                    .map(|(_, index)| *index);
+                kept(accessor_of(source))
+            })
+            .collect();
+        let (index_kept, _) = kept(accessor_of(source_indices));
 
         let buffer_index = self.resources.buffers.len();
         let mut bytes = Vec::new();
@@ -294,16 +326,27 @@ impl Import {
             if attribute.normalized() {
                 accessor["normalized"] = Value::Bool(true);
             }
+            let (members, bounded) = &attribute_kept[offset];
             if attribute.semantic() == "POSITION" {
                 let (min, max) = position_bounds(attribute)?;
                 accessor["min"] = Value::Array(min);
                 accessor["max"] = Value::Array(max);
+            } else if *bounded && !attribute.normalized() {
+                // Bounds glTF does not require are recomputed where they can
+                // be; a normalized accessor's would need its normalization.
+                if let Ok((min, max)) = position_bounds(attribute) {
+                    accessor["min"] = Value::Array(min);
+                    accessor["max"] = Value::Array(max);
+                }
+            }
+            for (name, value) in members {
+                accessor[name.as_str()] = value.clone();
             }
             ensure_root_array(root, "accessors")?.push(accessor);
         }
         let index_accessor = if let (Some(indices), Some(view)) = (geometry.indices(), index_view) {
             let index = ensure_root_array(root, "accessors")?.len();
-            ensure_root_array(root, "accessors")?.push(Value::object([
+            let mut accessor = Value::object([
                 ("bufferView", Value::from(first_view + view)),
                 (
                     "componentType",
@@ -311,7 +354,11 @@ impl Import {
                 ),
                 ("count", Value::from(indices.count())),
                 ("type", Value::from("SCALAR")),
-            ]));
+            ]);
+            for (name, value) in &index_kept {
+                accessor[name.as_str()] = value.clone();
+            }
+            ensure_root_array(root, "accessors")?.push(accessor);
             Some(index)
         } else {
             None

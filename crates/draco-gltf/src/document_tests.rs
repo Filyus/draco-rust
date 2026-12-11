@@ -2185,6 +2185,45 @@ mod compression_tests {
         assert_eq!(pointers[0].1, format!("/accessors/{accessor}/count"));
     }
 
+    /// A replacement accessor keeps the `name` and `extras` of the one it
+    /// replaces, so a unique ID naming either moves with it, and gets bounds
+    /// where the old one had them.
+    #[test]
+    fn rewriting_a_primitive_keeps_what_describes_its_accessors() {
+        let input = br#"{"asset":{"version":"2.1"},
+            "buffers":[{"byteLength":60,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAA/"}],
+            "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":24}],
+            "accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":3,"min":[0,0,0],"max":[1,1,0],
+                          "name":"corner","extras":{"tag":1}},
+                         {"bufferView":1,"componentType":5126,"type":"VEC2","count":3,"min":[0,0],"max":[1,1],
+                          "name":"uv"}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1}}]}],
+            "uniqueIds":{"name":{"pointer":"/accessors/0/name"},"tag":{"pointer":"/accessors/0/extras/tag"},
+                         "uv":{"pointer":"/accessors/1/max"}}}"#;
+        let fallback = crate::CompressionOptions {
+            mode: crate::CompressionMode::Fallback,
+            ..crate::CompressionOptions::default()
+        };
+        let mut import = parse(input, ValidationProfile::Gltf21Draft).unwrap();
+        import
+            .compress_primitive(crate::MeshIndex(0), 0, fallback)
+            .unwrap();
+        let root = import.document().as_value();
+        let attributes = &root["meshes"][0]["primitives"][0]["attributes"];
+        let position = &root["accessors"][attributes["POSITION"].as_u64().unwrap() as usize];
+        let uv = &root["accessors"][attributes["TEXCOORD_0"].as_u64().unwrap() as usize];
+        assert_eq!(position["name"].as_str(), Some("corner"));
+        assert_eq!(position["extras"]["tag"].as_u64(), Some(1));
+        assert_eq!(uv["name"].as_str(), Some("uv"));
+        assert!(uv.get("min").is_some() && uv.get("max").is_some());
+        let named: Vec<&str> = import
+            .document()
+            .unique_ids()
+            .filter_map(|(uid, _)| import.document().unique_id(uid).map(|_| uid))
+            .collect();
+        assert_eq!(named, ["name", "tag", "uv"]);
+    }
+
     /// Compaction keeps `uint64` sparse indices on eight bytes, as glTF 2.1
     /// aligns them, though no accessor has 8-byte components.
     #[test]
