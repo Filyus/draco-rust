@@ -451,7 +451,8 @@ export function animatedTranslation(): string {
       { buffer: 0, byteOffset: 8, byteLength: 24 },
     ],
     accessors: [
-      { bufferView: 0, componentType: 5126, count: 2, type: 'SCALAR' },
+      // An animation input must declare its bounds.
+      { bufferView: 0, componentType: 5126, count: 2, type: 'SCALAR', min: [0], max: [1] },
       { bufferView: 1, componentType: 5126, count: 2, type: 'VEC3' },
     ],
     nodes: [{}],

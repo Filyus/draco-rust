@@ -65,8 +65,10 @@ const accessors = [
   { bufferView: 2, componentType: 5123, count: 3, type: 'SCALAR' },
   ...Array.from({ length: TARGETS }, (_, target) => ({
     bufferView: 3, byteOffset: target * 36, componentType: 5126, count: 3, type: 'VEC3',
+    // Morph POSITION deltas declare their bounds like the base POSITION.
+    min: [0, 0, 0], max: [Math.fround(0.01 * (target + 1)), 0, 0],
   })),
-  { bufferView: 4, componentType: 5126, count: 2, type: 'SCALAR' },
+  { bufferView: 4, componentType: 5126, count: 2, type: 'SCALAR', min: [0], max: [1] },
   { bufferView: 5, componentType: 5126, count: 2 * TARGETS, type: 'SCALAR' },
 ];
 const timesAccessor = 3 + TARGETS;

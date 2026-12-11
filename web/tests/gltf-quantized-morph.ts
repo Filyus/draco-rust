@@ -90,10 +90,10 @@ const document = {
   accessors: [
     { bufferView: 0, componentType: 5123, count: 3, type: 'VEC3', min: [0, 0, 0], max: [1000, 1000, 0] },
     { bufferView: 1, componentType: 5120, count: 3, type: 'VEC3', normalized: true },
-    { bufferView: 2, componentType: 5122, count: 3, type: 'VEC3' },
+    { bufferView: 2, componentType: 5122, count: 3, type: 'VEC3', min: [0, -250, 0], max: [250, 0, 0] },
     { bufferView: 3, componentType: 5120, count: 3, type: 'VEC3', normalized: true },
     { bufferView: 4, componentType: 5123, count: 3, type: 'SCALAR' },
-    { bufferView: 5, componentType: 5126, count: 2, type: 'SCALAR' },
+    { bufferView: 5, componentType: 5126, count: 2, type: 'SCALAR', min: [0], max: [1] },
     { bufferView: 6, componentType: 5121, count: 2, type: 'SCALAR', normalized: true },
   ],
   bufferViews: [
