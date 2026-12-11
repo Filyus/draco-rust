@@ -226,6 +226,12 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not a non-negative integer, and a view with no `buffer` or
   `byteLength`, which the check could not reach and a writer carried out
   as it came in.
+- **A `uri`, a meshopt `fallback` tag and sparse index types are checked in
+  every build.** A `uri` of a buffer, image or file that is not a string,
+  and a `fallback` that is not a boolean, read as absent; `uint64` sparse
+  indices in a glTF 2.0 document were read. Each is refused. Under
+  `strict-validation`, `aliases` belong to a file of a glTF media type unless
+  the document declares an extension, which may allow others.
 - **Merged and compacted buffers keep every offset modulo eight.** GLB
   output started each merged buffer on four bytes, and Draco compaction kept
   offsets modulo four, unless an accessor had 8-byte components; a view only

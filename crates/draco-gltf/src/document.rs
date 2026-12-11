@@ -370,6 +370,23 @@ impl Document {
                 format!("buffers[{index}].byteLength")
             })?;
         }
+        // A `uri` that is not a string would read as absent: buffer 0 of a
+        // GLB would take the BIN chunk, an image or file its buffer view.
+        for name in ["buffers", "images", "files"] {
+            for (index, object) in list(name).iter().enumerate() {
+                if object.get("uri").is_some_and(|uri| uri.as_str().is_none()) {
+                    return Err(Error::Validation(vec![format!(
+                        "{name}[{index}].uri is not a string"
+                    )]));
+                }
+            }
+        }
+        let version_2_1 = root
+            .get("asset")
+            .and_then(|asset| asset.get("version"))
+            .and_then(JsonRef::as_str)
+            .and_then(parse_asset_version)
+            .is_some_and(|version| version >= (2, 1));
         for (index, view) in list("bufferViews").iter().enumerate() {
             for field in ["byteOffset", "byteStride", "byteLength"] {
                 integer(view.get(field), &|| format!("bufferViews[{index}].{field}"))?;
@@ -415,6 +432,16 @@ impl Document {
                 })?;
             }
             let sparse = accessor.get("sparse");
+            // The reader takes sparse indices of the types the asset's
+            // version has: `uint64` only from glTF 2.1.
+            let index_type = sparse
+                .and_then(|sparse| sparse.get("indices")?.get("componentType"))
+                .and_then(JsonRef::as_u64);
+            if index_type == Some(5135) && !version_2_1 {
+                return Err(Error::Validation(vec![format!(
+                    "accessors[{index}].sparse.indices are uint64, which glTF 2.0 does not have"
+                )]));
+            }
             for part in ["indices", "values"] {
                 let owner = sparse.and_then(|sparse| sparse.get(part));
                 for field in ["bufferView", "byteOffset"] {

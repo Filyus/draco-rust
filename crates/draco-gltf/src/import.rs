@@ -2881,9 +2881,17 @@ pub fn parse_with_options(
                     })?,
             ),
         };
-        let meshopt_fallback = meshopt_extension(buffer.value().get("extensions"))
-            .and_then(|(_, value)| value.get("fallback"))
-            .is_some_and(|value| value.as_bool() == Some(true))
+        // `fallback` is a boolean; read as false, any other value would make
+        // the placeholder's zeros a buffer of stored bytes that is not there.
+        let tag = meshopt_extension(buffer.value().get("extensions"))
+            .and_then(|(_, value)| value.get("fallback"));
+        if tag.is_some_and(|tag| tag.as_bool().is_none()) {
+            return Err(Error::Validation(vec![format!(
+                "buffer {} meshopt fallback is not a boolean",
+                buffer.index().0
+            )]));
+        }
+        let meshopt_fallback = tag.is_some_and(|value| value.as_bool() == Some(true))
             || placeholders.get(buffer.index().0).copied().unwrap_or(false);
         references.push(GltfBufferReference {
             uri,
@@ -3159,6 +3167,14 @@ mod tests {
 
         assert!(glb(document("", "", "")).is_err());
         assert!(glb(document(required, r#",{"buffer":1,"byteLength":4}"#, "")).is_err());
+        // A tag that is not a boolean is refused, not read as false.
+        for tag in ["1", r#""true""#, "null"] {
+            let json = document(required, "", "").replace(
+                r#"{"byteLength":4}]"#,
+                &format!(r#"{{"byteLength":4,"extensions":{{"EXT_meshopt_compression":{{"fallback":{tag}}}}}}}]"#),
+            );
+            assert!(glb(json).is_err(), "{tag}");
+        }
     }
 
     /// A meshopt `byteOffset` or `filter` that is present but not of its type

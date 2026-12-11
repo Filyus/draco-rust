@@ -307,6 +307,17 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
             let aliases = aliases
                 .as_array()
                 .ok_or_else(|| Error::Validation(vec!["file aliases is not an array".into()]))?;
+            // Aliases redirect the resources of a glTF asset, so only a file
+            // of a glTF media type defines them; an extension may allow more.
+            let gltf = matches!(
+                file.get("mimeType").and_then(JsonRef::as_str),
+                Some("model/gltf+json" | "model/gltf-binary")
+            );
+            if !gltf && !custom_types {
+                return Err(Error::Validation(vec![
+                    "file aliases belong to a file of a glTF media type".into(),
+                ]));
+            }
             for entry in aliases {
                 if entry.get("alias").and_then(JsonRef::as_str).is_none() {
                     return Err(Error::Validation(vec![

@@ -956,6 +956,52 @@ fn buffer_views_end_inside_their_buffer() {
     );
 }
 
+/// A `uri` is a string and `uint64` sparse indices are glTF 2.1, in every
+/// build; under `strict-validation`, aliases belong to a glTF file.
+#[test]
+fn uris_are_strings_and_uint64_sparse_indices_are_2_1() {
+    let parsed = |json: &str, profile| {
+        Document::from_json_bytes(json.as_bytes())
+            .unwrap()
+            .validate(profile)
+    };
+    for name in ["buffers", "images", "files"] {
+        let json =
+            format!(r#"{{"asset":{{"version":"2.0"}},"{name}":[{{"byteLength":1,"uri":5}}]}}"#);
+        assert!(
+            parsed(&json, ValidationProfile::Gltf21Draft).is_err(),
+            "{json}"
+        );
+    }
+    let sparse = |version: &str| {
+        format!(
+            r#"{{"asset":{{"version":"{version}"}},"buffers":[{{"byteLength":8}}],"bufferViews":[{{"buffer":0,"byteLength":8}}],"accessors":[{{"componentType":5126,"count":1,"type":"SCALAR","sparse":{{"count":1,"indices":{{"bufferView":0,"componentType":5135}},"values":{{"bufferView":0}}}}}}]}}"#
+        )
+    };
+    assert!(parsed(&sparse("2.0"), ValidationProfile::Gltf20).is_err());
+    parsed(&sparse("2.1"), ValidationProfile::Gltf21Draft).unwrap();
+
+    #[cfg(feature = "strict-validation")]
+    {
+        let aliases = |mime: &str, used: &str| {
+            format!(
+                r#"{{"asset":{{"version":"2.1"}}{used},"files":[{{"uri":"a","mimeType":"{mime}","aliases":[{{"alias":"x.bin","file":1}}]}},{{"uri":"b.bin","mimeType":"application/octet-stream"}}]}}"#
+            )
+        };
+        parsed(
+            &aliases("model/gltf-binary", ""),
+            ValidationProfile::Gltf21Draft,
+        )
+        .unwrap();
+        assert!(parsed(&aliases("image/png", ""), ValidationProfile::Gltf21Draft).is_err());
+        parsed(
+            &aliases("image/png", r#","extensionsUsed":["X"]"#),
+            ValidationProfile::Gltf21Draft,
+        )
+        .unwrap();
+    }
+}
+
 /// A reference a reader would take as absent when it is not an index -- an
 /// accessor's or sparse part's bufferView, a primitive's indices, attribute
 /// or morph target -- is refused by the validation every build runs, so a
