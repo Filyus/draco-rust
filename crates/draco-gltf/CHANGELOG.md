@@ -227,6 +227,14 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not a non-negative integer, and a view with no `buffer` or
   `byteLength`, which the check could not reach and a writer carried out
   as it came in.
+- **A nested asset reads its URIs in its own scope.** Relative URIs in a
+  file loaded with `load_asset` resolve from that file's directory rather
+  than the root's (`sub/child.gltf` naming `mesh.bin` asks for
+  `sub/mesh.bin`), dot segments removed, so a cycle through `..` is caught as
+  one. Its `aliases` stay with the import and redirect its images and its own
+  `files` too, not only the buffers read while it was parsed. A nested file
+  embedded in a buffer view is held to `max_resource_bytes`, checked before
+  it is copied.
 - **`decompress_in_place` finds the root arrays once per pass.** Each
   rewritten primitive looked `meshes`, `accessors`, `bufferViews` and
   `buffers` up by scanning the root's members, about twenty times, so unknown

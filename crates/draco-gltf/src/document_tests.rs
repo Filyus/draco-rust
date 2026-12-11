@@ -593,6 +593,115 @@ fn only_a_matching_alias_redirects_a_nested_uri() {
     assert_eq!(named.resources.buffers, vec![vec![9; 36]]);
 }
 
+/// A nested file's relative URIs are read from its own directory, deeper
+/// files' from theirs, and a cycle through `..` is still a cycle.
+#[cfg(feature = "resources")]
+#[test]
+fn nested_assets_resolve_relative_uris_from_their_directory() {
+    let asked = std::cell::RefCell::new(Vec::new());
+    let resolver = |uri: &str| {
+        asked.borrow_mut().push(uri.to_owned());
+        match uri {
+            "sub/child.gltf" => Ok(br#"{"asset":{"version":"2.1"},"buffers":[{"byteLength":4,"uri":"mesh.bin"},{"byteLength":4,"uri":"../shared.bin"}],"files":[{"uri":"deeper/leaf.gltf","mimeType":"model/gltf+json"},{"uri":"../sub/child.gltf","mimeType":"model/gltf+json"}]}"#.to_vec()),
+            "sub/deeper/leaf.gltf" => Ok(br#"{"asset":{"version":"2.1"},"buffers":[{"byteLength":4,"uri":"leaf.bin"}]}"#.to_vec()),
+            "sub/mesh.bin" | "shared.bin" | "sub/deeper/leaf.bin" => Ok(vec![1; 4]),
+            _ => Err(crate::GltfError::ExternalResourceDenied(uri.into())),
+        }
+    };
+    let root = parse(
+        br#"{"asset":{"version":"2.1"},"files":[{"uri":"sub/child.gltf","mimeType":"model/gltf+json"}]}"#,
+        ValidationProfile::Gltf21Draft,
+    )
+    .unwrap();
+    let load = |import: &crate::Import, file: usize| {
+        import.load_asset(
+            crate::FileIndex(file),
+            &resolver,
+            &crate::ResourceLimits::default(),
+            ValidationProfile::Gltf21Draft,
+            &crate::ExtensionRegistry::default(),
+        )
+    };
+    let child = load(&root, 0).unwrap();
+    let leaf = load(&child, 0).unwrap();
+    assert_eq!(
+        leaf.provenance(),
+        ["sub/child.gltf", "sub/deeper/leaf.gltf"]
+    );
+    let error = load(&child, 1).err().unwrap();
+    assert!(error.to_string().contains("cyclic"), "{error}");
+    assert_eq!(
+        *asked.borrow(),
+        [
+            "sub/child.gltf",
+            "sub/mesh.bin",
+            "shared.bin",
+            "sub/deeper/leaf.gltf",
+            "sub/deeper/leaf.bin"
+        ]
+    );
+}
+
+/// An alias stays with the import it was loaded for: the nested document's
+/// own `files` and images use it after the load, not only its buffers.
+#[cfg(feature = "write")]
+#[test]
+fn aliases_apply_to_a_nested_files_entries_and_images() {
+    let served = |uri: &str| {
+        match uri {
+        "child.gltf" => Ok(br#"{"asset":{"version":"2.1"},"images":[{"uri":"tex.png","mimeType":"image/png"}],"files":[{"uri":"leaf.gltf","mimeType":"model/gltf+json"}]}"#.to_vec()),
+        "real-leaf.gltf" => Ok(br#"{"asset":{"version":"2.1"}}"#.to_vec()),
+        _ => Err(crate::GltfError::ExternalResourceDenied(uri.into())),
+    }
+    };
+    let mut child = load_alias_child(
+        r#"[{"uri":"child.gltf","mimeType":"model/gltf+json","aliases":[{"alias":"tex.png","file":1},{"alias":"leaf.gltf","file":2}]},{"bufferView":0,"mimeType":"image/png"},{"uri":"real-leaf.gltf","mimeType":"model/gltf+json"}]"#,
+        &served,
+    )
+    .unwrap();
+    let leaf = child
+        .load_asset(
+            crate::FileIndex(0),
+            &served,
+            &crate::ResourceLimits::default(),
+            ValidationProfile::Gltf21Draft,
+            &crate::ExtensionRegistry::default(),
+        )
+        .unwrap();
+    assert_eq!(leaf.provenance(), ["child.gltf", "leaf.gltf"]);
+    let embedded = child
+        .embed_images_in_place(Some(&served), &crate::ResourceLimits::default())
+        .unwrap();
+    assert_eq!(embedded, 1);
+    assert_eq!(child.resources.buffers, vec![vec![7; 36]]);
+}
+
+/// A nested file embedded in a buffer view is held to the resource quota
+/// like one read from a URI, and refused before it is copied.
+#[cfg(feature = "resources")]
+#[test]
+fn embedded_nested_files_are_held_to_the_quota() {
+    let root = parse(
+        br#"{"asset":{"version":"2.1"},"buffers":[{"byteLength":64,"uri":"data:application/octet-stream;base64,e30gICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIA=="}],"bufferViews":[{"buffer":0,"byteLength":64}],"files":[{"bufferView":0,"mimeType":"model/gltf+json"}]}"#,
+        ValidationProfile::Gltf21Draft,
+    )
+    .unwrap();
+    let load = |max: usize| {
+        root.load_asset(
+            crate::FileIndex(0),
+            &|uri: &str| Err(crate::GltfError::ExternalResourceDenied(uri.into())),
+            &crate::ResourceLimits {
+                max_resource_bytes: Some(max),
+                ..crate::ResourceLimits::default()
+            },
+            ValidationProfile::Gltf21Draft,
+            &crate::ExtensionRegistry::default(),
+        )
+    };
+    let error = load(32).err().unwrap();
+    assert!(error.to_string().contains("embedded file is 64 bytes"), "{error}");
+}
+
 #[cfg(feature = "strict-validation")]
 #[test]
 fn validation_rejects_malformed_file_aliases() {

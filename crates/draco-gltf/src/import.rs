@@ -121,6 +121,10 @@ pub struct Import {
     limits: crate::ResourceLimits,
     #[cfg(feature = "resources")]
     provenance: Vec<String>,
+    /// Where the URIs this import's document holds lead, for a nested asset;
+    /// see [`ResourceScope`].
+    #[cfg(feature = "resources")]
+    scope: ResourceScope,
 }
 
 /// A portable JSON glTF document and the companion resources it references.
@@ -148,21 +152,121 @@ pub struct GltfResource {
 /// Default maximum explicit nested-asset depth for [`Import::load_asset`].
 pub const DEFAULT_EXTERNAL_ASSET_DEPTH: usize = 32;
 
-/// Redirects the URIs a nested file contains to the `files` entries its own
-/// `aliases` name, and hands every other URI to the caller's resolver.
+/// Where the URIs inside one file lead: to the `files` entries its
+/// `aliases` name in the file that referenced it, or else relative to the
+/// directory it was read from.
 ///
 /// An alias matches a URI exactly. It applies to the one file that lists it:
-/// files nested deeper do not inherit it.
+/// files nested deeper do not inherit it. It applies to every URI that file
+/// holds -- buffers, images and its own `files` -- for as long as the import
+/// lives, which is why its targets are kept here rather than borrowed from
+/// the referencing import.
 #[cfg(feature = "resources")]
-struct AliasResolver<'a> {
-    import: &'a Import,
-    /// The first file each alias names, looked up once per URI resolved.
-    aliases: std::collections::HashMap<&'a str, FileIndex>,
-    fallback: &'a dyn ResourceResolver,
+#[derive(Clone, Debug, Default)]
+struct ResourceScope {
+    /// The file's directory as a URI reference from the root document,
+    /// ending in `/`; empty for the root and anything beside it.
+    base: String,
+    /// The first target of each alias the referencing file listed.
+    aliases: HashMap<String, AliasTarget>,
 }
 
 #[cfg(feature = "resources")]
-impl ResourceResolver for AliasResolver<'_> {
+#[derive(Clone, Debug)]
+enum AliasTarget {
+    /// A URI as the referencing file resolves it, already placed against its
+    /// directory: handed to the caller's resolver, or decoded when `data:`.
+    Uri(String),
+    /// A file embedded in a buffer view of the referencing file.
+    Bytes(std::sync::Arc<[u8]>),
+    /// A target with no bytes to give, refused when the alias is used.
+    Unusable(String),
+}
+
+#[cfg(feature = "resources")]
+impl ResourceScope {
+    /// Where `uri`, as written in this file, points from the root document's
+    /// directory: a relative path is placed against `base`, anything with a
+    /// scheme or an absolute path is left alone.
+    fn locate<'u>(&self, uri: &'u str) -> std::borrow::Cow<'u, str> {
+        if self.base.is_empty() || !is_relative_path_reference(uri) {
+            return std::borrow::Cow::Borrowed(uri);
+        }
+        std::borrow::Cow::Owned(merge_relative_path(&self.base, uri))
+    }
+
+    /// The directory of a file read from `located`, for its own URIs.
+    fn base_of(located: &str) -> String {
+        let path = &located[..located.find(['?', '#']).unwrap_or(located.len())];
+        path.rfind('/')
+            .map_or_else(String::new, |slash| path[..=slash].to_owned())
+    }
+}
+
+/// Whether `uri` is a relative-path reference (RFC 3986, section 4.2): no
+/// scheme, and not starting with `/`.
+#[cfg(feature = "resources")]
+fn is_relative_path_reference(uri: &str) -> bool {
+    if uri.starts_with('/') {
+        return false;
+    }
+    let first_segment = &uri[..uri.find(['/', '?', '#']).unwrap_or(uri.len())];
+    let Some(colon) = first_segment.find(':') else {
+        return true;
+    };
+    let scheme = &first_segment.as_bytes()[..colon];
+    !(scheme.first().is_some_and(u8::is_ascii_alphabetic)
+        && scheme
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"+-.".contains(byte)))
+}
+
+/// `base` and the relative path `uri` merged, with dot segments removed as
+/// RFC 3986 (section 5.2.4) removes them. A `..` with nothing left to remove
+/// stays, so a file above the root's directory is still named from there.
+#[cfg(feature = "resources")]
+fn merge_relative_path(base: &str, uri: &str) -> String {
+    let split = uri.find(['?', '#']).unwrap_or(uri.len());
+    let (path, suffix) = uri.split_at(split);
+    let merged = format!("{base}{path}");
+    let parts: Vec<&str> = merged.split('/').collect();
+    let mut kept: Vec<&str> = Vec::with_capacity(parts.len());
+    for (index, part) in parts.iter().enumerate() {
+        let last = index + 1 == parts.len();
+        match *part {
+            "." => {}
+            ".." => {
+                if kept.last().is_some_and(|segment| *segment != "..") {
+                    kept.pop();
+                } else {
+                    kept.push("..");
+                }
+            }
+            segment => {
+                kept.push(segment);
+                continue;
+            }
+        }
+        // A path ending in a dot segment names a directory.
+        if last {
+            kept.push("");
+        }
+    }
+    let mut located = kept.join("/");
+    located.push_str(suffix);
+    located
+}
+
+/// Resolves the URIs one file holds through its [`ResourceScope`], handing
+/// what no alias names to the caller's resolver.
+#[cfg(feature = "resources")]
+struct ScopedResolver<'a> {
+    scope: &'a ResourceScope,
+    fallback: Option<&'a dyn ResourceResolver>,
+}
+
+#[cfg(feature = "resources")]
+impl ResourceResolver for ScopedResolver<'_> {
     fn resolve(&self, uri: &str) -> std::result::Result<Vec<u8>, crate::GltfError> {
         self.resolve_with_limit(uri, None)
     }
@@ -172,26 +276,22 @@ impl ResourceResolver for AliasResolver<'_> {
         uri: &str,
         max_bytes: Option<usize>,
     ) -> std::result::Result<Vec<u8>, crate::GltfError> {
-        let Some(target) = self.aliases.get(uri) else {
-            return self.fallback.resolve_with_limit(uri, max_bytes);
-        };
-        let file = self.import.document().file(*target).ok_or_else(|| {
-            crate::GltfError::InvalidGltf(format!("alias {uri:?} names a missing file"))
-        })?;
-        if file.value().get("bufferView").is_some() {
-            let data = self
-                .import
-                .embedded_file_bytes(file.value())
-                .map_err(|error| crate::GltfError::InvalidGltf(error.to_string()))?;
-            crate::container::check_limit(data.len(), max_bytes, uri)?;
-            return Ok(data);
+        match self.scope.aliases.get(uri) {
+            Some(AliasTarget::Bytes(bytes)) => {
+                crate::container::check_limit(bytes.len(), max_bytes, uri)?;
+                Ok(bytes.to_vec())
+            }
+            Some(AliasTarget::Uri(target)) => {
+                crate::resolve_resource_uri(target, self.fallback, max_bytes)
+            }
+            Some(AliasTarget::Unusable(reason)) => Err(crate::GltfError::InvalidGltf(format!(
+                "alias {uri:?} {reason}"
+            ))),
+            None => {
+                let located = self.scope.locate(uri);
+                crate::resolve_resource_uri(&located, self.fallback, max_bytes)
+            }
         }
-        if let Some(source) = file.value().get("uri").and_then(JsonRef::as_str) {
-            return crate::resolve_resource_uri(source, Some(self.fallback), max_bytes);
-        }
-        Err(crate::GltfError::InvalidGltf(format!(
-            "alias {uri:?} names a file with no source"
-        )))
     }
 }
 
@@ -1619,6 +1719,9 @@ impl Import {
         resolver: Option<&dyn ResourceResolver>,
         limits: &ResourceLimits,
     ) -> Result<usize> {
+        // The image URIs are this file's, read through its aliases and from
+        // its directory; the scope is copied out since the loop edits `self`.
+        let scope = self.scope.clone();
         let image_uris: Vec<(usize, String, Option<String>)> = {
             let Some(images) = self
                 .document()
@@ -1727,7 +1830,11 @@ impl Import {
                 (None, None) => None,
             };
 
-            let bytes = resolve_resource_uri(&uri, resolver, effective_limit)?;
+            let scoped = ScopedResolver {
+                scope: &scope,
+                fallback: resolver,
+            };
+            let bytes = resolve_resource_uri(&uri, Some(&scoped), effective_limit)?;
             let inferred = infer_image_mime_type(&uri, &bytes).map(str::to_owned);
             let mime = declared_mime.or_else(|| inferred.clone()).ok_or_else(|| {
                 Error::Extension(format!(
@@ -1902,42 +2009,61 @@ impl Import {
         // A file stored in a buffer view is part of this document, so it
         // cannot be an ancestor: its key names the parent it lives in, which
         // keeps it apart from a view of the same index one level up or down.
-        let source = entry.uri().map(str::to_owned).unwrap_or_else(|| {
-            format!(
-                "{}#bufferView:{}",
-                self.provenance.last().map_or("", String::as_str),
-                entry
-                    .value()
-                    .get("bufferView")
-                    .and_then(JsonRef::as_u64)
-                    .unwrap_or(u64::MAX)
-            )
-        });
+        let source = entry
+            .uri()
+            .map(|uri| self.scope.locate(uri).into_owned())
+            .unwrap_or_else(|| {
+                format!(
+                    "{}#bufferView:{}",
+                    self.provenance.last().map_or("", String::as_str),
+                    entry
+                        .value()
+                        .get("bufferView")
+                        .and_then(JsonRef::as_u64)
+                        .unwrap_or(u64::MAX)
+                )
+            });
         if self.provenance.iter().any(|ancestor| ancestor == &source) {
             return Err(Error::Extension(format!(
                 "cyclic external glTF asset reference: {source}"
             )));
         }
-        let bytes = if let Some(uri) = entry.uri() {
-            crate::resolve_resource_uri(uri, Some(resolver), limits.max_resource_bytes)?
-        } else {
-            self.embedded_file_bytes(entry.value())?
+        let own = ScopedResolver {
+            scope: &self.scope,
+            fallback: Some(resolver),
         };
-        let alias_resolver = AliasResolver {
-            import: self,
+        let bytes = if let Some(uri) = entry.uri() {
+            crate::resolve_resource_uri(uri, Some(&own), limits.max_resource_bytes)?
+        } else {
+            self.embedded_file_bytes(entry.value(), limits.max_resource_bytes)?
+        };
+        let scope = ResourceScope {
+            // An aliased or embedded file has no directory of its own; its
+            // URIs are read from the referencing file's.
+            base: match entry.uri() {
+                Some(uri) if !self.scope.aliases.contains_key(uri) && !uri.starts_with("data:") => {
+                    ResourceScope::base_of(&source)
+                }
+                _ => self.scope.base.clone(),
+            },
             aliases: {
-                let mut aliases = std::collections::HashMap::new();
+                let mut aliases = HashMap::new();
                 for (alias, file) in entry.aliases() {
-                    aliases.entry(alias).or_insert(file);
+                    if !aliases.contains_key(alias) {
+                        let target = self.alias_target(file, limits.max_resource_bytes);
+                        aliases.insert(alias.to_owned(), target);
+                    }
                 }
                 aliases
             },
-            fallback: resolver,
         };
         let mut loaded = parse_with_options(
             &bytes,
             None,
-            Some(&alias_resolver),
+            Some(&ScopedResolver {
+                scope: &scope,
+                fallback: Some(resolver),
+            }),
             limits,
             #[cfg(feature = "draco-decode")]
             &self.draco_decode,
@@ -1948,11 +2074,39 @@ impl Import {
         )?;
         loaded.provenance = self.provenance.clone();
         loaded.provenance.push(source);
+        loaded.scope = scope;
         Ok(loaded)
     }
 
+    /// What an alias naming `file` of this document leads to, read now so
+    /// the nested import can use it after this one is gone. An embedded
+    /// file is copied, refused before the copy when over `max_bytes`; a URI
+    /// is kept as this file resolves it, through its own aliases and
+    /// directory.
     #[cfg(feature = "resources")]
-    fn embedded_file_bytes(&self, file: JsonRef<'_>) -> Result<Vec<u8>> {
+    fn alias_target(&self, file: FileIndex, max_bytes: Option<usize>) -> AliasTarget {
+        let Some(file) = self.document().file(file) else {
+            return AliasTarget::Unusable("names a missing file".into());
+        };
+        if file.value().get("bufferView").is_some() {
+            return match self.embedded_file_bytes(file.value(), max_bytes) {
+                Ok(bytes) => AliasTarget::Bytes(bytes.into()),
+                Err(error) => AliasTarget::Unusable(format!("names an unreadable file: {error}")),
+            };
+        }
+        match file.value().get("uri").and_then(JsonRef::as_str) {
+            Some(uri) => self
+                .scope
+                .aliases
+                .get(uri)
+                .cloned()
+                .unwrap_or_else(|| AliasTarget::Uri(self.scope.locate(uri).into_owned())),
+            None => AliasTarget::Unusable("names a file with no source".into()),
+        }
+    }
+
+    #[cfg(feature = "resources")]
+    fn embedded_file_bytes(&self, file: JsonRef<'_>, max_bytes: Option<usize>) -> Result<Vec<u8>> {
         let view = file
             .get("bufferView")
             .and_then(JsonRef::as_u64)
@@ -1980,6 +2134,7 @@ impl Import {
             .checked_add(length)
             .filter(|end| *end <= bytes.len())
             .ok_or_else(|| Error::Extension("file bufferView is outside its buffer".into()))?;
+        crate::container::check_limit(length, max_bytes, "embedded file")?;
         Ok(bytes[start..end].to_vec())
     }
 }
@@ -3146,6 +3301,8 @@ pub fn parse_with_options(
         limits: *limits,
         #[cfg(feature = "resources")]
         provenance: Vec::new(),
+        #[cfg(feature = "resources")]
+        scope: ResourceScope::default(),
     })
 }
 
@@ -3184,6 +3341,35 @@ fn read_packed_attribute(
 mod tests {
     use super::*;
     use crate::container::build_glb_from_json;
+
+    /// Relative paths merge with the directory and lose their dot segments;
+    /// anything with a scheme or an absolute path is left as written.
+    #[cfg(feature = "resources")]
+    #[test]
+    fn scope_locates_relative_paths_from_its_directory() {
+        let scope = ResourceScope {
+            base: "a/b/".into(),
+            ..ResourceScope::default()
+        };
+        for (uri, expected) in [
+            ("mesh.bin", "a/b/mesh.bin"),
+            ("./mesh.bin", "a/b/mesh.bin"),
+            ("../mesh.bin", "a/mesh.bin"),
+            ("../../../up.bin", "../up.bin"),
+            ("c/./d/../e.bin?x=../y#f", "a/b/c/e.bin?x=../y#f"),
+            ("..", "a/"),
+            ("c:d", "c:d"),
+            ("data:,x", "data:,x"),
+            ("https://host/x.bin", "https://host/x.bin"),
+            ("/x.bin", "/x.bin"),
+            ("1c:d", "a/b/1c:d"),
+        ] {
+            assert_eq!(scope.locate(uri), expected, "{uri}");
+        }
+        assert_eq!(ResourceScope::default().locate("./x.bin"), "./x.bin");
+        assert_eq!(ResourceScope::base_of("a/b/c.gltf?v=1/2"), "a/b/");
+        assert_eq!(ResourceScope::base_of("c.gltf"), "");
+    }
 
     /// What the GLB JSON is by definition: the document as a tree, with each
     /// reference assigned its new value and `buffers` replaced.
