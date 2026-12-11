@@ -8,6 +8,29 @@ on:
   workflow_dispatch:
 
 jobs:
+  leak-check:
+    name: leak-check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # Every commit the push or pull request brings, message and added lines:
+      # a path on someone's disk or a note-store reference stays in the history
+      # even when a later commit removes it.
+      - name: Check new commits for machine-local details
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "No earlier commit to measure from (a new branch or a manual run); nothing checked."
+            exit 0
+          fi
+          python3 tools/leak_check.py "$BASE..HEAD"
+
   rust:
     name: rust
     runs-on: ubuntu-latest

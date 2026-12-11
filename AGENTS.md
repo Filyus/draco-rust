@@ -87,6 +87,12 @@ policy, not so `unsafe` is the first thing reached for.
   groups land in the right per-crate `CHANGELOG.md`.
 - Put benchmark tables and long compatibility notes in the commit body or docs,
   not in the subject.
+- Keep machine-local details out of commits and their messages: paths on your
+  disk, home directories, note-store references, addresses.
+  `tools/leak_check.py` refuses them -- as a Claude Code hook
+  (`.claude/settings.json`) on `git commit` and `git push`, and in CI on every
+  commit a push or pull request brings. A line that must keep a match carries
+  `leak-check: allow`.
 - Keep generated/debug output out of commits unless it is intentional test data.
   The repo has many ignored temporary files under `crates/`; do not clean or
   revert them unless the maintainer explicitly asks.

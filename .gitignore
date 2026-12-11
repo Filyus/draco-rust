@@ -52,7 +52,9 @@ Makefile
 Thumbs.db
 
 # Editors
-.claude/
+.claude/*
+# The project hooks every session gets, cloud ones included.
+!.claude/settings.json
 .vscode/
 
 # Backup files
