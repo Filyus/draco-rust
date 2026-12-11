@@ -196,6 +196,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the web converter's `decompress` stalled on such a scene. The primitives
   are now read from the unchanged import, validated once, and the extension
   lists, unique IDs and validation are settled once at the end.
+- **A meshopt placeholder buffer needs no `fallback` tag.** The extension
+  makes the tag optional, and older gltfpack output leaves it out: a buffer
+  with no URI that only compressed views target, in a document requiring
+  meshopt, was refused as naming neither a URI nor a chunk. It is filled by
+  the decoder as a tagged one is.
 - **`to_gltf_output` writes a URI that several buffers share once.** Each
   buffer became a resource of its own under the shared URI, so writing them
   to disk put the second over the first. Buffers whose bytes begin one

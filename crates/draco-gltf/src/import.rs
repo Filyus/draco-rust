@@ -2132,6 +2132,64 @@ fn remove_meshopt_extension(object: &mut Value) -> bool {
     removed
 }
 
+/// Which buffers are meshopt placeholders without the `fallback` tag, which
+/// the extension calls optional: a buffer with no URI, in a document that
+/// requires meshopt, that only meshopt-compressed views name as their
+/// `buffer` -- no plain view, and no compressed stream, reads it. Such a
+/// buffer has no bytes of its own; the decoder fills it, as it fills a
+/// tagged one.
+fn untagged_meshopt_placeholders(root: JsonRef<'_>) -> Vec<bool> {
+    let required = root
+        .get("extensionsRequired")
+        .and_then(JsonRef::as_array)
+        .unwrap_or_default()
+        .iter()
+        .any(|name| {
+            matches!(
+                name.as_str(),
+                Some(EXT_MESHOPT_COMPRESSION | KHR_MESHOPT_COMPRESSION)
+            )
+        });
+    let buffers = root
+        .get("buffers")
+        .and_then(JsonRef::as_array)
+        .unwrap_or_default();
+    if !required {
+        return vec![false; buffers.len()];
+    }
+    // Per buffer: named by a compressed view's target, named any other way.
+    let mut targeted = vec![false; buffers.len()];
+    let mut read = vec![false; buffers.len()];
+    let index = |value: Option<JsonRef<'_>>| {
+        value
+            .and_then(JsonRef::as_u64)
+            .and_then(|index| usize::try_from(index).ok())
+            .filter(|&index| index < buffers.len())
+    };
+    for view in root
+        .get("bufferViews")
+        .and_then(JsonRef::as_array)
+        .unwrap_or_default()
+    {
+        let extension = meshopt_extension(view.get("extensions")).map(|(_, value)| value);
+        if let Some(buffer) = index(view.get("buffer")) {
+            if extension.is_some() {
+                targeted[buffer] = true;
+            } else {
+                read[buffer] = true;
+            }
+        }
+        if let Some(buffer) = index(extension.and_then(|value| value.get("buffer"))) {
+            read[buffer] = true;
+        }
+    }
+    buffers
+        .iter()
+        .enumerate()
+        .map(|(at, buffer)| buffer.get("uri").is_none() && targeted[at] && !read[at])
+        .collect()
+}
+
 #[cfg(feature = "write")]
 fn document_uses_meshopt(root: JsonRef<'_>) -> bool {
     let list_has_meshopt = |field: &str| {
@@ -2753,6 +2811,7 @@ pub fn parse_with_options(
         .and_then(|asset| asset.get("version"))
         .and_then(JsonRef::as_str)
         == Some("2.1");
+    let placeholders = untagged_meshopt_placeholders(document.as_json());
     let mut references = Vec::new();
     for buffer in document.buffers() {
         let uri = buffer.value().get("uri").and_then(JsonRef::as_str);
@@ -2783,7 +2842,8 @@ pub fn parse_with_options(
         };
         let meshopt_fallback = meshopt_extension(buffer.value().get("extensions"))
             .and_then(|(_, value)| value.get("fallback"))
-            .is_some_and(|value| value.as_bool() == Some(true));
+            .is_some_and(|value| value.as_bool() == Some(true))
+            || placeholders.get(buffer.index().0).copied().unwrap_or(false);
         references.push(GltfBufferReference {
             uri,
             chunk,
@@ -2999,9 +3059,67 @@ mod tests {
         assert_eq!(import.resources.buffers[1], vec![1, 2, 3, 4]);
     }
 
-    /// A view that decodes over a compressed range, its own or another
-    /// view's, is refused: the document keeps the extension, so the stream it
-    /// overwrote would no longer decode once written back.
+    /// The `fallback` tag is optional: a buffer with no URI that only
+    /// compressed views target, in a document requiring meshopt, is a
+    /// placeholder the decoder fills, in a GLB or a `.gltf`. Read any other
+    /// way, or with meshopt optional, it is still a buffer with no bytes.
+    #[test]
+    fn an_untagged_placeholder_is_a_fallback_buffer() {
+        let bin = meshopt_vertex_stream();
+        let document = |required: &str, plain_view: &str, uri: &str| {
+            format!(
+                r#"{{"asset":{{"version":"2.0"}},
+                "extensionsUsed":["EXT_meshopt_compression"]{required},
+                "buffers":[{{"byteLength":{}{uri}}},{{"byteLength":4}}],
+                "bufferViews":[{{"buffer":1,"byteLength":4,"byteStride":4,
+                    "extensions":{{"EXT_meshopt_compression":{{"buffer":0,"byteLength":{},
+                    "byteStride":4,"mode":"ATTRIBUTES","count":1}}}}}}{plain_view}]}}"#,
+                bin.len(),
+                bin.len()
+            )
+        };
+        let required = r#","extensionsRequired":["EXT_meshopt_compression"]"#;
+        let glb = |json: String| {
+            let glb =
+                build_glb_from_json(json.as_bytes(), &bin, GltfContainerFormat::GlbV2).unwrap();
+            parse(&glb, ValidationProfile::Gltf20)
+        };
+        let import = glb(document(required, "", "")).unwrap();
+        assert_eq!(import.resources.buffers[1], vec![1, 2, 3, 4]);
+        let written = import.to_bytes(crate::OutputFormat::GlbV2).unwrap();
+        let reread = parse(&written, ValidationProfile::Gltf20).unwrap();
+        let views = reread.document().as_json().get("bufferViews").unwrap();
+        let view = views.as_array().unwrap().get(0).unwrap();
+        let offset = view
+            .get("byteOffset")
+            .map_or(0, |value| value.as_u64().unwrap() as usize);
+        let buffer = view.get("buffer").unwrap().as_u64().unwrap() as usize;
+        assert_eq!(
+            reread.resources.buffers[buffer][offset..offset + 4],
+            [1, 2, 3, 4]
+        );
+
+        let resolver = |name: &str| match name {
+            "stream.bin" => Ok(bin.clone()),
+            _ => Err(crate::GltfError::ExternalResourceDenied(name.into())),
+        };
+        let json = document(required, "", r#","uri":"stream.bin""#);
+        let import = crate::parse_with_options(
+            json.as_bytes(),
+            None,
+            Some(&resolver),
+            &crate::ResourceLimits::default(),
+            &crate::DracoDecodeOptions::default(),
+            ValidationProfile::Gltf20,
+            &ExtensionRegistry::default(),
+        )
+        .unwrap();
+        assert_eq!(import.resources.buffers[1], vec![1, 2, 3, 4]);
+
+        assert!(glb(document("", "", "")).is_err());
+        assert!(glb(document(required, r#",{"buffer":1,"byteLength":4}"#, "")).is_err());
+    }
+
     /// A meshopt `byteOffset` or `filter` that is present but not of its type
     /// is refused rather than read as absent, which would decode other bytes,
     /// or unfiltered ones, and write them back as if they were the data.
@@ -3040,6 +3158,9 @@ mod tests {
         }
     }
 
+    /// A view that decodes over a compressed range, its own or another
+    /// view's, is refused: the document keeps the extension, so the stream it
+    /// overwrote would no longer decode once written back.
     #[test]
     fn meshopt_targets_may_not_overlap_compressed_ranges() {
         let bin = meshopt_vertex_stream();
