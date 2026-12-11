@@ -113,7 +113,7 @@ fn document_serializes_after_mutation() {
 
 #[test]
 fn draft_profile_accepts_files_shapes_and_core_attributes() {
-    let document = Document::from_json_bytes(br#"{"asset":{"version":"2.1"},"files":[{"uri":"child.gltf","mimeType":"model/gltf+json"}],"shapes":[{"type":"box","box":{"size":[2,3,4]}}],"accessors":[{"componentType":5126,"count":0,"type":"VEC3","min":[0,0,0],"max":[0,0,0]},{"componentType":5126,"count":0,"type":"VEC2"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1}}]}]}"#).unwrap();
+    let document = Document::from_json_bytes(br#"{"asset":{"version":"2.1"},"files":[{"uri":"child.gltf","mimeType":"model/gltf+json"}],"shapes":[{"type":"box","box":{"size":[2,3,4]}}],"accessors":[{"componentType":5126,"count":1,"type":"VEC3","min":[0,0,0],"max":[0,0,0]},{"componentType":5126,"count":1,"type":"VEC2"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1}}]}]}"#).unwrap();
     document.validate(ValidationProfile::Gltf21Draft).unwrap();
 }
 
@@ -778,7 +778,7 @@ fn draco_validation_is_linear_in_attributes() {
             .collect::<Vec<_>>()
             .join(",");
         let json = format!(
-            r#"{{"asset":{{"version":"2.0"}},"extensionsUsed":["KHR_draco_mesh_compression"],"buffers":[{{"byteLength":0}}],"bufferViews":[{{"buffer":0,"byteLength":0}}],"accessors":[{{"componentType":5126,"count":0,"type":"VEC3","min":[0,0,0],"max":[0,0,0]}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0{attributes}}},"extensions":{{"KHR_draco_mesh_compression":{{"bufferView":0,"attributes":{{{mapping}}}}}}}}}]}}]}}"#
+            r#"{{"asset":{{"version":"2.0"}},"extensionsUsed":["KHR_draco_mesh_compression"],"buffers":[{{"byteLength":0}}],"bufferViews":[{{"buffer":0,"byteLength":0}}],"accessors":[{{"componentType":5126,"count":1,"type":"VEC3","min":[0,0,0],"max":[0,0,0]}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0{attributes}}},"extensions":{{"KHR_draco_mesh_compression":{{"bufferView":0,"attributes":{{{mapping}}}}}}}}}]}}]}}"#
         );
         Document::from_json_bytes(json.as_bytes()).unwrap()
     };
@@ -1160,7 +1160,7 @@ fn morph_target_counts_are_read_once_however_long() {
     let scene = |count: &str| {
         let targets = vec![r#"{"POSITION":1}"#; TARGETS].join(",");
         let json = format!(
-            r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}}],"bufferViews":[{{"buffer":0,"byteLength":36}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},{{"bufferView":0,"componentType":5126,"count":{count},"type":"VEC3"}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"targets":[{targets}]}}]}}]}}"#
+            r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}}],"bufferViews":[{{"buffer":0,"byteLength":36}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},{{"bufferView":0,"componentType":5126,"count":{count},"type":"VEC3","min":[0,0,0],"max":[1,1,0]}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"targets":[{targets}]}}]}}]}}"#
         );
         parse(json.as_bytes(), ValidationProfile::Gltf20).unwrap()
     };
@@ -1383,13 +1383,16 @@ fn draft_validation_follows_minimum_version_promotions() {
                 "channels":[{{"sampler":0,"target":{{"node":0,"path":"visible"}}}}]}}]"#
         )
     };
-    // `visible` is a property of every 2.1 node, so its path is valid
-    // without minVersion too, and only a step sampler drives it.
+    // `visible` is recognized only under minVersion 2.1, where only a step
+    // sampler with a uint8 output drives it; without it, it is an unknown
+    // property and an unknown path.
     validate(false, &visibility("STEP")).unwrap();
     validate(true, &visibility("STEP")).unwrap();
-    assert!(validate(false, &visibility("LINEAR")).is_err());
+    validate(false, &visibility("LINEAR")).unwrap();
     assert!(validate(true, &visibility("LINEAR")).is_err());
-    assert!(validate(false, r#""nodes":[{"visible":0}]"#).is_err());
+    assert!(validate(true, &visibility("STEP").replace("5121", "5126")).is_err());
+    validate(false, r#""nodes":[{"visible":0}]"#).unwrap();
+    assert!(validate(true, r#""nodes":[{"visible":0}]"#).is_err());
     // Through KHR_animation_pointer as well.
     let pointed = visibility("LINEAR").replace(
         r#""node":0,"path":"visible""#,
@@ -1421,13 +1424,23 @@ fn validation_accepts_unknown_animation_paths_and_node_properties() {
                 .unwrap();
         }
     }
-    // In a 2.1 document `visible` is the node's boolean.
-    assert!(
-        Document::from_json_bytes(animation("2.1", "_vendor_opacity").as_bytes())
-            .unwrap()
-            .validate(ValidationProfile::Gltf21Draft)
-            .is_err()
-    );
+    // Under minVersion 2.1 `visible` is the node's boolean; a 2.1 document
+    // without it may ignore the property.
+    Document::from_json_bytes(animation("2.1", "_vendor_opacity").as_bytes())
+        .unwrap()
+        .validate(ValidationProfile::Gltf21Draft)
+        .unwrap();
+    assert!(Document::from_json_bytes(
+        animation("2.1", "_vendor_opacity")
+            .replace(
+                r#""version":"2.1""#,
+                r#""version":"2.1","minVersion":"2.1""#
+            )
+            .as_bytes()
+    )
+    .unwrap()
+    .validate(ValidationProfile::Gltf21Draft)
+    .is_err());
 }
 
 /// An indexed semantic has at most nine digits whether or not gaps are
@@ -1524,11 +1537,93 @@ fn typed_views_reference_the_lossless_document() {
     assert!(document.to_json_bytes().unwrap().starts_with(b"{\"asset\""));
 }
 
+/// Strict validation holds the formats core data is read in: index, inverse
+/// bind matrix and animation accessors, a node's and a bounding volume's
+/// transform, counts of at least one, sparse index types, bounding shapes,
+/// morph target bounds, and the STEP a pointer to a boolean is animated with.
+#[cfg(feature = "strict-validation")]
+#[test]
+fn validation_holds_the_formats_core_data_is_read_in() {
+    let accessors = r#""accessors":[
+        {"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+        {"componentType":5125,"count":3,"type":"SCALAR"},
+        {"componentType":5126,"count":1,"type":"MAT4"},
+        {"componentType":5126,"count":1,"type":"SCALAR","min":[0],"max":[1]},
+        {"componentType":5126,"count":1,"type":"VEC3"},
+        {"componentType":5121,"count":1,"type":"SCALAR"}]"#;
+    let document = |rest: &str| {
+        format!(
+            r#"{{"asset":{{"version":"2.0"}},{accessors},
+            "buffers":[{{"byteLength":4}}],"bufferViews":[{{"buffer":0,"byteLength":4}}],
+            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1}}]}}],
+            "nodes":[{{"mesh":0,"rotation":[0,0,0.7071,0.7071]}}],
+            "skins":[{{"joints":[0],"inverseBindMatrices":2}}],{ANIMATION}{rest}}}"#
+        )
+    };
+    const ANIMATION: &str = r#""animations":[{"samplers":[{"input":3,"output":4},{"input":3,"output":5,"interpolation":"STEP"}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}]"#;
+    // Shapes are glTF 2.1, so a document naming one is checked as that.
+    let valid = |json: &str| {
+        let (json, profile) = if json.contains(r#""shapes""#) {
+            (
+                json.replace(r#""version":"2.0""#, r#""version":"2.1""#),
+                ValidationProfile::Gltf21Draft,
+            )
+        } else {
+            (json.to_owned(), ValidationProfile::Gltf20)
+        };
+        Document::from_json_bytes(json.as_bytes())
+            .unwrap()
+            .validate(profile)
+    };
+    valid(&document("")).unwrap();
+    let with_pointer = |sampler: u8| {
+        document(r#","extensionsUsed":["KHR_animation_pointer","KHR_node_visibility"]"#).replace(
+            r#""channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]"#,
+            &format!(
+                r#""channels":[{{"sampler":{sampler},"target":{{"path":"pointer","extensions":{{"KHR_animation_pointer":{{"pointer":"/nodes/0/extensions/KHR_node_visibility/visible"}}}}}}}}]"#
+            ),
+        )
+    };
+    valid(&with_pointer(1)).unwrap();
+    let invalid = [
+        with_pointer(0),
+        document("").replace(r#""count":3,"type":"SCALAR""#, r#""count":0,"type":"SCALAR""#),
+        document("").replace(r#""componentType":5125,"count":3"#, r#""componentType":5126,"count":3"#),
+        document("").replace(r#""count":1,"type":"MAT4""#, r#""count":1,"type":"MAT3""#),
+        document("").replace(r#""type":"SCALAR","min":[0],"max":[1]"#, r#""type":"SCALAR""#),
+        document("").replace(r#""count":1,"type":"VEC3"}"#, r#""count":1,"type":"VEC4"}"#),
+        document("").replace("[0,0,0.7071,0.7071]", "[0,0,0.5,0.5]"),
+        document("").replace(r#""rotation":[0,0,0.7071,0.7071]"#, r#""translation":[0,0,1e999]"#),
+        document("").replace(r#""rotation":[0,0,0.7071,0.7071]"#, r#""matrix":[1,0,0,0]"#),
+        document(r#","shapes":[{"type":"capsule"}]"#)
+            .replace(r#""mesh":0,"#, r#""mesh":0,"boundingVolume":{"shape":0},"#),
+        document("").replace(
+            r#""attributes":{"POSITION":0},"#,
+            r#""attributes":{"POSITION":0},"targets":[{"POSITION":4}],"#,
+        ),
+        document("").replace(
+            r#"{"componentType":5126,"count":1,"type":"VEC3"}"#,
+            r#"{"componentType":5126,"count":1,"type":"VEC3","sparse":{"count":0,"indices":{"bufferView":0,"componentType":5121},"values":{"bufferView":0}}}"#,
+        ),
+        document("").replace(
+            r#"{"componentType":5126,"count":1,"type":"VEC3"}"#,
+            r#"{"componentType":5126,"count":1,"type":"VEC3","sparse":{"count":1,"indices":{"bufferView":0},"values":{"bufferView":0}}}"#,
+        ),
+    ];
+    for json in &invalid {
+        assert!(valid(json).is_err(), "{json}");
+    }
+    // A shape an extension may allow, with one declared.
+    let capsule = document(r#","shapes":[{"type":"capsule"}],"extensionsUsed":["X"]"#)
+        .replace(r#""mesh":0,"#, r#""mesh":0,"boundingVolume":{"shape":0},"#);
+    valid(&capsule).unwrap();
+}
+
 #[cfg(feature = "strict-validation")]
 #[test]
 fn validation_covers_scene_skin_and_animation_links() {
     let document = Document::from_json_bytes(
-        br#"{"asset":{"version":"2.0"},"accessors":[{"componentType":5126,"count":0,"type":"SCALAR"}],"nodes":[{}],"scenes":[{"nodes":[0]}],"scene":0,"skins":[{"joints":[0],"inverseBindMatrices":0}],"animations":[{"samplers":[{"input":0,"output":0}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}]}"#,
+        br#"{"asset":{"version":"2.0"},"accessors":[{"componentType":5126,"count":1,"type":"SCALAR","min":[0],"max":[0]},{"componentType":5126,"count":1,"type":"MAT4"},{"componentType":5126,"count":1,"type":"VEC3"}],"nodes":[{}],"scenes":[{"nodes":[0]}],"scene":0,"skins":[{"joints":[0],"inverseBindMatrices":1}],"animations":[{"samplers":[{"input":0,"output":2}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}]}"#,
     )
     .unwrap();
     document.validate(ValidationProfile::Gltf20).unwrap();
@@ -1546,7 +1641,7 @@ fn validation_covers_scene_skin_and_animation_links() {
 #[test]
 fn validation_accepts_the_animation_pointer_channel_path() {
     let document = Document::from_json_bytes(
-        br#"{"asset":{"version":"2.0"},"extensionsUsed":["KHR_animation_pointer"],"accessors":[{"componentType":5126,"count":0,"type":"SCALAR"}],"nodes":[{}],"animations":[{"samplers":[{"input":0,"output":0}],"channels":[{"sampler":0,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":"/materials/0/pbrMetallicRoughness/baseColorFactor"}}}}]}]}"#,
+        br#"{"asset":{"version":"2.0"},"extensionsUsed":["KHR_animation_pointer"],"accessors":[{"componentType":5126,"count":1,"type":"SCALAR","min":[0],"max":[0]}],"nodes":[{}],"animations":[{"samplers":[{"input":0,"output":0}],"channels":[{"sampler":0,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":"/materials/0/pbrMetallicRoughness/baseColorFactor"}}}}]}]}"#,
     )
     .unwrap();
     document.validate(ValidationProfile::Gltf20).unwrap();
@@ -2705,7 +2800,7 @@ mod compression_tests {
     #[cfg(feature = "draco-encode")]
     #[test]
     fn draco_only_accepts_animation_pointers_outside_compacted_binary_collections() {
-        let source = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],"materials":[{"pbrMetallicRoughness":{"baseColorFactor":[1,1,1,1]}}],"nodes":[{"translation":[0,0,0]}],"extensions":{"KHR_lights_punctual":{"lights":[{"intensity":1}]}},"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"animations":[{"samplers":[{"input":0,"output":0}],"channels":[{"sampler":0,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":"/materials/0/pbrMetallicRoughness/baseColorFactor"}}}},{"sampler":0,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":"/nodes/0/translation"}}}},{"sampler":0,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":"/extensions/KHR_lights_punctual/lights/0/intensity"}}}}]}],"extensionsUsed":["KHR_animation_pointer","KHR_lights_punctual"]}"#;
+        let source = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},{"bufferView":0,"componentType":5126,"count":3,"type":"SCALAR","min":[0],"max":[1]}],"materials":[{"pbrMetallicRoughness":{"baseColorFactor":[1,1,1,1]}}],"nodes":[{"translation":[0,0,0]}],"extensions":{"KHR_lights_punctual":{"lights":[{"intensity":1}]}},"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"animations":[{"samplers":[{"input":1,"output":0}],"channels":[{"sampler":0,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":"/materials/0/pbrMetallicRoughness/baseColorFactor"}}}},{"sampler":0,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":"/nodes/0/translation"}}}},{"sampler":0,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":"/extensions/KHR_lights_punctual/lights/0/intensity"}}}}]}],"extensionsUsed":["KHR_animation_pointer","KHR_lights_punctual"]}"#;
         let mut import = parse(source, ValidationProfile::Gltf20).unwrap();
         import
             .compress_primitive(crate::MeshIndex(0), 0, crate::CompressionOptions::default())
@@ -2734,7 +2829,7 @@ mod compression_tests {
     #[cfg(feature = "draco-encode")]
     #[test]
     fn draco_only_rejects_animation_pointers_into_compacted_binary_collections() {
-        let template = r#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"animations":[{"samplers":[{"input":0,"output":0}],"channels":[{"sampler":0,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":POINTER_EXTENSION}}}]}],"extensionsUsed":["KHR_animation_pointer"]}"#;
+        let template = r#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},{"bufferView":0,"componentType":5126,"count":3,"type":"SCALAR","min":[0],"max":[1]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"animations":[{"samplers":[{"input":1,"output":0}],"channels":[{"sampler":0,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":POINTER_EXTENSION}}}]}],"extensionsUsed":["KHR_animation_pointer"]}"#;
         for (pointer, expected) in [
             ("/accessors/0/count", "/accessors is compacted"),
             ("/bufferViews/0/byteLength", "/bufferViews is compacted"),
@@ -3102,7 +3197,7 @@ mod compression_tests {
 
     #[test]
     fn strict_validation_rejects_invalid_draco_attribute_ids() {
-        let document = Document::from_json_bytes(br#"{"asset":{"version":"2.0"},"extensionsUsed":["KHR_draco_mesh_compression"],"buffers":[{"byteLength":0}],"bufferViews":[{"buffer":0,"byteLength":0}],"accessors":[{"componentType":5126,"count":0,"type":"VEC3","min":[0,0,0],"max":[0,0,0]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"extensions":{"KHR_draco_mesh_compression":{"bufferView":0,"attributes":{"POSITION":"bad"}}}}]}]}"#).unwrap();
+        let document = Document::from_json_bytes(br#"{"asset":{"version":"2.0"},"extensionsUsed":["KHR_draco_mesh_compression"],"buffers":[{"byteLength":0}],"bufferViews":[{"buffer":0,"byteLength":0}],"accessors":[{"componentType":5126,"count":1,"type":"VEC3","min":[0,0,0],"max":[0,0,0]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"extensions":{"KHR_draco_mesh_compression":{"bufferView":0,"attributes":{"POSITION":"bad"}}}}]}]}"#).unwrap();
         assert!(document.validate(ValidationProfile::Gltf20).is_err());
     }
 
@@ -3399,7 +3494,8 @@ mod compression_tests {
         let report = import
             .compress_primitive(crate::MeshIndex(0), 0, crate::CompressionOptions::default())
             .unwrap();
-        assert!(report.output_bytes <= report.encoded_bytes + 39);
+        // The 36 retained bytes once, after at most 7 bytes of alignment.
+        assert!(report.output_bytes <= report.encoded_bytes + 43);
         assert_eq!(import.resources.buffers.len(), 1);
         assert_eq!(import.document().buffer_views().len(), 3);
     }
@@ -3825,7 +3921,7 @@ fn raw_writer_roundtrips_every_primitive_mode_and_append() {
 #[cfg(feature = "write")]
 #[test]
 fn write_rejects_incompatible_morph_targets_atomically() {
-    let input = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":24,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}],"bufferViews":[{"buffer":0,"byteLength":12},{"buffer":0,"byteOffset":12,"byteLength":12}],"accessors":[{"bufferView":0,"componentType":5126,"count":1,"type":"VEC3","min":[0,0,0],"max":[0,0,0]},{"bufferView":1,"componentType":5126,"count":1,"type":"VEC3"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"targets":[{"POSITION":1}],"extras":{"keep":true}}]}]}"#;
+    let input = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":24,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}],"bufferViews":[{"buffer":0,"byteLength":12},{"buffer":0,"byteOffset":12,"byteLength":12}],"accessors":[{"bufferView":0,"componentType":5126,"count":1,"type":"VEC3","min":[0,0,0],"max":[0,0,0]},{"bufferView":1,"componentType":5126,"count":1,"type":"VEC3","min":[0,0,0],"max":[0,0,0]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"targets":[{"POSITION":1}],"extras":{"keep":true}}]}]}"#;
     let mut import = crate::parse(input, ValidationProfile::Gltf20).unwrap();
     let before = import.document().to_json_bytes().unwrap();
     let error = import

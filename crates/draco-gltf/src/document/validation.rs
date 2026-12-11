@@ -96,6 +96,32 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
                     required_index(part, "bufferView", "bufferViews")?;
                 }
             }
+            if !sparse
+                .get("count")
+                .and_then(JsonRef::as_u64)
+                .is_some_and(|count| count >= 1)
+            {
+                return Err(Error::Validation(vec![
+                    "sparse count is missing or less than 1".into(),
+                ]));
+            }
+            // The indices' type is the reader's to know whatever the values'
+            // type is, so it is checked even for an accessor of a custom one.
+            let indices = sparse.get("indices").map(|indices| {
+                indices
+                    .get("componentType")
+                    .map(|component| component.as_u64())
+            });
+            if let Some(component) = indices {
+                let valid = matches!(component, Some(Some(5121 | 5123 | 5125)))
+                    || (version_2_1 && component == Some(Some(5135)));
+                if !valid {
+                    return Err(Error::Validation(vec![
+                        "sparse indices componentType is missing or not an unsigned integer type"
+                            .into(),
+                    ]));
+                }
+            }
         }
         let component = accessor
             .get("componentType")
@@ -223,9 +249,13 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
                 "unsupported accessor type {kind:?}"
             )]));
         }
-        if accessor.get("count").and_then(JsonRef::as_u64).is_none() {
+        if !accessor
+            .get("count")
+            .and_then(JsonRef::as_u64)
+            .is_some_and(|count| count >= 1)
+        {
             return Err(Error::Validation(vec![
-                "accessor count is missing or invalid".into(),
+                "accessor count is missing, invalid or less than 1".into(),
             ]));
         }
     }
@@ -354,6 +384,23 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
             .unwrap_or_default()
         {
             check(primitive, "indices", "accessors")?;
+            if let Some(accessor) =
+                index_value(primitive, "indices").and_then(|at| accessors.get(at))
+            {
+                accessor_format(
+                    accessor,
+                    "primitive indices",
+                    &["SCALAR"],
+                    custom_types,
+                    |ty, normalized| {
+                        !normalized
+                            && matches!(
+                                ty,
+                                ComponentType::U8 | ComponentType::U16 | ComponentType::U32
+                            )
+                    },
+                )?;
+            }
             check(primitive, "material", "materials")?;
             // The schema admits any integer as a "custom topology type", as it
             // does component and accessor types, so a document that declares
@@ -419,9 +466,11 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
             check(node, field, target)?;
         }
         check(node, "externalAsset", "externalAssets")?;
-        // `visible` is a property of a glTF 2.1 node; in a 2.0 document it is
-        // an unknown one, which does not make the asset invalid.
-        if version_2_1
+        validate_transform(&format!("nodes[{node_index}]"), node, &TRANSFORM_FIELDS)?;
+        // `visible` is recognized only when the asset's minimum version is at
+        // least 2.1; otherwise it is an unknown property, which does not make
+        // the asset invalid.
+        if promoted
             && node
                 .get("visible")
                 .is_some_and(|visible| visible.as_bool().is_none())
@@ -442,7 +491,24 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
                 ]));
             }
             check(volume, "shape", "shapes")?;
-            validate_bounding_volume_transform(node_index, volume)?;
+            // Box and sphere are the bounding shapes of this specification;
+            // an extension may allow more.
+            let kind = index_value(volume, "shape")
+                .and_then(|shape| root.get("shapes")?.as_array()?.get(shape))
+                .and_then(|shape| shape.get("type"))
+                .and_then(JsonRef::as_str);
+            if let Some(kind) = kind.filter(|kind| !matches!(*kind, "box" | "sphere")) {
+                if !custom_types {
+                    return Err(Error::Validation(vec![format!(
+                        "nodes[{node_index}].boundingVolume names a {kind:?} shape, not a box or a sphere"
+                    )]));
+                }
+            }
+            validate_transform(
+                &format!("nodes[{node_index}].boundingVolume"),
+                volume,
+                &TRANSFORM_FIELDS[..3],
+            )?;
         }
         if let Some(children) = node.get("children").and_then(JsonRef::as_array) {
             unique_elements(children, "node children")?;
@@ -487,6 +553,17 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
         .unwrap_or_default()
     {
         check(skin, "inverseBindMatrices", "accessors")?;
+        if let Some(accessor) =
+            index_value(skin, "inverseBindMatrices").and_then(|at| accessors.get(at))
+        {
+            accessor_format(
+                accessor,
+                "skin inverseBindMatrices",
+                &["MAT4"],
+                custom_types,
+                |ty, normalized| !normalized && ty == ComponentType::F32,
+            )?;
+        }
         check(skin, "skeleton", "nodes")?;
         if let Some(joints) = skin.get("joints").and_then(JsonRef::as_array) {
             unique_elements(joints, "skin joints")?;
@@ -530,6 +607,11 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
                             )])
                             })?;
                         validate_attribute_accessor(accessor, semantic, true, mesh_quantization)?;
+                        if semantic == "POSITION" {
+                            let index =
+                                index.as_u64().and_then(|index| usize::try_from(index).ok());
+                            validate_position_accessor(accessors, index.expect("found above"))?;
+                        }
                     }
                 }
             }
@@ -547,6 +629,20 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
         for sampler in samplers {
             required_index(sampler, "input", "accessors")?;
             required_index(sampler, "output", "accessors")?;
+            if let Some(input) = index_value(sampler, "input").and_then(|at| accessors.get(at)) {
+                accessor_format(
+                    input,
+                    "animation sampler input",
+                    &["SCALAR"],
+                    custom_types,
+                    |ty, normalized| !normalized && ty == ComponentType::F32,
+                )?;
+                if input.get("min").is_none() || input.get("max").is_none() {
+                    return Err(Error::Validation(vec![
+                        "animation sampler input has no min and max".into(),
+                    ]));
+                }
+            }
             // Both schemas allow a custom interpolation mode by any name, as
             // they allow a custom channel path.
             if sampler
@@ -611,22 +707,62 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
                         "animation channel path \"pointer\" has no KHR_animation_pointer".into(),
                     ]));
                 }
-                let visible = version_2_1
-                    && (path == "visible"
-                        || pointer.is_some_and(|pointer| {
-                            pointer
-                                .strip_prefix("/nodes/")
-                                .and_then(|rest| rest.strip_suffix("/visible"))
-                                .is_some_and(|index| {
-                                    !index.is_empty()
-                                        && index.bytes().all(|byte| byte.is_ascii_digit())
-                                })
-                        }));
+                // A boolean a pointer names is animated with STEP, as
+                // KHR_animation_pointer requires of every boolean; the 2.1
+                // `visible` property only where it is recognized.
+                let node_pointer = |suffix: &str| {
+                    pointer.is_some_and(|pointer| {
+                        pointer
+                            .strip_prefix("/nodes/")
+                            .and_then(|rest| rest.strip_suffix(suffix))
+                            .is_some_and(|index| {
+                                !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
+                            })
+                    })
+                };
+                let visible = (promoted && (path == "visible" || node_pointer("/visible")))
+                    || node_pointer("/extensions/KHR_node_visibility/visible");
+                let sampler = channel
+                    .get("sampler")
+                    .and_then(JsonRef::as_u64)
+                    .and_then(|index| samplers.get(usize::try_from(index).ok()?));
+                let output = sampler
+                    .and_then(|sampler| index_value(sampler, "output"))
+                    .and_then(|at| accessors.get(at));
+                // The output of a core path has the format its property takes.
+                let float_or_normalized = |ty: ComponentType, normalized: bool| {
+                    ty == ComponentType::F32
+                        || (normalized
+                            && matches!(
+                                ty,
+                                ComponentType::I8
+                                    | ComponentType::U8
+                                    | ComponentType::I16
+                                    | ComponentType::U16
+                            ))
+                };
+                let format: Option<(&[&str], &AllowedFormat)> = match path {
+                    "translation" | "scale" => Some((&["VEC3"], &|ty, normalized| {
+                        !normalized && ty == ComponentType::F32
+                    })),
+                    "rotation" => Some((&["VEC4"], &float_or_normalized)),
+                    "weights" => Some((&["SCALAR"], &float_or_normalized)),
+                    _ if visible => Some((&["SCALAR"], &|ty, normalized| {
+                        !normalized && ty == ComponentType::U8
+                    })),
+                    _ => None,
+                };
+                if let (Some(output), Some((types, allowed))) = (output, format) {
+                    accessor_format(
+                        output,
+                        "animation sampler output",
+                        types,
+                        custom_types,
+                        allowed,
+                    )?;
+                }
                 if visible {
-                    let interpolation = channel
-                        .get("sampler")
-                        .and_then(JsonRef::as_u64)
-                        .and_then(|index| samplers.get(usize::try_from(index).ok()?))
+                    let interpolation = sampler
                         .and_then(|sampler| sampler.get("interpolation"))
                         .and_then(JsonRef::as_str)
                         .unwrap_or("LINEAR");
@@ -1087,10 +1223,23 @@ fn validate_shape_parameters(index: usize, kind: &str, definition: JsonRef<'_>) 
 }
 
 /// Checks the transform a bounding volume places its shape with.
+/// The transform members a node may carry: their lengths, and whether the
+/// array is a quaternion.
 #[cfg(feature = "strict-validation")]
-fn validate_bounding_volume_transform(node: usize, volume: JsonRef<'_>) -> Result<()> {
-    for (name, length) in [("rotation", 4), ("scale", 3), ("translation", 3)] {
-        let Some(value) = volume.get(name) else {
+const TRANSFORM_FIELDS: [(&str, usize); 4] = [
+    ("rotation", 4),
+    ("scale", 3),
+    ("translation", 3),
+    ("matrix", 16),
+];
+
+/// A node's or a bounding volume's transform: each member present is an array
+/// of its length of finite numbers, and a rotation is a unit quaternion within
+/// a margin for the precision it was written at.
+#[cfg(feature = "strict-validation")]
+fn validate_transform(owner: &str, object: JsonRef<'_>, fields: &[(&str, usize)]) -> Result<()> {
+    for &(name, length) in fields {
+        let Some(value) = object.get(name) else {
             continue;
         };
         let components = value
@@ -1099,22 +1248,59 @@ fn validate_bounding_volume_transform(node: usize, volume: JsonRef<'_>) -> Resul
             .and_then(|components| {
                 components
                     .iter()
-                    .map(JsonRef::as_f64)
+                    .map(|value| value.as_f64().filter(|value| value.is_finite()))
                     .collect::<Option<Vec<_>>>()
             })
             .ok_or_else(|| {
                 Error::Validation(vec![format!(
-                    "nodes[{node}].boundingVolume.{name} is not an array of {length} numbers"
+                    "{owner}.{name} is not an array of {length} finite numbers"
                 )])
             })?;
-        // The schema's bound on each component. The specification's prose
-        // calls the quaternion unit, but, as for a node's own rotation, its
-        // norm is left unchecked.
-        if name == "rotation" && components.iter().any(|value| value.abs() > 1.0) {
+        // "Unit within the margin of floating-point precision": a quaternion
+        // written at four significant digits is off by about 1e-4 in its
+        // squared norm, so the margin allows a little more than that and
+        // nothing near a quaternion that is not meant to be unit.
+        let norm: f64 = components.iter().map(|value| value * value).sum();
+        if name == "rotation" && (norm - 1.0).abs() > 1e-3 {
             return Err(Error::Validation(vec![format!(
-                "nodes[{node}].boundingVolume.rotation has a component outside [-1, 1]"
+                "{owner}.rotation is not a unit quaternion"
             )]));
         }
+    }
+    Ok(())
+}
+
+/// Whether a component type, normalized or not, is one a usage takes.
+#[cfg(feature = "strict-validation")]
+type AllowedFormat = dyn Fn(ComponentType, bool) -> bool;
+
+/// An accessor that core data reads -- indices, inverse bind matrices,
+/// animation input and output -- has one of `types` and a component type
+/// `allowed` takes. A custom component type, which a document declaring an
+/// extension may use, is the extension's to define.
+#[cfg(feature = "strict-validation")]
+fn accessor_format(
+    accessor: JsonRef<'_>,
+    usage: &str,
+    types: &[&str],
+    custom_types: bool,
+    allowed: impl Fn(ComponentType, bool) -> bool,
+) -> Result<()> {
+    let kind = accessor.get("type").and_then(JsonRef::as_str);
+    let component = accessor.get("componentType").and_then(JsonRef::as_u64);
+    let normalized = accessor
+        .get("normalized")
+        .and_then(JsonRef::as_bool)
+        .unwrap_or(false);
+    let valid_kind = kind.is_some_and(|kind| types.contains(&kind));
+    let valid_component = match component.and_then(ComponentType::from_gltf) {
+        Some(ty) => allowed(ty, normalized),
+        None => custom_types,
+    };
+    if !valid_kind || !valid_component {
+        return Err(Error::Validation(vec![format!(
+            "{usage} accessor has invalid format {kind:?}/{component:?}/normalized={normalized}"
+        )]));
     }
     Ok(())
 }

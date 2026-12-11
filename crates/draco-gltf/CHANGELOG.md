@@ -226,6 +226,22 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not a non-negative integer, and a view with no `buffer` or
   `byteLength`, which the check could not reach and a writer carried out
   as it came in.
+- **`strict-validation` holds the formats core data is read in.** Primitive
+  indices are a `SCALAR` of unsigned bytes, shorts or ints; inverse bind
+  matrices a `MAT4` of floats; an animation input a `SCALAR` of floats with
+  `min` and `max`, and the output of a `translation`, `rotation`, `scale`,
+  `weights` or `visible` channel the type and component types the
+  specification lists for it. A node's `rotation`, `scale`, `translation` and
+  `matrix` are arrays of their length of finite numbers, and a rotation, a
+  node's or a bounding volume's, a unit quaternion within 1e-3 of its squared
+  norm. An accessor and a sparse part have a `count` of at least one, sparse
+  indices an unsigned integer `componentType` whatever the accessor's own, a
+  morph target `POSITION` its `min` and `max`, and a bounding volume a box or
+  sphere shape. A custom component type stays the extension's to define, as
+  does another shape. `visible` is checked only where the asset's minimum
+  version is 2.1, the one place the specification recognizes it, and a
+  `KHR_animation_pointer` channel to `KHR_node_visibility`'s `visible` is held
+  to STEP, as the pointer extension holds every boolean.
 - **`strict-validation` follows the references it had skipped.** A
   material's texture `index`, a sparse part's `bufferView` and an
   `extensionsRequired` name missing from `extensionsUsed` were accepted;
