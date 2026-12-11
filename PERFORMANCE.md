@@ -49,8 +49,9 @@ in [`PERFORMANCE-LOG.md`](PERFORMANCE-LOG.md#draco-157-vs-159-on-the-same-rust-c
 File: `tools/perf-suite`, its own workspace
 
 Every comparison this document quotes, in one run: the seeded sweep (three
-runs, their median), `model_matrix` at speeds 4 and 10, the real models, the
-grid encode and decode, the encode/decode matrix, KTX2 transcoding and Zstd.
+runs, their median), `model_matrix` at speeds 4 and 10, the point clouds, the
+real models, the grid encode and decode, the encode/decode matrix, KTX2
+transcoding and Zstd.
 Before a release that claims a speed change, and whenever a table here is
 re-taken, take it from this rather than from one harness by hand.
 
@@ -104,6 +105,21 @@ the report breaks these out by family. All 88 family/operation/speed cells
 favor Rust against 1.5.9. The named-model and real-model tables below retain
 their original measurements; current 1.5.9 results are in the linked
 full-suite report.
+
+Point clouds, from [`point_cloud_matrix`](#point-clouds-both-operations-one-process):
+eight generated clouds, 14-bit positions, `us` per 1,000 points, the median
+over the clouds. Measured 2026-12-11 at `94a0f142` against stock C++ Draco
+1.5.9:
+
+| Coder | Encode C++ / Rust | Encode | Decode C++ / Rust | Decode |
+| --- | ---: | ---: | ---: | ---: |
+| sequential, speed 5 | `173.2` / `47.5` | `3.65x` | `79.1` / `25.6` | `3.09x` |
+| kd-tree, speed 0 | `279.4` / `224.3` | `1.25x` | `86.5` / `59.0` | `1.47x` |
+| kd-tree, speed 5 | `226.8` / `176.3` | `1.29x` | `93.5` / `60.0` | `1.56x` |
+| kd-tree, speed 8 | `223.6` / `172.3` | `1.30x` | `87.4` / `58.5` | `1.49x` |
+
+Every one of the 32 cells favors Rust and wrote the same bytes on both sides:
+`1.18x`-`1.39x` on kd-tree encode, `1.31x`-`1.69x` on kd-tree decode.
 
 ## Benchmarks
 
@@ -207,6 +223,55 @@ counts, the symbols formed in place, the rANS write; on the decode side the
 rANS run and the zero-fill it no longer does -- and the connectivity is the
 same instruction for instruction. The clock's extra percent on encode is
 work callgrind does not count, fewer allocations and page faults, or layout.
+
+### Point Clouds, Both Operations, One Process
+
+File: `crates/draco-cpp-test-bridge/examples/point_cloud_matrix.rs`
+
+Package: `draco-cpp-test-bridge`
+
+Purpose: the point-cloud counterpart of `model_matrix`, and the only harness
+that times both point-cloud coders against C++ on the clock. There is no
+point-cloud corpus here, so the clouds are generated, deterministically from
+their shape and size: points scattered over a height field (`surface`, the
+shape a scan has) and through a box (`volume`), each with POSITION alone and
+with an 8-bit RGB color, at 20,000 and 200,000 points. Each is coded
+sequentially at speed 5 and through the kd-tree at speeds 0, 5 and 8, POSITION
+quantized to 14 bits.
+
+`EncodePointCloudToBuffer` and `DecodePointCloudFromBuffer` alone are inside the
+clock, through `draco_profile_point_cloud_encode`/`_decode` in the bridge; the
+encoder, its options, the buffers and the cloud copy `set_point_cloud` takes
+are outside it. Both sides decode the same lossless stream of the generated
+cloud as setup, so each encodes the same cloud, and both decode what the Rust
+side wrote. The two outputs are compared whole, not by size.
+
+```sh
+DRACO_CPP_BUILD_DIR=... DRACO_CPP_SOURCE_DIR=.../src cargo run --release \
+  --manifest-path crates/Cargo.toml -p draco-cpp-test-bridge \
+  --example point_cloud_matrix -- 9 3
+```
+
+The arguments are rounds and iterations at 200,000 points; the smaller clouds
+take ten times the iterations. Measured 2026-12-11 at `94a0f142`, Ryzen AI 7
+350, one thread, C++ Draco 1.5.9, medians of nine rounds; C++ time over Rust
+time, encode / decode, every cell byte-identical:
+
+| cloud | points | sequential @5 | kd-tree @0 | kd-tree @5 | kd-tree @8 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| surface, position | 20,000 | `2.78x` / `3.54x` | `1.39x` / `1.48x` | `1.34x` / `1.65x` | `1.32x` / `1.57x` |
+| surface, position | 200,000 | `3.56x` / `3.21x` | `1.33x` / `1.40x` | `1.29x` / `1.55x` | `1.31x` / `1.42x` |
+| surface, pos+rgb | 20,000 | `3.41x` / `2.94x` | `1.19x` / `1.48x` | `1.31x` / `1.55x` | `1.35x` / `1.48x` |
+| surface, pos+rgb | 200,000 | `3.43x` / `2.61x` | `1.20x` / `1.31x` | `1.26x` / `1.45x` | `1.30x` / `1.37x` |
+| volume, position | 20,000 | `3.70x` / `4.62x` | `1.31x` / `1.49x` | `1.29x` / `1.69x` | `1.30x` / `1.58x` |
+| volume, position | 200,000 | `3.88x` / `3.47x` | `1.30x` / `1.36x` | `1.27x` / `1.53x` | `1.28x` / `1.42x` |
+| volume, pos+rgb | 20,000 | `3.78x` / `3.06x` | `1.19x` / `1.54x` | `1.29x` / `1.57x` | `1.29x` / `1.55x` |
+| volume, pos+rgb | 200,000 | `3.78x` / `2.76x` | `1.18x` / `1.39x` | `1.24x` / `1.40x` | `1.25x` / `1.36x` |
+
+At 200,000 points the kd-tree encodes POSITION alone in 29-37 ms on the Rust
+side and 38-50 ms on the C++ side; the sequential coder in 7.4-7.8 ms against
+28-29 ms. The suite's report carries every cell in microseconds with its
+range.
 
 ### Real Models, Compress Then Decompress, Every Speed
 
@@ -438,7 +503,10 @@ File: `crates/draco-core/tests/bench_point_cloud.rs`
 
 Package: `draco-core`
 
-Purpose: point cloud encode/decode performance smoke test.
+Purpose: point cloud encode/decode performance smoke test. It times the Rust
+side alone, on one fixed cloud, and has no reading worth quoting; the
+comparison against C++ is
+[`point_cloud_matrix`](#point-clouds-both-operations-one-process).
 
 ```sh
 cargo test --manifest-path crates/Cargo.toml -p draco-core --test bench_point_cloud --release -- --nocapture
@@ -450,12 +518,13 @@ Files: `crates/draco-cpp-test-bridge/examples/pointcloud_drc.rs` and
 `crates/draco-cpp-test-bridge/cpp/pointcloud_drc.cpp`
 
 Purpose: the point-cloud shape of `encode_drc`/`decode_drc` -- one operation,
-an iteration count to subtract against under callgrind, and the only harness
-that reaches the KD-tree encoder at all. The cloud is generated rather than
-read (there is no point-cloud corpus here), deterministically from the point
-count, by the same generator on both sides; generation happens outside the
-loop, so the subtraction cancels it. Check the printed byte count matches
-across the two before reading any figure.
+an iteration count to subtract against under callgrind. It counts instructions
+rather than reading a clock, so it has no timing of its own; the clock
+comparison is [`point_cloud_matrix`](#point-clouds-both-operations-one-process).
+The cloud is generated rather than read (there is no point-cloud corpus here),
+deterministically from the point count, by the same generator on both sides;
+generation happens outside the loop, so the subtraction cancels it. Check the
+printed byte count matches across the two before reading any figure.
 
 ```sh
 ./pointcloud_drc <encode|decode> <sequential|kdtree> <points> [iters]
