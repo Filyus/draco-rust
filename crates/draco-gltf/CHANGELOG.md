@@ -196,6 +196,8 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the web converter's `decompress` stalled on such a scene. The primitives
   are now read from the unchanged import, validated once, and the extension
   lists, unique IDs and validation are settled once at the end.
+- **`to_gltf_output` writes a document with no `buffers`.** It refused one
+  with "buffers is not an array", though GLB output wrote it.
 - **A meshopt placeholder buffer needs no `fallback` tag.** The extension
   makes the tag optional, and older gltfpack output leaves it out: a buffer
   with no URI that only compressed views target, in a document requiring

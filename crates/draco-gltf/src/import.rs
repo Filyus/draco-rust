@@ -783,11 +783,14 @@ impl Import {
         // buffers naming one file must not become two files of one name, the
         // second written over the first.
         let mut written: HashMap<String, usize> = HashMap::new();
-        let buffers = document
-            .as_value_mut()
-            .get_mut("buffers")
-            .and_then(Value::as_array_mut)
-            .ok_or_else(|| Error::Validation(vec!["buffers is not an array".into()]))?;
+        // A document with no `buffers` has none to write.
+        let buffers = match document.as_value_mut().get_mut("buffers") {
+            None => &mut [][..],
+            Some(buffers) => buffers
+                .as_array_mut()
+                .ok_or_else(|| Error::Validation(vec!["buffers is not an array".into()]))?
+                .as_mut_slice(),
+        };
         for (index, (buffer, bytes)) in buffers.iter_mut().zip(&self.resources.buffers).enumerate()
         {
             let uri = buffer.get("uri").and_then(Value::as_str).map(str::to_owned);

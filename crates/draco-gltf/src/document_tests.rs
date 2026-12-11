@@ -3897,6 +3897,20 @@ fn gltf_output_writes_a_shared_uri_once() {
     }
 }
 
+/// A document with no `buffers` writes as `.gltf` with no companion files,
+/// as it writes as a GLB.
+#[cfg(feature = "write")]
+#[test]
+fn gltf_output_of_a_document_without_buffers() {
+    let input = br#"{"asset":{"version":"2.0"},"materials":[{"name":"m"}]}"#;
+    let import = crate::parse(input, ValidationProfile::Gltf20).unwrap();
+    let output = import.to_gltf_output().unwrap();
+    assert!(output.resources.is_empty());
+    let json = crate::json::Value::parse(&output.json).unwrap();
+    assert_eq!(json["materials"][0]["name"].as_str(), Some("m"));
+    assert!(import.to_bytes(crate::OutputFormat::GlbV2).is_ok());
+}
+
 #[cfg(feature = "write")]
 #[test]
 fn standalone_raw_geometry_roundtrips_json_and_glb() {
