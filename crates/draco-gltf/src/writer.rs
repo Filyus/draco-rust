@@ -187,7 +187,8 @@ impl Import {
             .primitive(location.mesh, location.primitive)
             .ok_or_else(|| Error::Validation(vec!["primitive is out of range".into()]))?;
         validate_morph_targets(self, primitive, geometry.vertex_count())?;
-        let (encoded_bytes, replaced) = self.rewrite_raw_primitive(location, geometry)?;
+        let (encoded_bytes, replaced) =
+            self.rewrite_raw_primitive(location, geometry, &mut RootSlots::default())?;
         remove_unused_draco_name(self.document_mut().as_value_mut());
         self.move_unique_ids_to_replacements(&replaced)?;
         Ok(encoded_bytes)
@@ -207,15 +208,22 @@ impl Import {
     /// `position_bounds` can fail. Every caller runs it on a copy it drops on
     /// error -- `write_primitive`, `compress_primitive` and
     /// `decompress_in_place` alike.
+    ///
+    /// `slots` remembers where the root arrays it writes sit among the root's
+    /// members, for a caller rewriting many primitives: a root lookup scans
+    /// every member, and a root may carry any number of unknown ones.
     pub(crate) fn rewrite_raw_primitive(
         &mut self,
         location: PrimitiveIndex,
         geometry: &PackedGeometry,
+        slots: &mut RootSlots,
     ) -> Result<(usize, Vec<(usize, usize)>)> {
-        let root = self.document().as_value();
-        let source = root
-            .get("meshes")
-            .and_then(Value::as_array)
+        let (meshes, [accessors, buffer_views, buffers]) =
+            slots.locate(self.document_mut().as_value_mut())?;
+        let members = self.document().as_value().as_object().unwrap_or(&[]);
+        let root_array =
+            |slot: Option<usize>| slot.and_then(|slot| members.get(slot)?.1.as_array());
+        let source = root_array(meshes)
             .and_then(|meshes| meshes.get(location.mesh.0))
             .and_then(|mesh| mesh.get("primitives"))
             .and_then(Value::as_array)
@@ -238,9 +246,8 @@ impl Import {
         // and `extras`, which describe the attribute rather than its bytes,
         // and bounds, recomputed from the new values where the old accessor
         // had them. Its `extensions` may describe the old bytes, and go.
-        let accessor_of = |index: Option<usize>| {
-            index.and_then(|index| root.get("accessors")?.as_array()?.get(index))
-        };
+        let accessor_of =
+            |index: Option<usize>| index.and_then(|index| root_array(Some(accessors))?.get(index));
         let kept = |accessor: Option<&Value>| -> (Vec<(String, Value)>, bool) {
             let Some(accessor) = accessor else {
                 return (Vec::new(), false);
@@ -300,10 +307,16 @@ impl Import {
         };
         let encoded_bytes = bytes.len();
 
-        let root = self.document_mut().as_value_mut();
-        ensure_root_array(root, "buffers")?
+        let root_members = self
+            .document_mut()
+            .as_value_mut()
+            .as_object_mut()
+            .ok_or_else(|| Error::Validation(vec!["glTF root is not an object".into()]))?;
+        // `locate` made each array exist and found it; nothing between there
+        // and here adds or removes a root member.
+        root_array_at(root_members, buffers)?
             .push(Value::object([("byteLength", Value::from(bytes.len()))]));
-        let first_view = ensure_root_array(root, "bufferViews")?.len();
+        let first_view = root_array_at(root_members, buffer_views)?.len();
         for (offset, length, target, stride) in &views {
             let mut view = Value::object([
                 ("buffer", Value::from(buffer_index)),
@@ -314,10 +327,10 @@ impl Import {
             if let Some(stride) = stride {
                 view["byteStride"] = Value::from(*stride);
             }
-            ensure_root_array(root, "bufferViews")?.push(view);
+            root_array_at(root_members, buffer_views)?.push(view);
         }
 
-        let first_accessor = ensure_root_array(root, "accessors")?.len();
+        let first_accessor = root_array_at(root_members, accessors)?.len();
         for (offset, attribute) in geometry.attributes().iter().enumerate() {
             let mut accessor = Value::object([
                 ("bufferView", Value::from(first_view + offset)),
@@ -347,10 +360,10 @@ impl Import {
             for (name, value) in members {
                 accessor[name.as_str()] = value.clone();
             }
-            ensure_root_array(root, "accessors")?.push(accessor);
+            root_array_at(root_members, accessors)?.push(accessor);
         }
         let index_accessor = if let (Some(indices), Some(view)) = (geometry.indices(), index_view) {
-            let index = ensure_root_array(root, "accessors")?.len();
+            let index = root_array_at(root_members, accessors)?.len();
             let mut accessor = Value::object([
                 ("bufferView", Value::from(first_view + view)),
                 (
@@ -363,13 +376,16 @@ impl Import {
             for (name, value) in &index_kept {
                 accessor[name.as_str()] = value.clone();
             }
-            ensure_root_array(root, "accessors")?.push(accessor);
+            root_array_at(root_members, accessors)?.push(accessor);
             Some(index)
         } else {
             None
         };
 
-        let primitive = root["meshes"][location.mesh.0]["primitives"]
+        let primitive = root_array_at(
+            root_members,
+            meshes.ok_or_else(|| Error::Validation(vec!["primitive is out of range".into()]))?,
+        )?[location.mesh.0]["primitives"]
             .as_array_mut()
             .and_then(|primitives| primitives.get_mut(location.primitive))
             .ok_or_else(|| Error::Validation(vec!["primitive changed during write".into()]))?;
@@ -734,13 +750,51 @@ pub(crate) fn validate_morph_targets(
     Ok(())
 }
 
-fn ensure_root_array<'a>(root: &'a mut Value, name: &str) -> Result<&'a mut Vec<Value>> {
-    if root.get(name).is_none() {
-        root[name] = Value::Array(Vec::new());
+/// The root array at member `slot`, as [`RootSlots::locate`] found it;
+/// nothing between there and the write adds or removes a root member.
+fn root_array_at(members: &mut [(String, Value)], slot: usize) -> Result<&mut Vec<Value>> {
+    members
+        .get_mut(slot)
+        .and_then(|(_, value)| value.as_array_mut())
+        .ok_or_else(|| Error::Validation(vec!["a root array moved during write".into()]))
+}
+
+/// Where `meshes`, `accessors`, `bufferViews` and `buffers` sit among the
+/// root's members, kept across the rewrites of one pass so each is found by
+/// a scan of the root once rather than on every lookup.
+#[derive(Default)]
+pub(crate) struct RootSlots([Option<usize>; 4]);
+
+impl RootSlots {
+    const NAMES: [&'static str; 4] = ["meshes", "accessors", "bufferViews", "buffers"];
+
+    /// Each array's member index, the first of its name as `Value::get`
+    /// finds it. The three a rewrite appends to are created where missing;
+    /// `meshes` is not, since without it there is no primitive to rewrite.
+    /// A remembered index is trusted only while its member still has the
+    /// name, so a root edited between calls is scanned again.
+    fn locate(&mut self, root: &mut Value) -> Result<(Option<usize>, [usize; 3])> {
+        let members = root
+            .as_object_mut()
+            .ok_or_else(|| Error::Validation(vec!["glTF root is not an object".into()]))?;
+        for (slot, name) in self.0.iter_mut().zip(Self::NAMES) {
+            if slot.is_some_and(|at| members.get(at).is_some_and(|(key, _)| key == name)) {
+                continue;
+            }
+            *slot = members.iter().position(|(key, _)| key == name);
+            if slot.is_none() && name != "meshes" {
+                members.push((name.to_owned(), Value::Array(Vec::new())));
+                *slot = Some(members.len() - 1);
+            }
+            if let Some(at) = *slot {
+                if members[at].1.as_array().is_none() {
+                    return Err(Error::Validation(vec![format!("{name} is not an array")]));
+                }
+            }
+        }
+        let [meshes, rest @ ..] = self.0;
+        Ok((meshes, rest.map(|slot| slot.expect("created above"))))
     }
-    root.get_mut(name)
-        .and_then(Value::as_array_mut)
-        .ok_or_else(|| Error::Validation(vec![format!("{name} is not an array")]))
 }
 
 fn accessor_type(components: u8) -> &'static str {

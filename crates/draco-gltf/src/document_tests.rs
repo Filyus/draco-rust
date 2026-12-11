@@ -2871,6 +2871,52 @@ mod compression_tests {
         }
     }
 
+    /// Decompressing finds the root arrays it appends to once for the whole
+    /// pass: a root lookup scans every member, and a root may carry any
+    /// number of unknown ones, so a lookup per primitive was quadratic.
+    #[cfg(all(feature = "draco-encode", feature = "draco-decode"))]
+    #[test]
+    fn decompress_in_place_is_linear_in_root_members() {
+        let glb = glb_of_many_primitives(300);
+        let bloated = |members: usize| {
+            let mut import = parse(&glb, ValidationProfile::Gltf20).unwrap();
+            let root = import
+                .document_mut()
+                .as_value_mut()
+                .as_object_mut()
+                .unwrap();
+            // Ahead of the arrays, where a lookup has to pass every one.
+            root.splice(
+                0..0,
+                (0..members).map(|index| (format!("x{index}"), crate::JsonValue::Null)),
+            );
+            import
+        };
+        let fastest = |run: &dyn Fn() -> std::time::Duration| (0..2).map(|_| run()).min().unwrap();
+        let decompress = |members: usize| {
+            fastest(&|| {
+                let mut import = bloated(members);
+                let start = std::time::Instant::now();
+                import.decompress_in_place().unwrap();
+                start.elapsed()
+            })
+        };
+        // What one linear pass over the bloated root costs, as a unit: a
+        // lookup per primitive costs some hundreds of them, one per pass a
+        // few.
+        let pass = fastest(&|| {
+            let import = bloated(100_000);
+            let start = std::time::Instant::now();
+            std::hint::black_box(import.clone());
+            start.elapsed()
+        });
+        let (plain, wide) = (decompress(0), decompress(100_000));
+        assert!(
+            wide < plain + pass * 40,
+            "{wide:?} with 100000 members, {plain:?} without, {pass:?} a pass"
+        );
+    }
+
     /// Decompressing a scene in place writes the same file on any thread count.
     #[cfg(all(feature = "draco-encode", feature = "draco-decode", feature = "write"))]
     #[test]

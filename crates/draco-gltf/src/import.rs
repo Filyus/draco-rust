@@ -1267,6 +1267,7 @@ impl Import {
         // As many primitives at a time as there are threads to decode them, so
         // no more decoded geometry is held at once than there are workers.
         let batch = crate::parallel::resolve_threads(self.draco_decode.threads);
+        let mut slots = crate::writer::RootSlots::default();
         for primitives in primitives.chunks(batch) {
             let geometries = self.read_primitives(primitives)?;
             for (&primitive, geometry) in primitives.iter().zip(&geometries) {
@@ -1281,7 +1282,7 @@ impl Import {
                         })?,
                     geometry.vertex_count(),
                 )?;
-                let (_, moves) = target.rewrite_raw_primitive(primitive, geometry)?;
+                let (_, moves) = target.rewrite_raw_primitive(primitive, geometry, &mut slots)?;
                 let mut seen = std::collections::HashSet::new();
                 for (source, new) in moves {
                     if seen.insert(source) {

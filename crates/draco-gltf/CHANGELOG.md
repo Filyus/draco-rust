@@ -227,6 +227,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not a non-negative integer, and a view with no `buffer` or
   `byteLength`, which the check could not reach and a writer carried out
   as it came in.
+- **`decompress_in_place` finds the root arrays once per pass.** Each
+  rewritten primitive looked `meshes`, `accessors`, `bufferViews` and
+  `buffers` up by scanning the root's members, about twenty times, so unknown
+  members ahead of them made decompression quadratic: 300 primitives behind
+  100,000 such members took 2.6 s against 0.2 s now.
 - **Strict validation reads a shared POSITION accessor's bounds once.**
   They were parsed again for every primitive and morph target using the
   accessor, so a padded `min` cost the document its length once per
