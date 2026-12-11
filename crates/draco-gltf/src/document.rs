@@ -169,7 +169,16 @@ impl Document {
     /// # Ok::<(), draco_gltf::Error>(())
     /// ```
     pub fn from_json_bytes(bytes: &[u8]) -> Result<Self> {
-        let tape = Tape::parse(bytes).map_err(Error::Json)?;
+        // glTF forbids a writer a byte order mark and lets a reader ignore
+        // one (RFC 8259, 8.1); some writers pad a GLB JSON chunk with NULs
+        // where the format asks for spaces. Neither is part of the value, and
+        // neither reaches output.
+        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+        let end = bytes
+            .iter()
+            .rposition(|byte| !matches!(byte, 0 | b' ' | b'\t' | b'\r' | b'\n'))
+            .map_or(0, |last| last + 1);
+        let tape = Tape::parse(&bytes[..end]).map_err(Error::Json)?;
         if !tape.root().is_object() {
             return Err(Error::Validation(vec!["glTF root is not an object".into()]));
         }

@@ -227,6 +227,10 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not a non-negative integer, and a view with no `buffer` or
   `byteLength`, which the check could not reach and a writer carried out
   as it came in.
+- **JSON after a byte order mark or before NUL padding is read.** glTF lets
+  a reader ignore a byte order mark, which RFC 8259 also allows, and some
+  writers pad a GLB JSON chunk with NULs rather than spaces; both were
+  refused as malformed JSON. Neither reaches output.
 - **glTF 2.1's objects are its own only in a 2.1 document.** In a 2.0
   document `files`, `externalAssets`, `shapes`, `uniqueIds` and a node's
   `externalAsset` and `boundingVolume` are unknown properties: the 2.0

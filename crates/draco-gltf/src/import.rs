@@ -5037,6 +5037,28 @@ mod tests {
 
     /// A GLB v2 file whose BIN chunk no buffer reads loads, and writes back
     /// as GLB v2 with that chunk where it was.
+    /// A byte order mark, which a reader may ignore, and NUL padding of the
+    /// JSON chunk are read past and left out of the output.
+    #[test]
+    fn json_after_a_byte_order_mark_and_before_nul_padding_is_read() {
+        const JSON: u32 = 0x4e4f_534a;
+        let text = b"\xEF\xBB\xBF{\"asset\":{\"version\":\"2.0\"}}\0\0\0";
+        let glb = crate::container::build_glb(
+            &[chunk(JSON, 0, &text[..]), chunk(BIN, 0, b"data")],
+            GltfContainerFormat::GlbV2,
+        )
+        .unwrap();
+        let import = parse(&glb, ValidationProfile::Gltf20).unwrap();
+        let output = import.to_bytes(crate::OutputFormat::GlbV2).unwrap();
+        let (json, _) = crate::container::parse_glb_json_and_bin(&output).unwrap();
+        assert!(
+            json.starts_with(b"{"),
+            "{:?}",
+            String::from_utf8_lossy(json)
+        );
+        assert!(!json.contains(&0));
+    }
+
     #[test]
     fn glb_v2_without_buffers_keeps_its_bin_chunk() {
         const JSON: u32 = 0x4e4f_534a;
