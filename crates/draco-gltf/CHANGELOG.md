@@ -227,6 +227,12 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not a non-negative integer, and a view with no `buffer` or
   `byteLength`, which the check could not reach and a writer carried out
   as it came in.
+- **A unique ID stays on a replaced accessor an unknown extension may
+  hold.** Rewriting a primitive moved an ID to the replacement accessor
+  whenever no core reference or registered extension still used the old
+  one, so an extension with no handler holding it left the ID naming the
+  replacement while the element it had named lived on. While the document
+  uses such an extension, IDs now stay where they were.
 - **`materialize_meshopt_in_place` moves unique IDs in the extension
   lists.** It drops the meshopt entries of `extensionsUsed` and
   `extensionsRequired`, which shifted the entries after them under any ID
