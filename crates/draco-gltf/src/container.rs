@@ -177,9 +177,22 @@ pub(crate) fn build_glb(
     // own length: the first payload starts aligned, and only the gap before a
     // following chunk is padded, outside the declared length, so that chunk
     // starts on the next eight-byte boundary too.
+    //
+    // A version 2 JSON chunk that leads another is padded on to four bytes
+    // past a multiple of eight, so the payload after it, at 28 bytes plus
+    // that length, starts on eight as version 3 starts every payload: a
+    // reader that maps the BIN chunk in place gets 8-byte components
+    // aligned. The JSON chunk takes the padding because only spaces are free
+    // to add; a BIN chunk of glTF 2.0 may outgrow its buffer by three bytes.
     let layout = |index: usize, bytes: &[u8]| -> (usize, usize) {
         if !v3 {
-            (bytes.len().next_multiple_of(4), 0)
+            let length = bytes.len().next_multiple_of(4);
+            let leads = index == 0 && chunks[0].kind == GLB_CHUNK_JSON && chunks.len() > 1;
+            if leads && length.is_multiple_of(8) {
+                (length + 4, 0)
+            } else {
+                (length, 0)
+            }
         } else if index + 1 < chunks.len() {
             (bytes.len(), (8 - bytes.len() % 8) % 8)
         } else {
@@ -1533,6 +1546,22 @@ mod tests {
         file.extend_from_slice(&((16 + body.len()) as u64).to_le_bytes());
         file.extend_from_slice(&body);
         file
+    }
+
+    /// Version 2 pads the JSON chunk so the chunk after it starts its
+    /// payload on eight, whatever the JSON's length, and the JSON still reads.
+    #[test]
+    fn glb_v2_starts_the_bin_payload_on_eight() {
+        for extra in 0..12 {
+            let json = format!(r#"{{"asset":{{"version":"2.0"}}{}}}"#, " ".repeat(extra));
+            let glb = build_glb_from_json(json.as_bytes(), &[1, 2, 3], GltfContainerFormat::GlbV2)
+                .unwrap();
+            let layout = inspect_glb(&mut std::io::Cursor::new(&glb)).unwrap();
+            assert_eq!(layout.chunks[1].offset % 8, 0, "{extra}");
+            let (read, bin) = parse_glb_json_and_bin(&glb).unwrap();
+            assert_eq!(read.trim_ascii_end(), json.as_bytes());
+            assert_eq!(&bin.unwrap()[..3], [1, 2, 3]);
+        }
     }
 
     #[test]

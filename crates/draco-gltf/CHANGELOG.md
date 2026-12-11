@@ -227,6 +227,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that is not a non-negative integer, and a view with no `buffer` or
   `byteLength`, which the check could not reach and a writer carried out
   as it came in.
+- **GLB v2 output starts the BIN payload on eight bytes.** The JSON chunk is
+  padded with up to four more spaces, so a reader that maps the BIN chunk in
+  place finds 8-byte components aligned, as in GLB v3.
 - **A glTF 2.0 document in GLB v3 whose JSON was not chunk 0 is written
   back.** Its JSON and buffer must be chunks 0 and 1, and an extra chunk of
   the source in either place made the write refuse. That chunk now moves
