@@ -49,7 +49,8 @@ in [`PERFORMANCE-LOG.md`](PERFORMANCE-LOG.md#draco-157-vs-159-on-the-same-rust-c
 File: `tools/perf-suite`, its own workspace
 
 Every comparison this document quotes, in one run: the seeded sweep (three
-runs, their median), `model_matrix` at speeds 4 and 10, the point clouds, the
+runs, their median), `model_matrix` at speeds 4 and 10, the large sequential
+meshes, the point clouds, the
 real models, the grid encode and decode, the encode/decode matrix, KTX2
 transcoding and Zstd.
 Before a release that claims a speed change, and whenever a table here is
@@ -278,6 +279,41 @@ At 200,000 points the kd-tree encodes POSITION alone in 20-25 ms on the Rust
 side and 26-34 ms on the C++ side; the sequential coder in 5.2-5.6 ms against
 19-20 ms. The suite's report carries every cell in microseconds with its
 range.
+
+### Large Sequential Meshes, Varint Indices
+
+File: `crates/draco-cpp-test-bridge/examples/model_matrix.rs`, as the suite's
+`large_sequential` step
+
+Purpose: the sequential coder on meshes past 65,536 points. From there to
+2^21 points, sequential connectivity writes one varint per face index, which
+none of the models above reach -- the bunny has 34,834 points. This is the
+layout a sequential encode (speed 10, or `encoding_method` 0) writes for a
+large mesh, and the one `draco-gltf` writes for a large primitive with morph
+targets. The meshes are generated height fields, position only, so the table
+needs no file: `grid:N` is `N` x `N` points.
+
+```sh
+DRACO_CPP_BUILD_DIR=... DRACO_CPP_SOURCE_DIR=.../src cargo run --release \
+  --manifest-path crates/Cargo.toml -p draco-cpp-test-bridge --example model_matrix \
+  -- --table=large_sequential 9 5 10 10 grid257=grid:257 grid600=grid:600 grid1200=grid:1200
+```
+
+Ryzen AI 7 350, one thread, C++ Draco 1.5.9 release, 10-bit positions, speed
+10, medians of nine rounds of five. Measured 2026-12-12 at `2226fa9f`, pinned
+to one core; every cell wrote byte-identical output on both sides.
+
+| mesh | points | faces | C++ encode | Rust encode |  | C++ decode | Rust decode |  |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| grid257 | 66,049 | 131,072 | `9,259.0 [9,102.0..9,614.0]` | `2,372.5 [2,332.6..2,439.4]` | `3.90x` | `3,342.0 [3,240.0..3,515.0]` | `1,463.3 [1,440.5..2,043.3]` | `2.28x` |
+| grid600 | 360,000 | 717,602 | `52,755.0 [52,290.0..53,726.0]` | `12,478.6 [12,403.0..12,893.4]` | `4.23x` | `19,877.0 [19,720.0..20,298.0]` | `8,443.9 [8,390.9..8,690.3]` | `2.35x` |
+| grid1200 | 1,440,000 | 2,875,202 | `210,646.0 [209,840.0..211,711.0]` | `49,467.8 [49,243.9..50,032.7]` | `4.26x` | `77,630.0 [77,047.0..77,974.0]` | `33,919.0 [33,509.7..34,049.4]` | `2.29x` |
+
+Microseconds. The ratios hold from just past the varint boundary to 1.44
+million points: `3.9x`-`4.3x` on encode, `2.3x` on decode. The decode reads
+the indices in place, one inlined varint read each; through a call per index
+the same loop ran at about twice the time and moved by 7% with code layout
+(`PERFORMANCE-LOG.md`, "Varint Face Indices: A Layout Edge Two Calls Deep").
 
 ### Real Models, Compress Then Decompress, Every Speed
 
