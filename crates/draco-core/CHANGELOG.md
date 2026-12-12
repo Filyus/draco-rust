@@ -43,6 +43,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in `PointDVector::partition`/`swap_points` and a fused single-pass axis scan
   in `DynamicIntegerPointsKdTreeEncoder::get_and_encode_axis` (`-7.6%` to
   `-13.3%` on 200k-point 3D clouds), keeping encoded bitstreams byte-identical.
+- Decode sequential mesh connectivity with varint indices -- what the encoder
+  writes for a sequential mesh of 65,536 to 2^21 points -- `57%` faster
+  (`4.98` to `2.13 ms` for 400,000 faces) by reading the indices in place
+  rather than through one out-of-line call each; the speed of that loop also
+  no longer depends on where the linker places it.
 
 ### Fixed
 

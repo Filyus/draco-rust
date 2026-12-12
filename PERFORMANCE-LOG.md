@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-102 rounds: 64 landed, 17 diagnostic, 11 null, 8 retracted, 2 rejected.
+103 rounds: 65 landed, 17 diagnostic, 11 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -147,6 +147,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [The Whole Suite Re-Taken After The Point-Cloud Rounds](#the-whole-suite-re-taken-after-the-point-cloud-rounds) | landed (pinning) | `no ratio moved; unpinned steps slowed ~1.5x partway, now pinned to one CPU` |
 | [KTX2 UASTC To EAC: Slower Under rustc 1.100](#ktx2-uastc-to-eac-slower-under-rustc-1100) | diagnostic | `UASTC to EAC R11 +17%, RG11 +13%, same source` |
 | [KTX2 UASTC To EAC: Sixteen-Bit Keys](#ktx2-uastc-to-eac-sixteen-bit-keys) | landed | `UASTC to EAC R11 -40%, RG11 -35%; UASTC 0.89x -> 0.79x of the reference` |
+| [Varint Face Indices: A Layout Edge Two Calls Deep](#varint-face-indices-a-layout-edge-two-calls-deep) | landed | `-5.8% was layout (16 B, ~7% band); varint indices read in place -57%, layout-flat` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6159,3 +6160,86 @@ measured.
 
 Verdict: **landed**. `PERFORMANCE.md` and
 `crates/draco-texture/STATUS.md` quote the new figures.
+
+## Varint Face Indices: A Layout Edge Two Calls Deep
+
+2026-12-12, `e1e41761`, AMD Ryzen AI 7 350, Windows, rustc 1.100.0, pinned to
+one CPU at high priority; release profile (`codegen-units = 1`, fat LTO).
+
+Checking whether the three `draco-core` commits of the day (`8f9937fb`,
+`78952ab1`, `e1e41761`) cost decode time, a probe binary decoding one stream in
+a loop was built at `125d8a22` and at `e1e41761`. Six streams, fifteen rounds
+with the arm order rotated, best-of-N per run, median of the per-round ratios.
+Nothing slowed. One stream read faster: a synthetic sequential mesh with raw
+connectivity, 200,000 points and 400,000 faces, so every index a varint (the
+encoder writes that layout for a sequential mesh of 65,536 to 2^21 points
+unless `compress_connectivity` is set): `5.29` to `4.99 ms`, `-5.8%`, spread
+`[-5.95, -5.62]`. The same raw path with `u16` indices held at `+0.04%`.
+
+Where it came from, against the earlier build, both measured in one run:
+
+| arm | change from `125d8a22` | varint indices | `u16` indices |
+| --- | --- | ---: | ---: |
+| after | the three commits | `-5.82%` | `-0.29%` |
+| check only | the tenth-byte check `e1e41761` added to `decode_varint` | `-5.33%` | `-0.16%` |
+| pad, 4 ops | a never-called `#[inline(never)]` function reached from `MeshDecoder::decode` | `-7.01%` | `+0.21%` |
+| pad, 37 ops | the same, longer | `-6.96%` | `-0.18%` |
+| copy | the `125d8a22` binary again | `+0.04%` | `+0.19%` |
+
+The padded builds do not touch the index loop and are the fastest of all, so
+the earlier build is the slow one. In the disassembly the index loop of
+`125d8a22` and of the check-only build is the same instruction for
+instruction, `decode_varint` sits at the same address with the same hot path
+(the check lands on the tenth-byte branch, never taken here), and the only
+difference is that the loop head moved 16 bytes. That alone is worth about 5%.
+**This loop has a layout band of about 7%**; the `u16` loop beside it, under 1%.
+
+Why this loop: at `e1e41761` each index costs two calls. The `read_index`
+closure in the raw varint branch of `decode_connectivity` is not inlined, it
+returns its `Result<u32, DracoError>` through memory, and it calls
+`decode_varint`, also out of line (42 callers, its ten-byte loop unrolled),
+which stores the buffer position back after every byte. At `125d8a22` the
+closure was inlined and the cost was one call; a different inlining decision,
+not a source change on the path, moved it.
+
+Two levers, each with a padded twin to read its layout sensitivity, all from
+`e1e41761`, fourteen rounds:
+
+| arm | varint indices | `u16` indices |
+| --- | ---: | ---: |
+| HEAD padded | `+0.14%` | `+3.45%` |
+| `-C llvm-args=-align-loops=64` | `+0.57%` | `+0.52%` |
+| the same, padded | `+0.59%` | `-0.34%` |
+| indices read in place | `-57.19%` | `+3.88%` |
+| the same, padded | `-57.32%` | `+0.09%` |
+| HEAD again | `-0.01%` | `+0.56%` |
+
+Loop alignment buys nothing, and it is a flag a library cannot set for its
+users anyway. Reading the indices in place does: the branch takes
+`remaining_data()`, decodes each varint with an `#[inline(always)]` reader
+over the slice and a local cursor (the same per-byte checks as
+`decode_varint`, errors built in `#[cold]` functions), checks it against
+`num_points`, and advances the buffer once after the loop. `4.99` to
+`2.14 ms`, and its padded twin agrees to `0.1%`, so the layout edge goes with
+the calls. The decoded faces hash the same as HEAD's on the varint, `u16` and
+Edgebreaker streams, and a truncated stream is refused with the same error.
+The `u16` column moves with the padding, not with the change; see below.
+
+As landed, the reader builds its out-of-range error through
+`ensure_index_names_a_point`, now `#[inline]`; re-measured against the
+commit before it, fourteen rounds:
+
+| arm | varint indices | `u16` indices | Edgebreaker, no seams |
+| --- | ---: | ---: | ---: |
+| landed | `-57.28%` (`4.98` to `2.13 ms`) | `+4.26%` | `-0.30%` |
+| landed, padded | `-57.54%` | `+0.08%` | `+1.44%` |
+| before again | `+0.12%` | `+0.11%` | `+1.19%` |
+
+The `u16` loop is untouched and the same code in both landed builds; one reads
+`+4.3%` and its padded twin `+0.1%`, so that loop sits on a layout edge of its
+own (`set_faces_from_le_u16_indices`, `0.72 ms` here), which the earlier
+padded HEAD also showed at `+3.45%`.
+
+Verdict: **landed** -- the day's commits did not change decode speed, and the
+`-5.8%` was code layout; reading the varint indices in place takes `57%` off
+that path and its layout sensitivity with it.

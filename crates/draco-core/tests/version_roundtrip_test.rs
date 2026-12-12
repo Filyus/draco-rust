@@ -252,6 +252,46 @@ fn a_sequential_mesh_at_1_3_survives_the_varint_index_boundary() {
     }
 }
 
+/// From 2.2 a sequential mesh of 65,536 to 2^21 points carries one varint per
+/// face index, and the decoder reads them in place and moves the buffer past
+/// them once at the end. The faces show the indices were read right; the
+/// attributes that follow show the buffer was left where they start.
+#[test]
+#[cfg(feature = "legacy_bitstream_encode")]
+fn a_sequential_mesh_reads_its_varint_indices_and_the_attributes_after_them() {
+    let mesh = grid_mesh_with_texcoords(257);
+    assert!(mesh.num_points() > 65536, "the varint branch is the point");
+
+    let mut options = EncoderOptions::new();
+    options.set_encoding_method(0);
+    let mut encoder = MeshEncoder::new();
+    encoder.set_mesh(mesh.clone());
+    let mut buffer = EncoderBuffer::new();
+    encoder.encode(&options, &mut buffer).expect("encode");
+
+    let mut decoded = Mesh::new();
+    MeshDecoder::new()
+        .decode(&mut DecoderBuffer::new(buffer.data()), &mut decoded)
+        .expect("decode");
+
+    assert_eq!(decoded.num_faces(), mesh.num_faces(), "face count");
+    for face_id in 0..mesh.num_faces() {
+        let index = FaceIndex(face_id as u32);
+        assert_eq!(decoded.face(index), mesh.face(index), "face {face_id}");
+    }
+    let n = mesh.num_points();
+    for (kind, components) in [
+        (GeometryAttributeType::Position, 3),
+        (GeometryAttributeType::TexCoord, 2),
+    ] {
+        let values = |m: &Mesh| {
+            m.attribute(m.named_attribute_id(kind))
+                .read_f32s(n, components)
+        };
+        assert_eq!(values(&decoded), values(&mesh), "{kind:?}");
+    }
+}
+
 /// Every EdgeBreaker traversal round-trips at every claimed pre-2.2 version.
 ///
 /// The traversal is not a caller-visible option -- it follows from the speed and

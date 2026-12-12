@@ -529,15 +529,17 @@ impl MeshDecoder {
                             )));
                     }
                     set_num_faces_within_limits(mesh, buffer, num_faces)?;
-                    let mut read_index = || {
-                        let index = buffer.decode_varint()?;
-                        ensure_index_names_a_point(index, num_points)?;
-                        Ok::<_, DracoError>(index as u32)
-                    };
+                    let data = buffer.remaining_data();
+                    let mut pos = 0usize;
                     for face_id in 0..num_faces {
-                        let face = [read_index()?, read_index()?, read_index()?];
+                        let face = [
+                            read_point_index(data, &mut pos, num_points)?,
+                            read_point_index(data, &mut pos, num_points)?,
+                            read_point_index(data, &mut pos, num_points)?,
+                        ];
                         mesh.set_face_from_indices(face_id, face);
                     }
+                    buffer.try_advance(pos)?;
                 } else {
                     let bytes_needed = num_indices.checked_mul(4).ok_or_else(|| {
                         DracoError::general("Mesh u32 index byte count overflow".to_string())
@@ -1894,13 +1896,64 @@ fn validate_mesh_index_count(num_faces: usize) -> Result<usize, DracoError> {
 /// points, and whatever follows them by point -- an index buffer written out,
 /// an attribute looked up per corner -- reads past the end. Takes the widest
 /// value a path can read, so a varint is checked before it is narrowed.
+#[inline]
 fn ensure_index_names_a_point(index: u64, num_points: usize) -> Status {
     if index >= num_points as u64 {
-        return Err(DracoError::general(format!(
-            "Sequential connectivity names point {index} of a mesh with {num_points}"
-        )));
+        return Err(index_out_of_range(index, num_points));
     }
     Ok(())
+}
+
+/// Reads one varint face index at `data[*pos..]`, advances `pos` past it and
+/// refuses an index that names no point.
+///
+/// The per-byte checks are `DecoderBuffer::decode_varint`'s. It reads from a
+/// slice with a local cursor so the raw varint branch, which runs it three
+/// times a face, keeps the whole read inlined in its loop: through
+/// `decode_varint`, each index cost a call that stored the buffer position
+/// after every byte, and the loop's speed moved by about 7% with where the
+/// linker happened to place it (`PERFORMANCE-LOG.md`, "Varint Face Indices:
+/// A Layout Edge Two Calls Deep").
+#[inline(always)]
+fn read_point_index(data: &[u8], pos: &mut usize, num_points: usize) -> Result<u32, DracoError> {
+    let mut val = 0u64;
+    let mut shift = 0u32;
+    loop {
+        let Some(&b) = data.get(*pos) else {
+            return Err(index_read_error());
+        };
+        *pos += 1;
+        if shift == 63 && (b & 0x7E) != 0 {
+            return Err(index_read_error());
+        }
+        val |= u64::from(b & 0x7F) << shift;
+        if b & 0x80 == 0 {
+            break;
+        }
+        shift += 7;
+        if shift >= 64 {
+            return Err(index_read_error());
+        }
+    }
+    // Narrowing is exact: `num_points` is below 2^21 on the one path that
+    // calls this.
+    ensure_index_names_a_point(val, num_points)?;
+    Ok(val as u32)
+}
+
+// Errors are built out of line so the inlined reader keeps only its branches.
+#[cold]
+#[inline(never)]
+fn index_read_error() -> DracoError {
+    DracoError::buffer("Sequential connectivity index is truncated or exceeds 64 bits")
+}
+
+#[cold]
+#[inline(never)]
+fn index_out_of_range(index: u64, num_points: usize) -> DracoError {
+    DracoError::general(format!(
+        "Sequential connectivity names point {index} of a mesh with {num_points}"
+    ))
 }
 
 /// Checks the caller's face ceiling before sizing the face array.
@@ -1942,5 +1995,49 @@ mod tests {
         let status = build_vertex_to_data_map_from_corner_map(&corner_table, &[invalid_corner]);
 
         assert!(status.is_err());
+    }
+
+    /// The in-place reader accepts, refuses and advances exactly as
+    /// `DecoderBuffer::decode_varint` does: every one- and two-byte input,
+    /// plus the shapes past them that the per-byte checks exist for.
+    #[test]
+    fn read_point_index_matches_decode_varint() {
+        let mut inputs: Vec<Vec<u8>> = (0..=u16::MAX).map(|v| v.to_le_bytes().to_vec()).collect();
+        inputs.extend((0..=u8::MAX).map(|b| vec![b]));
+        inputs.push(Vec::new());
+        inputs.push(vec![0xff, 0xff, 0x7f]); // 2^21 - 1
+        inputs.push(vec![0x80, 0x80, 0x80, 0x00]); // padded zero
+        inputs.push([[0xff; 9].as_slice(), &[0x00]].concat()); // ten bytes, 2^63 - 1
+        inputs.push([[0xff; 9].as_slice(), &[0x02]].concat()); // past 64 bits
+        inputs.push([[0x80; 10].as_slice(), &[0x00]].concat()); // eleven bytes
+        inputs.push(vec![0x80; 4]); // truncated
+        for input in &inputs {
+            let mut buffer = DecoderBuffer::new(input);
+            let expected = buffer.decode_varint().map(|v| (v, buffer.position()));
+            let mut pos = 0;
+            let got = read_point_index(input, &mut pos, usize::MAX).map(|v| (v, pos));
+            match (expected, got) {
+                (Ok((value, end)), Ok((index, pos))) => {
+                    assert_eq!((value as u32, end), (index, pos), "{input:02x?}")
+                }
+                (Err(_), Err(err)) => {
+                    assert_eq!(err.kind(), crate::ErrorKind::Buffer, "{input:02x?}")
+                }
+                (expected, got) => panic!("{input:02x?}: {expected:?} against {got:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn read_point_index_reads_consecutive_indices_and_refuses_one_past_the_points() {
+        let data = [0x05, 0x80, 0x01, 0xff, 0xff, 0x7f, 0x80, 0x80, 0x80, 0x01];
+        let mut pos = 0;
+        let mut read = |num_points| read_point_index(&data, &mut pos, num_points);
+        assert_eq!(read(6).unwrap(), 5);
+        assert_eq!(read(129).unwrap(), 128);
+        assert_eq!(read(1 << 21).unwrap(), (1 << 21) - 1);
+        let err = read(1 << 21).unwrap_err();
+        assert!(err.message().contains("names point 2097152"), "{err}");
+        assert_eq!(pos, data.len());
     }
 }
