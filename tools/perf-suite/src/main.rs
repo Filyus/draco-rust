@@ -212,6 +212,29 @@ fn steps(sweep_runs: usize, zstd: bool) -> Vec<Step> {
             unavailable: None,
         });
     }
+    // Sequential meshes past 65,536 points, where every face index is a
+    // varint: generated grids from just past that boundary to 1.44 million
+    // points, under the 2^21 at which the indices turn to u32.
+    steps.push(Step {
+        name: "large_sequential".to_owned(),
+        args: bridge(
+            "run",
+            &[
+                "--example",
+                "model_matrix",
+                "--",
+                "--table=large_sequential",
+                "9",
+                "5",
+                "10",
+                "10",
+                "grid257=grid:257",
+                "grid600=grid:600",
+                "grid1200=grid:1200",
+            ],
+        ),
+        unavailable: None,
+    });
     // Nine rounds of three iterations at 200,000 points; the harness scales
     // the iterations up for the smaller clouds.
     steps.push(Step {

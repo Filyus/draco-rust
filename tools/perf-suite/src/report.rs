@@ -240,6 +240,7 @@ fn render(run: &Run) -> String {
     let mut body = String::new();
     seeded_sweep(run, &mut body, &mut checks);
     model_matrix(run, &mut body, &mut checks);
+    large_sequential(run, &mut body, &mut checks);
     point_cloud_matrix(run, &mut body, &mut checks);
     real_models(run, &mut body);
     grid_decode(run, &mut body);
@@ -369,14 +370,7 @@ fn model_matrix(run: &Run, out: &mut String, checks: &mut Vec<String>) {
          across them, {}-bit positions.\n",
         rows[0].text("qp"),
     );
-    let spread = |row: &Row, key: &str| {
-        code(format!(
-            "{} [{}..{}]",
-            us(row.number(&format!("{key}_us"))),
-            us(row.number(&format!("{key}_min"))),
-            us(row.number(&format!("{key}_max"))),
-        ))
-    };
+    let spread = us_spread;
     for speed_value in distinct(&rows, speed) {
         let _ = writeln!(out, "Speed {speed_value}:\n");
         let table: Vec<Vec<String>> = rows
@@ -419,6 +413,74 @@ fn model_matrix(run: &Run, out: &mut String, checks: &mut Vec<String>) {
                     figure(row.number("rust_bytes"), 0),
                 ));
             }
+        }
+    }
+}
+
+/// A `model_matrix` cell: the median with the range across rounds.
+fn us_spread(row: &Row, key: &str) -> String {
+    code(format!(
+        "{} [{}..{}]",
+        us(row.number(&format!("{key}_us"))),
+        us(row.number(&format!("{key}_min"))),
+        us(row.number(&format!("{key}_max"))),
+    ))
+}
+
+fn large_sequential(run: &Run, out: &mut String, checks: &mut Vec<String>) {
+    out.push_str("## Large Sequential Meshes, Varint Indices\n\n");
+    let rows = run.table("large_sequential");
+    if rows.is_empty() {
+        return no_rows(out);
+    }
+    let _ = writeln!(
+        out,
+        "`model_matrix --table=large_sequential`, generated grids at speed {}, \
+         microseconds: the median of its rounds with the range across them, \
+         {}-bit positions.\n",
+        speed(rows[0]),
+        rows[0].text("qp"),
+    );
+    let table: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| {
+            vec![
+                row.text("model"),
+                figure(row.number("points"), 0),
+                figure(row.number("faces"), 0),
+                us_spread(row, "cpp_enc"),
+                us_spread(row, "rust_enc"),
+                ratio(row.number("cpp_enc_us"), row.number("rust_enc_us")),
+                us_spread(row, "cpp_dec"),
+                us_spread(row, "rust_dec"),
+                ratio(row.number("cpp_dec_us"), row.number("rust_dec_us")),
+            ]
+        })
+        .collect();
+    markdown(
+        out,
+        &[
+            "mesh",
+            "points",
+            "faces",
+            "C++ encode",
+            "Rust encode",
+            "",
+            "C++ decode",
+            "Rust decode",
+            "",
+        ],
+        &table,
+        1,
+    );
+    for row in &rows {
+        if row.number("cpp_bytes") != row.number("rust_bytes") {
+            checks.push(format!(
+                "large_sequential {}: C++ wrote {} bytes and Rust {}",
+                row.text("model"),
+                figure(row.number("cpp_bytes"), 0),
+                figure(row.number("rust_bytes"), 0),
+            ));
         }
     }
 }
@@ -814,6 +876,7 @@ mod tests {
             r#"{"step":"seeded_sweep_1","status":"ok","rows":"2","seconds":"1.0","note":""}"#,
             r#"{"step":"seeded_sweep_2","status":"ok","rows":"2","seconds":"1.0","note":""}"#,
             r#"{"step":"model_matrix_speed4","status":"ok","rows":"1","seconds":"1.0","note":""}"#,
+            r#"{"step":"large_sequential","status":"ok","rows":"1","seconds":"1.0","note":""}"#,
             r#"{"step":"point_cloud_matrix","status":"ok","rows":"2","seconds":"1.0","note":""}"#,
             r#"{"step":"grid_encode","status":"failed","rows":"0","seconds":"1.0","note":"cargo exited with 101"}"#,
         ];
@@ -836,6 +899,11 @@ mod tests {
         std::fs::write(
             dir.join("model_matrix_speed4.jsonl"),
             r#"{"table":"model_matrix","model":"bunny","faces":69451,"speed":4,"qp":10,"cpp_enc_us":2000,"cpp_enc_min":1900,"cpp_enc_max":2100,"rust_enc_us":1000,"rust_enc_min":900,"rust_enc_max":1100,"cpp_dec_us":600,"cpp_dec_min":500,"cpp_dec_max":700,"rust_dec_us":400,"rust_dec_min":300,"rust_dec_max":500,"cpp_bytes":100,"rust_bytes":101}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("large_sequential.jsonl"),
+            r#"{"table":"large_sequential","model":"grid600","points":360000,"faces":717602,"speed":10,"qp":10,"cpp_enc_us":40000,"cpp_enc_min":39000,"cpp_enc_max":41000,"rust_enc_us":10000,"rust_enc_min":9000,"rust_enc_max":11000,"cpp_dec_us":20000,"cpp_dec_min":19000,"cpp_dec_max":21000,"rust_dec_us":5000,"rust_dec_min":4900,"rust_dec_max":5100,"cpp_bytes":700,"rust_bytes":700}"#,
         )
         .unwrap();
 
@@ -867,6 +935,14 @@ mod tests {
         assert!(report.contains("| bunny | 69,451 | `2,000.0 [1,900.0..2,100.0]`"));
         assert!(report
             .contains("`2.00x` | `600.0 [500.0..700.0]` | `400.0 [300.0..500.0]` | `1.50x` |"));
+        assert!(
+            report.contains(
+                "| grid600 | 360,000 | 717,602 | `40,000.0 [39,000.0..41,000.0]` | \
+                 `10,000.0 [9,000.0..11,000.0]` | `4.00x` | `20,000.0 [19,000.0..21,000.0]` | \
+                 `5,000.0 [4,900.0..5,100.0]` | `4.00x` |"
+            ),
+            "{report}"
+        );
         assert!(report.contains("step `grid_encode` failed: cargo exited with 101"));
         assert!(
             report.contains("**The steps were not pinned to a core**"),

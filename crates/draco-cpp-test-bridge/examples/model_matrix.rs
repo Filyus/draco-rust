@@ -14,9 +14,15 @@
 //! and the mesh that decode produces is what this hands the Rust encoder. The
 //! decode column then times both on the same bytes.
 //!
+//! A model is a `.drc`, an `.obj`, or `grid:N`: an `N` x `N` vertex height
+//! field generated here, position only, so a mesh of a chosen point count
+//! needs no file. `--table=<name>` first records the rows under that table
+//! instead of `model_matrix`.
+//!
 //! ```text
 //! DRACO_CPP_BUILD_DIR=... cargo run --release -p draco-cpp-test-bridge \
-//!   --example model_matrix -- <rounds> <iters> <speed> <qp> <name=file.drc|file.obj>...
+//!   --example model_matrix -- [--table=<name>] <rounds> <iters> <speed> <qp> \
+//!   <name=file.drc|file.obj|grid:N>...
 //! ```
 use draco_core::decoder_buffer::DecoderBuffer;
 use draco_core::encoder_buffer::EncoderBuffer;
@@ -50,13 +56,57 @@ fn decode_mesh(bytes: &[u8]) -> Mesh {
     mesh
 }
 
+/// An `n` x `n` vertex height field, two triangles a cell. Deterministic, so
+/// a run names its mesh by `n` alone.
+fn grid_mesh(n: usize) -> Mesh {
+    use draco_core::draco_types::DataType;
+    use draco_core::geometry_attribute::{GeometryAttributeType, PointAttribute};
+    use draco_core::geometry_indices::PointIndex;
+
+    assert!(n >= 2, "a grid needs at least 2 x 2 vertices");
+    let mut position = PointAttribute::new();
+    position.init(
+        GeometryAttributeType::Position,
+        3,
+        DataType::Float32,
+        false,
+        n * n,
+    );
+    let mut coords = Vec::with_capacity(n * n * 3);
+    for y in 0..n {
+        for x in 0..n {
+            let (fx, fy) = (x as f32, y as f32);
+            coords.extend_from_slice(&[fx, fy, (fx * 0.05).sin() * (fy * 0.07).cos() * 8.0]);
+        }
+    }
+    position.buffer_mut().update_f32s_le(0, &coords);
+    position.set_identity_mapping();
+
+    let mut mesh = Mesh::new();
+    mesh.set_num_points(n * n);
+    mesh.add_attribute(position);
+    for y in 0..n - 1 {
+        for x in 0..n - 1 {
+            let a = (y * n + x) as u32;
+            let (b, c, d) = (a + 1, a + n as u32, a + n as u32 + 1);
+            mesh.add_face([PointIndex(a), PointIndex(b), PointIndex(c)]);
+            mesh.add_face([PointIndex(b), PointIndex(d), PointIndex(c)]);
+        }
+    }
+    mesh
+}
+
 /// One `.drc` for the model, whatever it arrived as.
 fn source_stream(path: &str, speed: i32, qp: i32) -> Vec<u8> {
-    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
-    if path.ends_with(".drc") {
-        return bytes;
-    }
-    let mesh = draco_io::obj_reader::ObjReader::read_from_bytes(&bytes).expect("parse obj");
+    let mesh = if let Some(n) = path.strip_prefix("grid:") {
+        grid_mesh(n.parse().expect("grid:N takes a vertex count per side"))
+    } else {
+        let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+        if path.ends_with(".drc") {
+            return bytes;
+        }
+        draco_io::obj_reader::ObjReader::read_from_bytes(&bytes).expect("parse obj")
+    };
     let encoder_options = options(&mesh, speed, qp);
     let mut encoder = MeshEncoder::new();
     encoder.set_mesh(mesh);
@@ -102,7 +152,15 @@ fn median(values: &mut [f64]) -> f64 {
 }
 
 fn main() {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    let table = match args.peek().and_then(|arg| arg.strip_prefix("--table=")) {
+        Some(name) => {
+            let name = name.to_owned();
+            args.next();
+            name
+        }
+        None => "model_matrix".to_owned(),
+    };
     let rounds: u32 = args.next().expect("rounds").parse().expect("rounds");
     let iters: u32 = args.next().expect("iters").parse().expect("iters");
     let speed: i32 = args.next().expect("speed").parse().expect("speed");
@@ -183,9 +241,10 @@ fn main() {
             cpp_bytes, rust_bytes.len()
         );
         draco_cpp_test_bridge::perf_record::record(
-            "model_matrix",
+            &table,
             vec![
                 ("model", name.into()),
+                ("points", mesh.num_points().into()),
                 ("faces", mesh.num_faces().into()),
                 ("speed", speed.into()),
                 ("qp", qp.into()),
