@@ -1997,9 +1997,8 @@ mod tests {
         assert!(status.is_err());
     }
 
-    /// The in-place reader accepts, refuses and advances exactly as
-    /// `DecoderBuffer::decode_varint` does: every one- and two-byte input,
-    /// plus the shapes past them that the per-byte checks exist for.
+    /// Compare the in-place reader with decoding a varint and checking the
+    /// point range, including the cursor position after a failed read.
     #[test]
     fn read_point_index_matches_decode_varint() {
         let mut inputs: Vec<Vec<u8>> = (0..=u16::MAX).map(|v| v.to_le_bytes().to_vec()).collect();
@@ -2011,20 +2010,20 @@ mod tests {
         inputs.push([[0xff; 9].as_slice(), &[0x02]].concat()); // past 64 bits
         inputs.push([[0x80; 10].as_slice(), &[0x00]].concat()); // eleven bytes
         inputs.push(vec![0x80; 4]); // truncated
+        let num_points = (1usize << 21) - 1;
         for input in &inputs {
             let mut buffer = DecoderBuffer::new(input);
-            let expected = buffer.decode_varint().map(|v| (v, buffer.position()));
+            let expected = match buffer.decode_varint() {
+                Ok(index) if index < num_points as u64 => Ok(index),
+                Ok(_) => Err(crate::ErrorKind::General),
+                Err(err) => Err(err.kind()),
+            };
             let mut pos = 0;
-            let got = read_point_index(input, &mut pos, usize::MAX).map(|v| (v, pos));
-            match (expected, got) {
-                (Ok((value, end)), Ok((index, pos))) => {
-                    assert_eq!((value as u32, end), (index, pos), "{input:02x?}")
-                }
-                (Err(_), Err(err)) => {
-                    assert_eq!(err.kind(), crate::ErrorKind::Buffer, "{input:02x?}")
-                }
-                (expected, got) => panic!("{input:02x?}: {expected:?} against {got:?}"),
-            }
+            let got = read_point_index(input, &mut pos, num_points)
+                .map(u64::from)
+                .map_err(|err| err.kind());
+            assert_eq!(got, expected, "{input:02x?}");
+            assert_eq!(pos, buffer.position(), "{input:02x?}");
         }
     }
 
