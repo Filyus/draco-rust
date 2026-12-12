@@ -10,10 +10,10 @@ use std::str;
 /// Header flag bit indicating that geometry metadata follows the payload.
 pub const METADATA_FLAG_MASK: u16 = 0x8000;
 
-#[cfg(feature = "decoder")]
-// Metadata decoding recurses once per nesting level under stream control;
-// capping at 64 keeps stack usage bounded on constrained thread stacks (e.g.
-// wasm or 1 MiB stacks).
+#[cfg(any(feature = "decoder", feature = "encoder"))]
+// Metadata serialization and decoding recurse once per nesting level; capping
+// both at 64 keeps stack usage bounded on constrained thread stacks (e.g. wasm
+// or 1 MiB stacks) and keeps this crate's encoder output readable by its decoder.
 const MAX_METADATA_NESTING_DEPTH: usize = 64;
 const MAX_METADATA_NAME_LEN: usize = u8::MAX as usize;
 
@@ -264,7 +264,28 @@ impl Metadata {
 
     #[cfg(feature = "encoder")]
     /// Encodes this metadata block to a Draco bitstream buffer.
+    /// Returns an invalid parameter error before writing if sub-metadata
+    /// exceeds 64 levels below the root.
     pub fn encode(&self, buffer: &mut EncoderBuffer) -> Result<(), DracoError> {
+        self.validate_nesting_depth(0)?;
+        self.encode_validated(buffer)
+    }
+
+    #[cfg(feature = "encoder")]
+    fn validate_nesting_depth(&self, depth: usize) -> Result<(), DracoError> {
+        if depth > MAX_METADATA_NESTING_DEPTH {
+            return Err(DracoError::invalid_parameter(format!(
+                "Metadata nesting depth exceeds {MAX_METADATA_NESTING_DEPTH}"
+            )));
+        }
+        for metadata in self.sub_metadata.values() {
+            metadata.validate_nesting_depth(depth + 1)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "encoder")]
+    fn encode_validated(&self, buffer: &mut EncoderBuffer) -> Result<(), DracoError> {
         buffer.encode_varint(self.entries.len() as u64);
         for (name, value) in &self.entries {
             encode_name(buffer, name)?;
@@ -280,7 +301,7 @@ impl Metadata {
         buffer.encode_varint(self.sub_metadata.len() as u64);
         for (name, metadata) in &self.sub_metadata {
             encode_name(buffer, name)?;
-            metadata.encode(buffer)?;
+            metadata.encode_validated(buffer)?;
         }
 
         Ok(())
@@ -769,6 +790,32 @@ mod tests {
         let mut buffer = DecoderBuffer::new(&bytes);
 
         assert!(Metadata::decode(&mut buffer).is_err());
+    }
+
+    #[cfg(feature = "encoder")]
+    #[test]
+    fn metadata_encode_accepts_64_nested_levels_and_rejects_65() {
+        let wrap = |child| {
+            let mut parent = Metadata::new();
+            parent.insert_sub_metadata("node", child).unwrap();
+            parent
+        };
+        let mut metadata = Metadata::new();
+        for _ in 0..64 {
+            metadata = wrap(metadata);
+        }
+        let mut buffer = EncoderBuffer::new();
+        metadata.encode(&mut buffer).unwrap();
+        #[cfg(feature = "decoder")]
+        assert_eq!(
+            Metadata::decode(&mut DecoderBuffer::new(buffer.data())).unwrap(),
+            metadata
+        );
+
+        let before = buffer.data().to_vec();
+        let error = wrap(metadata).encode(&mut buffer).unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::InvalidParameter);
+        assert_eq!(buffer.data(), before);
     }
 
     #[cfg(feature = "decoder")]
