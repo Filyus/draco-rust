@@ -153,8 +153,8 @@ fn edgebreaker_point_limit_counts_points_created_by_attribute_seams() {
     assert_eq!(error.kind(), ErrorKind::LimitExceeded);
     assert_eq!(
         decoded.num_points(),
-        6,
-        "the limit applies after seam splitting"
+        4,
+        "reject the sixth point before committing the split topology"
     );
 
     let mut decoded = Mesh::new();

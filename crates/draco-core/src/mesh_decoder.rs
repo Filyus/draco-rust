@@ -384,7 +384,7 @@ impl MeshDecoder {
                 ));
             }
             self.rebuild_edgebreaker_attribute_corner_tables()?;
-            self.assign_edgebreaker_points_to_corners(mesh)?;
+            self.assign_edgebreaker_points_to_corners(mesh, buffer)?;
             // EdgeBreaker split vertices and attribute seams can expand the
             // final point count past `num_encoded_vertices`. Check the resolved
             // point count here before attribute decoding allocates for it.
@@ -631,7 +631,11 @@ impl MeshDecoder {
         Ok(())
     }
 
-    fn assign_edgebreaker_points_to_corners(&self, mesh: &mut Mesh) -> Status {
+    fn assign_edgebreaker_points_to_corners(
+        &self,
+        mesh: &mut Mesh,
+        buffer: &DecoderBuffer<'_>,
+    ) -> Status {
         if self.edgebreaker_attribute_corner_tables.is_empty() {
             return Ok(());
         }
@@ -640,7 +644,15 @@ impl MeshDecoder {
         };
 
         let num_corners = base_ct.num_corners();
-        let mut point_to_corner_map: Vec<u32> = Vec::new();
+        // Each point starts at a distinct corner, so the corner count bounds
+        // both the running count and the point ids stored below.
+        let mut num_points = 0usize;
+        let mut next_point = || -> Result<u32, DracoError> {
+            buffer.check_points(num_points + 1)?;
+            let id = num_points as u32;
+            num_points += 1;
+            Ok(id)
+        };
         let mut corner_to_point_map = vec![u32::MAX; num_corners];
 
         // The vertex each attribute table gave for the previous corner of the
@@ -709,8 +721,7 @@ impl MeshDecoder {
             }
 
             c = first_corner;
-            corner_to_point_map[c.0 as usize] = point_to_corner_map.len() as u32;
-            point_to_corner_map.push(c.0);
+            corner_to_point_map[c.0 as usize] = next_point()?;
 
             for (attr_ct, slot) in self
                 .edgebreaker_attribute_corner_tables
@@ -746,8 +757,7 @@ impl MeshDecoder {
                         seam | differs
                     });
                 if attribute_seam {
-                    corner_to_point_map[c.0 as usize] = point_to_corner_map.len() as u32;
-                    point_to_corner_map.push(c.0);
+                    corner_to_point_map[c.0 as usize] = next_point()?;
                 } else {
                     corner_to_point_map[c.0 as usize] = corner_to_point_map[prev_c.0 as usize];
                 }
@@ -771,7 +781,7 @@ impl MeshDecoder {
                 [PointIndex(p0), PointIndex(p1), PointIndex(p2)],
             );
         }
-        mesh.set_num_points(point_to_corner_map.len());
+        mesh.set_num_points(num_points);
 
         Ok(())
     }
