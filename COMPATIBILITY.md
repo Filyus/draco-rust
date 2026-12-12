@@ -60,7 +60,7 @@ for every edge case; see the differences that follow.
 | [`Mesh::finalize`][finalize] | yes; the mesh differs | yes | yes |
 | [64-bit dedup][dedup] | n/a | yes | yes |
 | [Metadata nesting depth][metadata-depth] | yes | yes | up to 64 levels (C++ allows 1000) |
-| [Over-width `varUI32` counts][varui32-count] | n/a (decode behavior) | yes for valid streams | no for over-width malformed counts |
+| [Over-width `varUI32` counts][varui32-count] | encoding unchanged | yes for valid streams | yes for valid streams. C++ can wrap an overflowing count to 32 bits. Rust rejects it. |
 
 [uint32]: #uint32-attribute-values-above-i32max
 [wrap]: #prediction-corrections-that-overflow-int32-fixed-in-1-5-9
