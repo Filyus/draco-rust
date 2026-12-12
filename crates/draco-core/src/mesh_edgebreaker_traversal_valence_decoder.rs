@@ -126,9 +126,10 @@ impl<'a> MeshEdgebreakerTraversalValenceDecoder<'a> {
                     DracoError::buffer("Buffer ran out reading the legacy split-symbol count")
                 })? as usize
             } else {
-                in_buffer.decode_varint().map_err(|_| {
-                    DracoError::buffer("Buffer ran out reading the legacy split-symbol count")
-                })? as usize
+                in_buffer
+                    .decode_varint_u32()
+                    .map_err(|err| err.context("Failed to read the legacy split-symbol count"))?
+                    as usize
             };
             if num_split_symbols >= self.num_vertices {
                 return Err(DracoError::general(format!(
@@ -177,10 +178,8 @@ impl<'a> MeshEdgebreakerTraversalValenceDecoder<'a> {
         let mut total_context_symbols = 0usize;
         for i in 0..num_unique_valences {
             // Read varint count
-            let num_symbols = in_buffer.decode_varint().map_err(|_| {
-                DracoError::buffer(format!(
-                    "Buffer ran out reading the symbol count for valence context {i}"
-                ))
+            let num_symbols = in_buffer.decode_varint_u32().map_err(|err| {
+                err.context(format!("Failed to read valence context {i} symbol count"))
             })? as usize;
             total_context_symbols = match total_context_symbols.checked_add(num_symbols) {
                 Some(v) if v <= max_context_symbols => v,
@@ -470,12 +469,49 @@ mod legacy_tests {
             .unwrap_err();
         assert!(err.message().contains("4 split symbols"), "{err}");
     }
+
+    #[test]
+    fn rejects_over_width_legacy_split_symbol_count() {
+        for count in [0u64, 1 << 32] {
+            let mut bytes = Vec::new();
+            append_varint(&mut bytes, count);
+            bytes.push(0); // Valence mode 2..7.
+            bytes.extend_from_slice(&[0; 6]); // One empty context per valence.
+            let mut buffer = DecoderBuffer::new(&bytes);
+            buffer.set_version(2, 1);
+            let mut decoder = MeshEdgebreakerTraversalValenceDecoder::new(
+                RAnsBitDecoder::new(),
+                false,
+                Vec::new(),
+                None,
+                None,
+            );
+            let result = decoder.init_from_buffer(&mut buffer, 4, 0x0201, 4);
+            assert_eq!(result.is_ok(), count == 0);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::geometry_indices::VertexIndex;
+
+    #[test]
+    fn valence_context_count_rejects_values_above_u32() {
+        let mut bytes = vec![0x80, 0x80, 0x80, 0x80, 0x10];
+        bytes.extend_from_slice(&[0; 5]); // zero counts for the remaining contexts
+        let mut buffer = DecoderBuffer::new(&bytes);
+        let mut decoder = MeshEdgebreakerTraversalValenceDecoder::new(
+            RAnsBitDecoder::new(),
+            false,
+            Vec::new(),
+            None,
+            None,
+        );
+
+        assert!(decoder.init_from_buffer(&mut buffer, 4, 0x0202, 4).is_err());
+    }
 
     #[test]
     fn valence_active_corner_rejects_out_of_range_corner_without_panic() {

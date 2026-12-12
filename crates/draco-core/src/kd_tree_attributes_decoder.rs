@@ -76,8 +76,8 @@ impl KdTreeAttributesDecoder {
     ) -> Status {
         self.attribute_ids.clear();
         let num_attributes = in_buffer
-            .decode_varint()
-            .map_err(|_| DracoError::buffer("Buffer ran out reading the KD-tree attribute count"))?
+            .decode_varint_u32()
+            .map_err(|err| err.context("Failed to read the KD-tree attribute count"))?
             as usize;
         // Attribute descriptor minimum is 5 bytes: four one-byte fields
         // (type, data_type, num_components, normalized) plus at least one
@@ -1009,5 +1009,19 @@ mod tests {
         assert!(decoder
             .transform_attributes_to_original_format(&mut point_cloud)
             .is_err());
+    }
+
+    #[test]
+    fn kd_tree_attribute_count_rejects_values_above_u32() {
+        let mut decoder = KdTreeAttributesDecoder::new(0);
+        let mut point_cloud = PointCloud::new();
+        // 2^32 + 1 used to wrap to one attribute on 32-bit targets.
+        let bytes = [0x81, 0x80, 0x80, 0x80, 0x10, 0, 9, 1, 0, 0];
+        let mut buffer = DecoderBuffer::new(&bytes);
+
+        assert!(decoder
+            .decode_attributes_decoder_data(&mut point_cloud, &mut buffer)
+            .is_err());
+        assert_eq!(point_cloud.num_attributes(), 0);
     }
 }

@@ -46,6 +46,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Reject over-width `varUI32` counts across mesh, point-cloud, Valence, rANS,
+  and prediction decoders before limits or collection sizing. Check rANS
+  payload lengths in both legacy and current streams when converting them
+  to the host `usize`. This prevents 32-bit and 64-bit targets from
+  interpreting the same malformed counts differently.
 - Decode non-canonical octahedral transform id 2 using the bitstream-versioned
   transform-data layout: v2.2 and later omit `center_value`, while older id 2
   streams and canonicalized transform id 3 still carry it.

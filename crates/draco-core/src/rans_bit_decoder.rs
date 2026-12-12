@@ -46,8 +46,8 @@ impl<'a> RAnsBitDecoder<'a> {
                 Err(_) => return false,
             }
         } else {
-            match source_buffer.decode_varint() {
-                Ok(v) => v as u32,
+            match source_buffer.decode_varint_u32() {
+                Ok(v) => v,
                 Err(_) => return false,
             }
         };

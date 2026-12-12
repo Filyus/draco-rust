@@ -640,7 +640,9 @@ where
         let num_orientations = if bitstream_version < 0x0202 {
             buffer.decode_u32().map_err(|_| truncated())?
         } else {
-            buffer.decode_varint().map_err(|_| truncated())? as u32
+            buffer
+                .decode_varint_u32()
+                .map_err(|err| err.context("Failed to read texture-coordinate orientation count"))?
         };
 
         if num_orientations == 0 {

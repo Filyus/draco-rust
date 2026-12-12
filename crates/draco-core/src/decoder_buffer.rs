@@ -749,6 +749,9 @@ impl<'a> DecoderBuffer<'a> {
         let mut shift = 0;
         loop {
             let b = self.decode_u8()?;
+            if shift == 63 && (b & 0x7E) != 0 {
+                return Err(DracoError::buffer("Varint exceeds 64 bits"));
+            }
             val |= ((b & 0x7F) as u64) << shift;
             if (b & 0x80) == 0 {
                 break;
@@ -759,6 +762,21 @@ impl<'a> DecoderBuffer<'a> {
             }
         }
         Ok(val)
+    }
+
+    /// Decodes a variable-length unsigned 32-bit integer. Draco's `varUI32`
+    /// fields allow at most five bytes. Upstream can wrap malformed values
+    /// above `u32::MAX` when decoding into u32. Reject both cases here so
+    /// acceptance does not depend on the host's `usize` width.
+    pub(crate) fn decode_varint_u32(&mut self) -> Result<u32, DracoError> {
+        let start = self.pos;
+        let value = self.decode_varint()?;
+        if self.pos - start > 5 {
+            return Err(DracoError::buffer(
+                "Varint encoding exceeds the five-byte uint32 width",
+            ));
+        }
+        u32::try_from(value).map_err(|_| DracoError::buffer("Varint value exceeds uint32 range"))
     }
 
     /// Decodes a Draco-compatible signed varint.
@@ -830,6 +848,40 @@ impl<'a> DecoderBuffer<'a> {
 #[cfg(test)]
 mod tests {
     use super::DecoderBuffer;
+
+    #[test]
+    fn decode_varint_accepts_u64_max_and_rejects_overflowing_tenth_byte() {
+        let mut max_value = [0xff; 10];
+        max_value[9] = 1;
+        let mut buffer = DecoderBuffer::new(&max_value);
+        assert_eq!(buffer.decode_varint().unwrap(), u64::MAX);
+
+        max_value[9] = 2;
+        let mut buffer = DecoderBuffer::new(&max_value);
+        assert!(buffer.decode_varint().is_err());
+    }
+
+    #[test]
+    fn decode_varint_u32_accepts_five_byte_and_padded_values() {
+        for (bytes, expected) in [
+            (&[0xff, 0xff, 0xff, 0xff, 0x0f][..], u32::MAX),
+            (&[0x80, 0x80, 0x80, 0x80, 0][..], 0),
+        ] {
+            let mut buffer = DecoderBuffer::new(bytes);
+            assert_eq!(buffer.decode_varint_u32().unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn decode_varint_u32_rejects_overflow_and_encodings_longer_than_five_bytes() {
+        for bytes in [
+            &[0x80, 0x80, 0x80, 0x80, 0x10][..], // 2^32
+            &[0x80, 0x80, 0x80, 0x80, 0x80, 0],  // six-byte zero
+        ] {
+            let mut buffer = DecoderBuffer::new(bytes);
+            assert!(buffer.decode_varint_u32().is_err());
+        }
+    }
 
     #[test]
     fn bit_decode_respects_declared_byte_size() {

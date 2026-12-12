@@ -479,7 +479,9 @@ impl PointCloudDecoder {
                 let num_attributes_in_decoder: usize = if bitstream_version < 0x0200 {
                     buffer.decode_u32()? as usize
                 } else {
-                    buffer.decode_varint()? as usize
+                    usize::try_from(buffer.decode_varint_u32()?).map_err(|_| {
+                        DracoError::buffer("Point cloud attribute count does not fit usize")
+                    })?
                 };
                 if num_attributes_in_decoder == 0 {
                     return Err(DracoError::general(

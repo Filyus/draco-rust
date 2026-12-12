@@ -156,7 +156,7 @@ impl<'a> RAnsSymbolDecoder<'a> {
                 Err(_) => return false,
             }
         } else {
-            match buffer.decode_varint() {
+            match buffer.decode_varint_u32() {
                 Ok(v) => v as usize,
                 Err(_) => return false,
             }
@@ -260,21 +260,21 @@ impl<'a> RAnsSymbolDecoder<'a> {
         // number of symbols (the encoded size prefix is always present).
         // C++: v < 2.0 uses fixed u64, v >= 2.0 uses varint u64.
         let bitstream_version = buffer.bitstream_version();
-        let bytes_to_read = if bitstream_version < 0x0200 {
+        let encoded_size = if bitstream_version < 0x0200 {
             #[cfg(not(feature = "legacy_bitstream_decode"))]
             {
                 return false;
             }
             #[cfg(feature = "legacy_bitstream_decode")]
-            match buffer.decode::<u64>() {
-                Ok(v) => v as usize,
-                Err(_) => return false,
-            }
+            buffer.decode_u64()
         } else {
-            match buffer.decode_varint() {
-                Ok(v) => v as usize,
-                Err(_) => return false,
-            }
+            buffer.decode_varint()
+        };
+        let Ok(encoded_size) = encoded_size else {
+            return false;
+        };
+        let Ok(bytes_to_read) = usize::try_from(encoded_size) else {
+            return false;
         };
         if self.num_symbols <= 1 {
             // Still need to advance the buffer past the encoded bytes.
@@ -763,7 +763,46 @@ impl<'t> Lane<'t> {
 #[cfg(test)]
 mod tests {
     use super::{RAnsSymbolDecoder, Slots};
+    use crate::decoder_buffer::DecoderBuffer;
     use crate::rans_symbol_coding::RAnsSymbol;
+
+    #[test]
+    fn rans_symbol_count_rejects_values_above_u32() {
+        let bytes = [0x80, 0x80, 0x80, 0x80, 0x10]; // 2^32
+        let mut buffer = DecoderBuffer::new(&bytes);
+        buffer.set_version(2, 2);
+        let mut decoder = RAnsSymbolDecoder::new(12);
+
+        assert!(!decoder.create(&mut buffer));
+    }
+
+    #[test]
+    fn rans_encoded_byte_size_must_fit_usize() {
+        let mut table_buffer = DecoderBuffer::new(&[0]);
+        table_buffer.set_version(2, 2);
+        let mut decoder = RAnsSymbolDecoder::new(12);
+        assert!(decoder.create(&mut table_buffer));
+
+        let bytes = [0x80, 0x80, 0x80, 0x80, 0x10]; // 2^32 bytes
+        let mut buffer = DecoderBuffer::new(&bytes);
+        buffer.set_version(2, 2);
+
+        assert!(!decoder.start_decoding(&mut buffer));
+    }
+
+    #[cfg(feature = "legacy_bitstream_decode")]
+    #[test]
+    fn legacy_rans_payload_size_keeps_the_high_word() {
+        for size in [0u64, 1 << 32] {
+            let mut bytes = vec![0; 4]; // Empty legacy symbol table.
+            bytes.extend_from_slice(&size.to_le_bytes());
+            let mut buffer = DecoderBuffer::new(&bytes);
+            buffer.set_version(1, 1);
+            let mut decoder = RAnsSymbolDecoder::new(12);
+            assert!(decoder.create(&mut buffer));
+            assert_eq!(decoder.start_decoding(&mut buffer), size == 0);
+        }
+    }
 
     /// Every form `decode_run` takes reads what the per-symbol path reads, and
     /// leaves the coder where it does. The per-symbol path is the one that

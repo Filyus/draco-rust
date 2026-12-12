@@ -60,6 +60,7 @@ for every edge case; see the differences that follow.
 | [`Mesh::finalize`][finalize] | yes; the mesh differs | yes | yes |
 | [64-bit dedup][dedup] | n/a | yes | yes |
 | [Metadata nesting depth][metadata-depth] | yes | yes | up to 64 levels (C++ allows 1000) |
+| [Over-width `varUI32` counts][varui32-count] | n/a (decode behavior) | yes for valid streams | no for over-width malformed counts |
 
 [uint32]: #uint32-attribute-values-above-i32max
 [wrap]: #prediction-corrections-that-overflow-int32-fixed-in-1-5-9
@@ -68,11 +69,32 @@ for every edge case; see the differences that follow.
 [finalize]: #meshfinalize-drops-unused-points-and-values
 [dedup]: #deduplication-of-64-bit-attribute-values
 [metadata-depth]: #metadata-nesting-depth
+[varui32-count]: #over-width-varui32-counts
 [range]: #quantizing-a-range-wider-than-f32-fixed-in-1-5-9
 [intnormals]: #unquantized-integer-normals-below-speed-4-fixed-in-1-5-9
 
 "C++ refuses": C++ Draco 1.5.9 will not encode that input. "n/a": nothing
 upstream builds reaches that code.
+
+### Over-width `varUI32` counts
+
+Mesh point and face counts, EdgeBreaker connectivity and event counts,
+sequential and KD-tree attribute counts, Valence split and context-symbol
+counts, rANS symbol-table counts, crease-flag counts, and texture-coordinate
+orientation counts are decoded as `varUI32`. Rust rejects values above
+`u32::MAX` and encodings longer than five bytes before applying limits or
+sizing collections. This keeps count handling the same on 32-bit and 64-bit
+targets. The rABS byte length is also a `varUI32`. The rANS encoded-payload
+length is a fixed-width `u64` before bitstream 2.0 and `varUI64` from 2.0
+onward. Values outside the 64-bit range are rejected, and the
+decoder checks whether a valid value fits the host `usize` before advancing
+the input.
+
+C++ Draco 1.5.9 decodes `varUI32` fields into `uint32_t`. Its varint reader permits
+up to five bytes but does not check high bits in the fifth byte, so a malformed
+value such as `2^32 + 1` wraps to `1`. That behavior is outside the declared
+`varUI32` range. This crate rejects it intentionally. Valid bitstreams retain
+the same decoded counts. See the [pinned C++ varint decoder](https://github.com/google/draco/blob/1.5.9/src/draco/core/varint_decoding.h).
 
 ### Versioned layout of octahedral transform data
 

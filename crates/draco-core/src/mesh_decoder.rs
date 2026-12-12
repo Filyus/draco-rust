@@ -405,8 +405,10 @@ impl MeshDecoder {
                     (nf, np)
                 }
             } else {
-                let nf = buffer.decode_varint()? as usize;
-                let np = buffer.decode_varint()? as usize;
+                let nf = usize::try_from(buffer.decode_varint_u32()?)
+                    .map_err(|_| DracoError::buffer("Mesh face count does not fit usize"))?;
+                let np = usize::try_from(buffer.decode_varint_u32()?)
+                    .map_err(|_| DracoError::buffer("Mesh point count does not fit usize"))?;
                 (nf, np)
             };
             // No bit-budget guard on these counts. Upstream bounds the face
@@ -858,7 +860,8 @@ impl MeshDecoder {
                 }
                 buffer.decode_u32()? as usize
             } else {
-                buffer.decode_varint()? as usize
+                usize::try_from(buffer.decode_varint_u32()?)
+                    .map_err(|_| DracoError::buffer("Mesh attribute count does not fit usize"))?
             };
             if num_attributes_in_decoder == 0 {
                 return Err(DracoError::general(

@@ -826,11 +826,11 @@ where
         };
 
         for i in 0..MAX_NUM_PARALLELOGRAMS {
-            let num_flags = buffer.decode_varint().map_err(|_| {
-                DracoError::buffer(format!(
-                    "Stream ends before the crease-edge flag count for context {i}"
+            let num_flags = buffer.decode_varint_u32().map_err(|err| {
+                err.context(format!(
+                    "Failed to read the crease-edge flag count for context {i}"
                 ))
-            })? as u32;
+            })?;
 
             if num_flags > corner_table.num_corners() as u32 {
                 return Err(DracoError::general(format!(
