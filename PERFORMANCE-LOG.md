@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-103 rounds: 65 landed, 17 diagnostic, 11 null, 8 retracted, 2 rejected.
+104 rounds: 65 landed, 17 diagnostic, 12 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -148,6 +148,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [KTX2 UASTC To EAC: Slower Under rustc 1.100](#ktx2-uastc-to-eac-slower-under-rustc-1100) | diagnostic | `UASTC to EAC R11 +17%, RG11 +13%, same source` |
 | [KTX2 UASTC To EAC: Sixteen-Bit Keys](#ktx2-uastc-to-eac-sixteen-bit-keys) | landed | `UASTC to EAC R11 -40%, RG11 -35%; UASTC 0.89x -> 0.79x of the reference` |
 | [Varint Face Indices: A Layout Edge Two Calls Deep](#varint-face-indices-a-layout-edge-two-calls-deep) | landed | `-5.8% was layout (16 B, ~7% band); varint indices read in place -57%, layout-flat` |
+| [Calls Left In Per-Element Loops: The Varint Case Was The Only One](#calls-left-in-per-element-loops-the-varint-case-was-the-only-one) | null | `parallelogram helper inlined 0%; bit encoders inlined +2 to +4.7% on kd-tree encode` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6243,3 +6244,62 @@ padded HEAD also showed at `+3.45%`.
 Verdict: **landed** -- the day's commits did not change decode speed, and the
 `-5.8%` was code layout; reading the varint indices in place takes `57%` off
 that path and its layout sensitivity with it.
+
+## Calls Left In Per-Element Loops: The Varint Case Was The Only One
+
+The question after the varint round: does the core have other loops that pay
+a call per element the way the varint face indices did? Found from the
+release binary rather than from the source, since what matters is what the
+inliner did: a decode-and-encode harness built with fat LTO and one codegen
+unit, its map file for symbols, and the disassembly searched for `call`s that
+fall inside a backward jump's span in the same function -- the calls a loop
+makes on every pass.
+
+Nearly all of them are error paths: `format!`, `String`, `DracoError::new`,
+the slice-index panic. What does run per element:
+
+- **Decode.** The plain parallelogram predictor calls
+  `compute_parallelogram_prediction` (`608 B`) once per vertex: the predictor
+  of positions at speeds 2 to 7. The geometric-normal predictor calls
+  `position_for_vertex` four times per point, the octahedral transforms
+  `compute_original_value` once per value, and the deprecated texture
+  coordinate scheme `read_component_as_f32` nine times per value. The
+  kd-tree's bit reads, the rANS symbol runs and the multi-parallelogram
+  predictors are already inlined.
+- **Encode.** The kd-tree encoder calls `encode_least_significant_bits32`
+  of its direct and rANS bit encoders out of line, per node and per point's
+  remaining bits. The sequential connectivity writer is inlined.
+- `MeshDecoder::decode` still calls `decode_varint` in loops, but per
+  topology split, hole event and attribute decoder, not per face.
+
+None of these has the varint reader's shape: there the per-element work was a
+few instructions, behind two nested calls, with a `Result<u32, _>` returned
+through memory. The parallelogram helper returns a `bool` in a register and
+does several dependent loads; the others carry bodies of hundreds of bytes.
+Two of them were clocked as the ones most likely to move, each with a padded
+twin and a same-source control, from `941ed8d4`:
+
+| arm | Edgebreaker, no seams | Bunny | Edgebreaker, seams | varint indices (control) |
+| --- | ---: | ---: | ---: | ---: |
+| `#[inline(always)]` on `compute_parallelogram_prediction` | `-0.45%` | `+0.05%` | `-0.24%` | `-0.03%` |
+| the same, padded | `+0.46%` | `-0.26%` | `-0.17%` | `-0.14%` |
+| HEAD padded | `-0.40%` | `-0.27%` | `+0.87%` | `+0.03%` |
+| HEAD again | `+0.82%` | `+0.07%` | `-0.08%` | `-0.29%` |
+
+Fifteen rounds, decode. Every cell is inside the control's spread; the Bunny
+decodes to the same faces in both builds.
+
+| arm | kd-tree encode, speed 10 | speed 5 | speed 3 |
+| --- | ---: | ---: | ---: |
+| `#[inline]` on both `encode_least_significant_bits32` | `+2.10%` | `+2.00%` | `+4.70%` |
+| the same, padded | `+1.60%` | `+2.04%` | `+4.14%` |
+| HEAD padded | `+0.02%` | `-0.37%` | `-0.04%` |
+| HEAD again | `-0.02%` | `-0.38%` | `-0.04%` |
+
+Ten rounds, a million points with 14-bit positions and 8-bit colours, the
+output byte-identical. Inlining the bit encoders is slower at every speed and
+in both layouts, so the call is the better form there; why was not traced.
+
+Verdict: **null** -- the varint face indices were the one per-element loop
+with a call to remove; the parallelogram helper inlined is flat and the kd-tree
+bit encoders inlined are `2-4.7%` slower.
