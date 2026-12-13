@@ -614,6 +614,24 @@ impl PointAttribute {
     /// if `self.data_type()` does not match `T::DATA_TYPE` or if the output
     /// byte length exceeds `isize::MAX`, or an error if the backing allocation
     /// fails.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use draco_core::{DataType, GeometryAttributeType, PointAttribute};
+    ///
+    /// let mut attr = PointAttribute::new();
+    /// attr.init(GeometryAttributeType::Generic, 2, DataType::Uint16, false, 2);
+    /// let raw: Vec<u8> = [10u16, 20, 30, 40]
+    ///     .into_iter()
+    ///     .flat_map(u16::to_le_bytes)
+    ///     .collect();
+    /// attr.buffer_mut().write(0, &raw);
+    ///
+    /// let values = attr.read_values::<u16>(2)?;
+    /// assert_eq!(values, vec![10, 20, 30, 40]);
+    /// # Ok::<(), draco_core::DracoError>(())
+    /// ```
     pub fn read_values<T: AttributeScalar>(&self, num_points: usize) -> Result<Vec<T>, DracoError> {
         if self.data_type() != T::DATA_TYPE {
             return Err(DracoError::invalid_parameter(format!(

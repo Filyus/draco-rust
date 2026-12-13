@@ -396,6 +396,17 @@ impl EncoderOptions {
     /// `MeshSequentialDecoder` rejects), the encoder automatically falls back
     /// to raw indices (method 1) so the output stays decodable by both Rust
     /// and Google Draco. Off by default, matching C++ Draco.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use draco_core::EncoderOptions;
+    ///
+    /// let mut options = EncoderOptions::new();
+    /// options.set_encoding_method(0); // sequential mesh encoding
+    /// options.set_compress_connectivity(true);
+    /// assert!(options.compress_connectivity());
+    /// ```
     pub fn set_compress_connectivity(&mut self, enabled: bool) {
         self.set_global_int("compress_connectivity", i32::from(enabled));
     }
@@ -412,8 +423,21 @@ impl EncoderOptions {
     /// `-1` = automatic selection).
     ///
     /// Overrides the default speed / tiny-mesh heuristic when encoding a mesh
-    /// with EdgeBreaker. Selecting `2` requires the `edgebreaker_valence_encode`
-    /// feature.
+    /// with EdgeBreaker. During `MeshEncoder::encode`, the value is validated
+    /// before writing the header: unknown method ids (anything other than
+    /// `-1`, `0`, or `2`), conflicts with `force_predictive_traversal`, and
+    /// `2` when built without the `edgebreaker_valence_encode` feature all
+    /// return an invalid-parameter error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use draco_core::EncoderOptions;
+    ///
+    /// let mut options = EncoderOptions::new();
+    /// options.set_edgebreaker_method(0); // force Standard EdgeBreaker
+    /// assert_eq!(options.get_edgebreaker_method(), 0);
+    /// ```
     pub fn set_edgebreaker_method(&mut self, value: i32) {
         self.set_global_int("edgebreaker_method", value);
     }

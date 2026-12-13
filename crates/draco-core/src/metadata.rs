@@ -209,6 +209,8 @@ impl Metadata {
 
     #[cfg(feature = "decoder")]
     /// Decodes a metadata block from a Draco bitstream buffer.
+    ///
+    /// Rejects sub-metadata nested more than 64 levels below the root.
     pub fn decode(buffer: &mut DecoderBuffer<'_>) -> Result<Self, DracoError> {
         Self::decode_with_depth(buffer, 0)
     }
@@ -402,6 +404,9 @@ impl GeometryMetadata {
 
     #[cfg(feature = "decoder")]
     /// Decodes geometry metadata from a Draco bitstream buffer.
+    ///
+    /// Rejects any geometry or attribute sub-metadata nested more than 64
+    /// levels below its root block.
     pub fn decode(buffer: &mut DecoderBuffer<'_>) -> Result<Self, DracoError> {
         let num_attribute_metadata = decode_bounded_count(buffer, "attribute metadata count")?;
         let mut geometry_metadata = GeometryMetadata::new();
@@ -423,6 +428,10 @@ impl GeometryMetadata {
 
     #[cfg(feature = "encoder")]
     /// Encodes geometry metadata to a Draco bitstream buffer.
+    ///
+    /// Validates the geometry block and every attribute metadata block before
+    /// writing the first byte, returning an invalid-parameter error if any
+    /// sub-metadata exceeds 64 levels below its root.
     pub fn encode(&self, buffer: &mut EncoderBuffer) -> Result<(), DracoError> {
         self.metadata.validate_nesting_depth(0)?;
         for attribute in &self.attribute_metadata {

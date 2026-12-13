@@ -128,7 +128,8 @@ let position: [f32; 3] = [1.0, 2.0, 3.0];
 let bytes: Vec<u8> = position.iter().flat_map(|v| v.to_le_bytes()).collect();
 attr.buffer_mut().write(0, &bytes);
 
-// Read data
+// Read data safely as typed scalars (or raw bytes via `attr.buffer().data()`)
+let positions = attr.read_values::<f32>(100)?;
 let data = attr.buffer().data();
 ```
 
@@ -265,6 +266,7 @@ can keep builds small.
 | `legacy_bitstream_encode` | yes | Compatibility support for writing older Draco bitstream layouts and deprecated prediction schemes |
 | `legacy_bitstream_decode` | yes | Decode older Draco bitstreams and deprecated prediction schemes |
 | `debug_logs` | no | Diagnostic logging |
+| `decode_phases` | no | Opt-in `DECODE_PHASES` wall-clock phase probe for profiling |
 | `force_sequential_seeds` | no | Test/debug knob for deterministic traversal experiments |
 
 Public encoders write the current Draco bitstream by default. Legacy encode
