@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-110 rounds: 69 landed, 18 diagnostic, 13 null, 8 retracted, 2 rejected.
+111 rounds: 70 landed, 18 diagnostic, 13 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -150,6 +150,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Varint Face Indices: A Layout Edge Two Calls Deep](#varint-face-indices-a-layout-edge-two-calls-deep) | landed | `-5.8% was layout (16 B, ~7% band); varint indices read in place -57%, layout-flat` |
 | [Calls Left In Per-Element Loops: The Varint Case Was The Only One](#calls-left-in-per-element-loops-the-varint-case-was-the-only-one) | null | `parallelogram helper inlined 0%; bit encoders inlined +2 to +4.7% on kd-tree encode` |
 | [Fixed Shifts for Varint Face Indices](#fixed-shifts-for-varint-face-indices) | landed | `strict width retained, 27-37% less time than c958c7b5` |
+| [Writing Sequential Face Indices](#writing-sequential-face-indices) | landed | `11-18% less encode time on grids with varint indices` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6328,3 +6329,29 @@ codegen units for the last column.
 
 Both builds recovered the loss. The magnitude depends on the build.
 These measurements isolate connectivity and exclude attribute work.
+
+## Writing Sequential Face Indices
+
+2026-12-13, Ryzen AI 7 350, Windows, rustc 1.100.0. Compared the code
+at `bb24af99` and `64dd3fb2` using the release `model_matrix` example,
+speed 10, 10-bit positions, one logical CPU. Ten paired rounds, alternating
+the order of the binaries, three iterations per operation after warmup.
+Median paired time change and quartiles for the full Rust encode and decode.
+
+| Grid | Encode | Decode |
+| --- | ---: | ---: |
+| 200 (u16 control) | -2.6% [-6.2, +6.6] | +1.1% [-3.3, +12.3] |
+| 257 | -17.9% [-20.4, -8.6] | +0.2% [-2.0, +5.6] |
+| 600 | -11.4% [-13.1, -8.3] | +1.4% [-0.4, +2.7] |
+| 1200 | -11.9% [-13.4, -11.4] | +0.1% [-0.7, +1.1] |
+
+The raw sequential path already validates every index. Below 2^21 points
+the writer can reserve nine bytes per face and append each index in one
+to three bytes. Reserving the upper bound can leave unused capacity when
+most indices are small. The measurement covers both changes together.
+The fixed-width branches are unchanged.
+
+All 2^21 indices matched the generic writer. The separate `perf-suite`
+run at `3c0a136a` also compared the three complete grid streams against
+C++ Draco 1.5.9 outside the timed loop. See the large sequential table
+in [PERFORMANCE.md](PERFORMANCE.md#large-sequential-meshes-varint-indices).

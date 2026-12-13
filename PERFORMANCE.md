@@ -300,17 +300,19 @@ DRACO_CPP_BUILD_DIR=... DRACO_CPP_SOURCE_DIR=.../src cargo run --release \
 ```
 
 Ryzen AI 7 350, one thread, C++ Draco 1.5.9 release, 10-bit positions, speed
-10, medians of nine rounds of five. Measured 2026-12-12 at `2226fa9f`, pinned
-to one core; every cell wrote byte-identical output on both sides.
+10, medians of nine rounds of five. Measured 2026-12-13 at `3c0a136a`, pinned
+to one core. An untimed C++ encode matched the Rust bytes on all three grids.
 
 | mesh | points | faces | C++ encode | Rust encode |  | C++ decode | Rust decode |  |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| grid257 | 66,049 | 131,072 | `9,259.0 [9,102.0..9,614.0]` | `2,372.5 [2,332.6..2,439.4]` | `3.90x` | `3,342.0 [3,240.0..3,515.0]` | `1,463.3 [1,440.5..2,043.3]` | `2.28x` |
-| grid600 | 360,000 | 717,602 | `52,755.0 [52,290.0..53,726.0]` | `12,478.6 [12,403.0..12,893.4]` | `4.23x` | `19,877.0 [19,720.0..20,298.0]` | `8,443.9 [8,390.9..8,690.3]` | `2.35x` |
-| grid1200 | 1,440,000 | 2,875,202 | `210,646.0 [209,840.0..211,711.0]` | `49,467.8 [49,243.9..50,032.7]` | `4.26x` | `77,630.0 [77,047.0..77,974.0]` | `33,919.0 [33,509.7..34,049.4]` | `2.29x` |
+| grid257 | 66,049 | 131,072 | `9,577.0 [9,300.0..9,912.0]` | `2,064.9 [2,029.4..2,388.8]` | `4.64x` | `3,461.0 [3,278.0..3,568.0]` | `1,478.7 [1,453.5..1,870.1]` | `2.34x` |
+| grid600 | 360,000 | 717,602 | `54,884.0 [54,434.0..65,247.0]` | `11,513.3 [11,450.2..11,753.5]` | `4.77x` | `20,104.0 [20,021.0..20,310.0]` | `8,415.6 [8,275.5..8,775.7]` | `2.39x` |
+| grid1200 | 1,440,000 | 2,875,202 | `218,430.0 [217,795.0..219,179.0]` | `45,652.6 [45,534.9..46,164.0]` | `4.78x` | `78,586.0 [77,835.0..80,532.0]` | `33,381.9 [33,055.9..35,440.1]` | `2.35x` |
 
 Microseconds. The ratios hold from just past the varint boundary to 1.44
-million points: `3.9x`-`4.3x` on encode, `2.3x` on decode. The decode reads
+million points. C++ took `4.64x`-`4.78x` the Rust time on encode and
+`2.34x`-`2.39x` on decode. The encoder reserves up to nine bytes per face
+and writes each validated index in one to three bytes. The decoder reads
 the indices in place, one inlined varint read each; through a call per index
 the same loop ran at about twice the time and moved by 7% with code layout
 (`PERFORMANCE-LOG.md`, "Varint Face Indices: A Layout Edge Two Calls Deep").
