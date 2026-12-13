@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-122 rounds: 79 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
+123 rounds: 80 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -162,6 +162,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Batched KD-Tree Leaf Bit Coding And Bulk DirectBitEncoder Write](#batched-kd-tree-leaf-bit-coding-and-bulk-directbitencoder-write) | landed | `-1.6–8.3% enc & -0.6–11.7% dec (+1.4% raw dim=5 outlier), -35.19M Ir` |
 | [Const-Dimension KD-Tree Stack Walk](#const-dimension-kd-tree-stack-walk) | landed | `-3.5–12.1% KD-tree decode, -12.7% Ir (speed-0 enc +2.5–6.2% ms despite -2.4% Ir)` |
 | [Hybrid cl=6 Single-Row Encode Dispatch](#hybrid-cl6-single-row-encode-dispatch) | rejected | `hybrid cl=6 loses inlining (+24.5M Ir vs 7e19d86f, +33.6M Ir vs c29cdb20)` |
+| [Inline cl=6 Axis Selection In Fixed KD-Tree Walk](#inline-cl6-axis-selection-in-fixed-kd-tree-walk) | landed | `cg-rgbd 0 -41.38M Ir (-11.2%, -13.4% vs 7e19d86f), raw cl=6 -2.8–5.1% ms` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6857,3 +6858,45 @@ for all compression levels is strictly faster at `cl=6` than the hybrid
 dispatch.
 
 Verdict: **rejected**.
+
+## Inline cl=6 Axis Selection In Fixed KD-Tree Walk
+
+2026-12-14, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
+codegen unit, pinned to logical CPU 0) and Ubuntu WSL Callgrind (`Ir`). Safe
+Rust (`unsafe_code = "forbid"` in `draco-core`). Measured over `ee3ab7ca`.
+
+In `DynamicIntegerPointsKdTreeEncoder::encode_walk_fixed<const DIM: usize>`,
+`cl=6` previously called out-of-line `get_and_encode_axis` on every node —
+spilling `cur.base` and `cur.levels` from registers to stack memory and
+re-dispatching `match self.dimension` even on small nodes (`size < 64`, >95% of
+all nodes). Replaced that call in `encode_walk_fixed::<DIM>` with:
+
+1. An inline unrolled `1..DIM` minimum-level scan over `cur.levels` when
+   `cur.end - cur.begin < 64`.
+2. Direct `self.best_axis_fixed::<DIM>(...)` (`#[inline(never)]`) +
+   `axis_encoder.encode_least_significant_bits32(4, best_axis)` when
+   `cur.end - cur.begin >= 64`.
+
+200,000-point synthetic clouds (CPU 0 medians against the same-session
+`c29cdb20`/`ee3ab7ca` baseline; FNV-1a hashes match `origin/main` on every
+configuration):
+
+| Case (`200k` points) | `ee3ab7ca` (`enc ms`) | This commit (`enc ms`) | Change |
+| --- | ---: | ---: | ---: |
+| `xyz dim=3` speed 0 | `18.18` | `17.02` | `-6.4%` |
+| `lidar dim=4` speed 0 | `17.96` | `17.84` | `-0.7%` |
+| `rgbd dim=4` (`a=0 / a=ff`) speed 0 | `23.02 / 24.27` | `22.77 / 24.03` | `-1.1 / -1.0%` |
+| `lidar dim=5` speed 0 | `19.23` | `18.86` | `-1.9%` |
+| `pos+rgb dim=6` speed 0 | `23.81` | `23.51` | `-1.3%` |
+| `raw kdtree dim=3..6` (`14b`) `cl=6` | `18.20 / 19.62 / 20.75 / 21.40` | `17.28 / 19.02 / 19.90 / 20.76` | `-5.1 / -3.1 / -4.1 / -3.0%` |
+| `raw kdtree dim=4` (`32b`) `cl=6` | `21.06` | `20.47` | `-2.8%` |
+
+Under Callgrind on Linux (`cg-rgbd 0`, toggled around `probe_encode_cloud`),
+instructions drop `368,307,498 -> 326,927,524` Ir (**`-41.38M` Ir, `-11.2%`**
+vs `ee3ab7ca`, and **`-50.44M` Ir, `-13.4%`** vs `7e19d86f`'s `377,365,796` Ir),
+with axis selection dropping `89.61M -> 55.82M` Ir and `encode_points` self
+dropping `44.23M -> 40.70M` Ir. On `cg-rgbd-dec 5`, `encode_points` also drops
+`210,784,617 -> 209,107,887` Ir (`-1.68M` Ir) while `decode_attributes` stays
+unchanged at `136,597,032` Ir.
+
+Verdict: **landed**.
