@@ -812,6 +812,79 @@ struct CachedDecoded {
     total_dimensionality: usize,
 }
 
+/// The identity-mapped, tightly packed case of
+/// [`write_u32_components_from_decoded`]: point `p` is row `p`, so the rows
+/// are written in order with no mapping lookup. Returns `false` having written
+/// nothing when the ranges do not fit or the type is not an unsigned integer,
+/// and the general path takes over and reports what is wrong.
+fn write_dense_rows(
+    decoded: &[u32],
+    total_dimensionality: usize,
+    offset: usize,
+    num_components: usize,
+    num_points: usize,
+    dst: &mut [u8],
+    target_type: DataType,
+) -> bool {
+    let Some(end) = offset.checked_add(num_components) else {
+        return false;
+    };
+    if num_components == 0 || end > total_dimensionality {
+        return false;
+    }
+    let row_bytes = num_components * target_type.byte_length();
+    let Some(src) = num_points
+        .checked_mul(total_dimensionality)
+        .and_then(|len| decoded.get(..len))
+    else {
+        return false;
+    };
+    let Some(dst) = num_points
+        .checked_mul(row_bytes)
+        .and_then(|len| dst.get_mut(..len))
+    else {
+        return false;
+    };
+    let columns = offset..end;
+    match target_type {
+        DataType::Uint8 => unpack_rows::<1>(src, dst, total_dimensionality, columns, |v| [v as u8]),
+        DataType::Uint16 => unpack_rows::<2>(src, dst, total_dimensionality, columns, |v| {
+            (v as u16).to_le_bytes()
+        }),
+        DataType::Uint32 => {
+            unpack_rows::<4>(src, dst, total_dimensionality, columns, u32::to_le_bytes)
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Writes `columns` of every `total_dimensionality`-wide point of `src` as one
+/// row of `W`-byte components of `dst`.
+#[inline(always)]
+fn unpack_rows<const W: usize>(
+    src: &[u32],
+    dst: &mut [u8],
+    total_dimensionality: usize,
+    columns: std::ops::Range<usize>,
+    write: impl Fn(u32) -> [u8; W],
+) {
+    let row_bytes = columns.len() * W;
+    for (src_entry, dst_row) in src
+        .chunks_exact(total_dimensionality)
+        .zip(dst.chunks_exact_mut(row_bytes))
+    {
+        for (d, &v) in dst_row
+            .as_chunks_mut::<W>()
+            .0
+            .iter_mut()
+            .zip(&src_entry[columns.clone()])
+        {
+            *d = write(v);
+        }
+    }
+}
+
 fn write_u32_components_from_decoded(
     decoded: &[u32],
     total_dimensionality: usize,
@@ -831,6 +904,21 @@ fn write_u32_components_from_decoded(
     let row_bytes = num_components
         .checked_mul(component_size)
         .ok_or_else(|| DracoError::general("Attribute row size overflows a usize".to_string()))?;
+
+    if target_attribute.is_mapping_identity()
+        && stride == row_bytes
+        && write_dense_rows(
+            decoded,
+            total_dimensionality,
+            offset,
+            num_components,
+            num_points,
+            target_attribute.buffer_mut().data_mut(),
+            target_type,
+        )
+    {
+        return Ok(());
+    }
 
     for p in 0..num_points {
         let avi = target_attribute.mapped_index(PointIndex(p as u32));

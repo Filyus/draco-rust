@@ -24,6 +24,10 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `PointDVector` and axis counting for `dim = 3..=6` with a single-iterator
   `partition_fixed_axis`, and keep leaf axis rotation in registers while
   preserving byte-identical output.
+- **Faster KD-tree bit streams and attribute unpacking.** Buffer
+  `DirectBitEncoder` in `u64`, decode `DirectBitDecoder` from a 64-bit
+  two-word window, and avoid redundant `point_ids` allocations and per-point
+  checked indexing on identity-mapped KD-tree attributes.
 
 ## [2.6.0](https://github.com/Filyus/draco-rust/compare/draco-core-v2.5.1...draco-core-v2.6.0) - 2026-12-13
 

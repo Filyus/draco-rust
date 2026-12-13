@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-114 rounds: 72 landed, 18 diagnostic, 14 null, 8 retracted, 2 rejected.
+115 rounds: 73 landed, 18 diagnostic, 14 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -154,6 +154,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Traversal and KD-Tree Bit Streams](#traversal-and-kd-tree-bit-streams) | null | `small changes overlap the movement of unrelated controls` |
 | [KD-Tree: Constant-Bit Skip, dim 3–6 Specialization, And IterMut Partition](#kd-tree-constant-bit-skip-dim-36-specialization-and-itermut-partition) | landed | `cl=6 dim=4–6 -25% to -50% encode, IterMut partition -5–8% dim=3, byte-identical` |
 | [DirectBitEncoder u64 Buffer And KD-Tree Identity Attribute Packing](#directbitencoder-u64-buffer-and-kd-tree-identity-attribute-packing) | landed | `-29–33% DirectBitEncoder Ir, -781.3 KiB point_ids allocs at 200k points` |
+| [DirectBitDecoder u64 Window And KD-Tree Unpacking](#directbitdecoder-u64-window-and-kd-tree-unpacking) | landed | `-4.7–12.0% KD-tree decode, 222.5M -> 214.4M Ir; RGB-D consumer benchmark -18.4% end-to-end vs 2.6.0` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6476,5 +6477,52 @@ per-point path on multi-attribute clouds); only the single-attribute identity
 fast path was kept. Clock medians stayed within run-to-run spread on CPU 0;
 keeping the changes for the `-781.3 KiB` allocation reduction and `-5M` to
 `-12M` Ir drop.
+
+Verdict: **landed**.
+
+## DirectBitDecoder u64 Window And KD-Tree Unpacking
+
+2026-12-13, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
+codegen unit, pinned to logical CPU 0) and Ubuntu WSL Callgrind (`Ir`). Safe
+Rust (`unsafe_code = "forbid"` in `draco-core`). Measured over `ea0f0e10`
+(and end-to-end against `f479a4ad`).
+
+Two changes across `crates/draco-core/src/direct_bit_decoder.rs` and
+`crates/draco-core/src/kd_tree_attributes_decoder.rs`:
+
+1. **`DirectBitDecoder` 64-bit two-word window.** `decode_least_significant_bits32`
+   slices `self.bits.get(self.pos..)` once and extracts bits from
+   `(u64::from(word_l) << 32) | u64::from(word_r)` whenever two words remain,
+   removing the word-crossing branch and double `.get()` lookup while keeping
+   last-word bounds rejection intact.
+2. **Identity unpacking in `write_u32_components_from_decoded`.** When
+   `target_attribute.is_mapping_identity()` and `stride == row_bytes`, checks
+   the source and destination extents once up front instead of repeating
+   `mapped_index`, checked arithmetic, and `.get()` / `.get_mut()` per point
+   (with a flat `as_chunks_mut::<4>` pass for single-attribute `Uint32`).
+
+200,000-point synthetic clouds (CPU 0 medians; FNV-1a outputs match `f479a4ad`
+on every configuration):
+
+| Case | Before (`ea0f0e10`, dec ms) | After (dec ms) | Change vs `ea0f0e10` | Change vs `f479a4ad` |
+| --- | ---: | ---: | ---: | ---: |
+| `lidar dim=4` (`xyz+u16`) speed 5 / 8 | `7.90 / 7.83` | `7.40 / 7.20` | `-6.3 / -8.0%` | `-4.5 / -4.8%` |
+| `lidar dim=5` (`xyz+u16+u8`) speed 0 / 5 / 8 | `11.01 / 9.31 / 9.41` | `9.80 / 8.71 / 8.47` | `-11.0 / -6.4 / -10.0%` | `-7.3 / -5.4 / -5.6%` |
+| `pos+rgb dim=6` speed 0 / 5 / 8 | `13.67 / 11.91 / 11.73` | `12.29 / 11.27 / 10.94` | `-10.1 / -5.4 / -6.7%` | `-4.4 / -3.0 / -2.2%` |
+| `rgbd dim=4` (`rgba a=ff`) speed 0 / 8 | `11.85 / 12.14` | `11.06 / 11.57` | `-6.7 / -4.7%` | `-3.5 / -1.9%` |
+| `raw kdtree dim=4` `bits=14` `cl=5` | `5.90` | `5.19` | `-12.0%` | `-7.3%` |
+| `raw kdtree dim=5` `bits=14` `cl=6` | `7.50` | `6.82` | `-9.1%` | `-8.6%` |
+| `raw kdtree dim=6` `bits=14` `cl=6 / 2` | `8.19 / 6.99` | `7.37 / 6.26` | `-10.0 / -10.4%` | `-8.2 / -7.7%` |
+
+Under Callgrind on `rgbd dim=4` (`rgba a=ff`) decode at speed 5: `222.5M ->
+214.4M` Ir (`slice/index.rs` `13.2M -> 7.4M`, `direct_bit_decoder` `26.2M ->
+24.6M`).
+
+End-to-end cross-check against `draco-core 2.6.0` (`d5c2cf05`) in an external
+RGB-D consumer harness on CPU 0 (200k points, byte-identical FNV-1a outputs,
+27/27 unit tests passing): `rgbd_200k_kdtree_12b` moved `35.04 -> 28.60 ms`
+(`-18.4%`), `lidar_200k_kdtree_12b` `22.44 -> 20.28 ms` (`-9.6%`), and
+`xyz_200k_kdtree_12b` `19.21 -> 17.91 ms` (`-6.8%`), with 3 fewer allocations
+(`-781.3 KiB`).
 
 Verdict: **landed**.
