@@ -81,6 +81,19 @@ fn next_axis<const DIM: usize>(axis: usize) -> usize {
     }
 }
 
+/// The axis a compression level 6 node of fewer than 64 points splits on:
+/// the one split the fewest times, and the first of them on a tie. The stream
+/// does not carry it, so the encoder and the decoder have to agree on it
+/// bit for bit.
+#[inline(always)]
+fn shallowest_axis(levels: &[u32]) -> u32 {
+    levels
+        .iter()
+        .enumerate()
+        .min_by_key(|&(_, level)| *level)
+        .map_or(0, |(axis, _)| axis as u32)
+}
+
 /// Evaluates `$body` with `$D` bound to the runtime dimension `$dim` as a
 /// `const usize` when it is one of the specialized 3..=6, and `$fallback`
 /// otherwise. Picking a const-generic instance takes a `match` on the runtime
@@ -353,18 +366,13 @@ impl DynamicIntegerPointsKdTreeEncoder {
             _ => unreachable!(),
         };
 
-        let scratch_len = if (3..=6).contains(&dimension) {
-            0
-        } else {
-            dimension as usize
-        };
         Self {
             compression_level,
             bit_length: 0,
             dimension,
-            deviations: vec![0; scratch_len],
-            num_remaining_bits: vec![0; scratch_len],
-            splits: vec![0; scratch_len],
+            deviations: vec![0; dimension as usize],
+            num_remaining_bits: vec![0; dimension as usize],
+            splits: vec![0; dimension as usize],
             axis_or: vec![u32::MAX; dimension as usize],
             axis_and: vec![0; dimension as usize],
             all_fit_in_bit_length: false,
@@ -444,6 +452,7 @@ impl DynamicIntegerPointsKdTreeEncoder {
         self.half_encoder.end_encoding(buffer);
     }
 
+    #[inline(never)]
     fn best_axis_fixed<const DIM: usize>(
         &self,
         points: &PointDVector,
@@ -533,76 +542,62 @@ impl DynamicIntegerPointsKdTreeEncoder {
         debug_assert!(size != 0);
 
         if size < 64 {
-            let mut best_axis = 0u32;
-            for axis in 1..self.dimension {
-                if levels[best_axis as usize] > levels[axis as usize] {
-                    best_axis = axis;
-                }
-            }
-            return best_axis;
+            return shallowest_axis(levels);
         }
 
-        let best_axis = match self.dimension {
-            3 => self.best_axis_fixed::<3>(points, begin, end, old_base, levels),
-            4 => self.best_axis_fixed::<4>(points, begin, end, old_base, levels),
-            5 => self.best_axis_fixed::<5>(points, begin, end, old_base, levels),
-            6 => self.best_axis_fixed::<6>(points, begin, end, old_base, levels),
-            _ => {
-                let dim = self.dimension as usize;
-                let mut any_remaining = false;
-                let mut first_const: Option<usize> = None;
-                for i in 0..dim {
-                    self.deviations[i] = 0;
-                    let rem = self.bit_length - levels[i];
-                    self.num_remaining_bits[i] = rem;
-                    if rem > 0 {
-                        let bit = 1u32 << (rem - 1);
-                        let cb = self.all_fit_in_bit_length
-                            && ((self.axis_or[i] & bit) == 0 || (self.axis_and[i] & bit) != 0);
-                        if cb && first_const.is_none() {
-                            first_const = Some(i);
-                        }
-                        self.splits[i] = old_base[i] + bit;
-                        any_remaining = true;
-                    } else {
-                        self.splits[i] = 0;
+        let dim = self.dimension as usize;
+        let mut any_remaining = false;
+        let mut first_const: Option<usize> = None;
+        for i in 0..dim {
+            self.deviations[i] = 0;
+            let rem = self.bit_length - levels[i];
+            self.num_remaining_bits[i] = rem;
+            if rem > 0 {
+                let bit = 1u32 << (rem - 1);
+                let cb = self.all_fit_in_bit_length
+                    && ((self.axis_or[i] & bit) == 0 || (self.axis_and[i] & bit) != 0);
+                if cb && first_const.is_none() {
+                    first_const = Some(i);
+                }
+                self.splits[i] = old_base[i] + bit;
+                any_remaining = true;
+            } else {
+                self.splits[i] = 0;
+            }
+        }
+        let best_axis = if !any_remaining || first_const == Some(0) {
+            0
+        } else {
+            if dim > 0 {
+                let slice = &points.as_slice()[begin * dim..end * dim];
+                for point in slice.chunks_exact(dim) {
+                    for ((&coord, &split), cnt) in point
+                        .iter()
+                        .zip(self.splits.iter())
+                        .zip(self.deviations.iter_mut())
+                    {
+                        *cnt += u32::from(coord < split);
                     }
                 }
-                if !any_remaining || first_const == Some(0) {
-                    0
-                } else {
-                    if dim > 0 {
-                        let slice = &points.as_slice()[begin * dim..end * dim];
-                        for point in slice.chunks_exact(dim) {
-                            for ((&coord, &split), cnt) in point
-                                .iter()
-                                .zip(self.splits.iter())
-                                .zip(self.deviations.iter_mut())
-                            {
-                                *cnt += u32::from(coord < split);
-                            }
-                        }
-                        for i in 0..dim {
-                            if self.num_remaining_bits[i] > 0 {
-                                let cnt = self.deviations[i];
-                                self.deviations[i] = cnt.max(size - cnt);
-                            } else {
-                                self.deviations[i] = 0;
-                            }
-                        }
+                for i in 0..dim {
+                    if self.num_remaining_bits[i] > 0 {
+                        let cnt = self.deviations[i];
+                        self.deviations[i] = cnt.max(size - cnt);
+                    } else {
+                        self.deviations[i] = 0;
                     }
-
-                    let mut max_value = 0u32;
-                    let mut best = 0u32;
-                    for i in 0..dim {
-                        if self.num_remaining_bits[i] != 0 && self.deviations[i] > max_value {
-                            max_value = self.deviations[i];
-                            best = i as u32;
-                        }
-                    }
-                    best
                 }
             }
+
+            let mut max_value = 0u32;
+            let mut best = 0u32;
+            for i in 0..dim {
+                if self.num_remaining_bits[i] != 0 && self.deviations[i] > max_value {
+                    max_value = self.deviations[i];
+                    best = i as u32;
+                }
+            }
+            best
         };
 
         self.axis_encoder
@@ -714,15 +709,14 @@ impl DynamicIntegerPointsKdTreeEncoder {
         loop {
             let axis = if self.compression_level != 6 {
                 increment_mod(cur.last_axis, DIM as u32)
+            } else if cur.end - cur.begin < 64 {
+                shallowest_axis(&cur.levels)
             } else {
-                self.get_and_encode_axis(
-                    points,
-                    cur.begin,
-                    cur.end,
-                    &cur.base,
-                    &cur.levels,
-                    cur.last_axis,
-                )
+                let best_axis =
+                    self.best_axis_fixed::<DIM>(points, cur.begin, cur.end, &cur.base, &cur.levels);
+                self.axis_encoder
+                    .encode_least_significant_bits32(4, best_axis);
+                best_axis
             };
             let axis_index = axis as usize;
             let level = cur.levels[axis_index];
@@ -1126,14 +1120,7 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
         }
 
         let best_axis = if num_remaining_points < 64 {
-            // The shallowest axis, and on a tie the first of them -- which is
-            // what `min_by_key` returns. Written as a fold over the row rather
-            // than an indexed loop so the bound is established once.
-            levels
-                .iter()
-                .enumerate()
-                .min_by_key(|&(_, level)| *level)
-                .map_or(0, |(axis, _)| axis as u32)
+            shallowest_axis(levels)
         } else {
             let mut v = 0u32;
             if !self.axis_decoder.decode_least_significant_bits32(4, &mut v) {
@@ -1732,6 +1719,14 @@ mod tests {
                 let got = enc.get_and_encode_axis(&pts, 8, 88, &base, &levels, 0);
                 let want = reference_best_axis(&pts, 8, 88, &base, &levels, 8);
                 assert_eq!(got, want, "dim={dim} levels={levels:?}");
+                let fixed = with_fixed_dim!(
+                    dim,
+                    |D| Some(enc.best_axis_fixed::<D>(&pts, 8, 88, &base, &levels)),
+                    _ => None,
+                );
+                if let Some(fixed) = fixed {
+                    assert_eq!(fixed, want, "fixed dim={dim} levels={levels:?}");
+                }
             }
         }
     }
