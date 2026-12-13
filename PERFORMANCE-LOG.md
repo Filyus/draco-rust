@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-111 rounds: 70 landed, 18 diagnostic, 13 null, 8 retracted, 2 rejected.
+112 rounds: 70 landed, 18 diagnostic, 14 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -151,6 +151,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Calls Left In Per-Element Loops: The Varint Case Was The Only One](#calls-left-in-per-element-loops-the-varint-case-was-the-only-one) | null | `parallelogram helper inlined 0%; bit encoders inlined +2 to +4.7% on kd-tree encode` |
 | [Fixed Shifts for Varint Face Indices](#fixed-shifts-for-varint-face-indices) | landed | `strict width retained, 27-37% less time than c958c7b5` |
 | [Writing Sequential Face Indices](#writing-sequential-face-indices) | landed | `11-18% less encode time on grids with varint indices` |
+| [Traversal and KD-Tree Bit Streams](#traversal-and-kd-tree-bit-streams) | null | `small changes overlap the movement of unrelated controls` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6345,6 +6346,13 @@ Median paired time change and quartiles for the full Rust encode and decode.
 | 600 | -11.4% [-13.1, -8.3] | +1.4% [-0.4, +2.7] |
 | 1200 | -11.9% [-13.4, -11.4] | +0.1% [-0.7, +1.1] |
 
+An independent build with eight library codegen units and fat LTO
+used the original height fields, reused the encoder and copied its
+output into a vector. Thirty alternating pairs, each the median of
+five encodes after warmup. Output hashes matched. The u16 control moved
++1.1% [-1.2, +2.8]. Grids 257, 600 and 1200 moved -15.9% [-16.7, -14.7],
+-8.2% [-8.9, -7.7] and -10.0% [-10.4, -9.4] respectively.
+
 The raw sequential path already validates every index. Below 2^21 points
 the writer can reserve nine bytes per face and append each index in one
 to three bytes. Reserving the upper bound can leave unused capacity when
@@ -6355,3 +6363,35 @@ All 2^21 indices matched the generic writer. The separate `perf-suite`
 run at `3c0a136a` also compared the three complete grid streams against
 C++ Draco 1.5.9 outside the timed loop. See the large sequential table
 in [PERFORMANCE.md](PERFORMANCE.md#large-sequential-meshes-varint-indices).
+
+## Traversal and KD-Tree Bit Streams
+
+2026-12-13, same host, Rust sources at `3c0a136a`, optimized with fat LTO.
+Twelve pairs per build, alternating order on one logical CPU, median of
+five operations after warmup. Output hashes matched in every pair.
+
+The first build used the existing symbol bit packer for standard EdgeBreaker
+traversal, held the rANS decoder and accumulator locally during a multibit
+read and transferred direct words in bulk. A 180 x 180 position grid at
+speed 7 took -1.5% [-3.1, +0.4] relative to the original, with speed 4
+at +0.2% [-2.1, +2.3]. This does not establish a gain for traversal.
+
+For the KD-tree, 150,000 triples of 16-bit coordinates from the high bits
+of an LCG (seed 1, multiplier 1664525, increment 1013904223, modulo 2^32).
+The direct decoder read one slice and converted four-byte chunks from
+little endian. The encoder copied the word slice on little-endian hosts.
+The last build retained scalar writes if the target was in bit mode.
+Median paired time changes in percent, encode / decode.
+
+| Level | Combined, 1 codegen unit | Direct only, 8 units | Direct only, 1 unit |
+| --- | ---: | ---: | ---: |
+| 0 | -1.4 / -3.1 | -3.2 / -0.8 | -0.9 / -2.2 |
+| 2 | -1.3 / -0.4 | -2.4 / -2.1 | -1.2 / -1.2 |
+| 6 | -1.2 / -2.2 | -2.7 / -2.4 | -1.0 / -2.8 |
+
+At level 2 the combined decode quartiles were [-1.5, +1.1]%. No separate
+benefit from the rANS edit was established. In the direct-only builds
+unrelated grid encodes moved by +3.3% (speed 10, eight units) and -2.0%
+(speed 4, one unit). The small consistent reductions in KD-tree encode
+time merit a closer look if that workload becomes a priority. No bit-stream
+changes landed from this round.
