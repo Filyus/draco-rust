@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-104 rounds: 65 landed, 17 diagnostic, 12 null, 8 retracted, 2 rejected.
+110 rounds: 69 landed, 18 diagnostic, 13 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -149,6 +149,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [KTX2 UASTC To EAC: Sixteen-Bit Keys](#ktx2-uastc-to-eac-sixteen-bit-keys) | landed | `UASTC to EAC R11 -40%, RG11 -35%; UASTC 0.89x -> 0.79x of the reference` |
 | [Varint Face Indices: A Layout Edge Two Calls Deep](#varint-face-indices-a-layout-edge-two-calls-deep) | landed | `-5.8% was layout (16 B, ~7% band); varint indices read in place -57%, layout-flat` |
 | [Calls Left In Per-Element Loops: The Varint Case Was The Only One](#calls-left-in-per-element-loops-the-varint-case-was-the-only-one) | null | `parallelogram helper inlined 0%; bit encoders inlined +2 to +4.7% on kd-tree encode` |
+| [Fixed Shifts for Varint Face Indices](#fixed-shifts-for-varint-face-indices) | landed | `strict width retained, 27-37% less time than c958c7b5` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6303,3 +6304,27 @@ in both layouts, so the call is the better form there; why was not traced.
 Verdict: **null** -- the varint face indices were the one per-element loop
 with a call to remove; the parallelogram helper inlined is flat and the kd-tree
 bit encoders inlined are `2-4.7%` slower.
+
+## Fixed Shifts for Varint Face Indices
+
+2026-12-13, Windows, rustc 1.100.0, optimized with fat LTO. The strict
+five-byte reader in `c958c7b5` regressed against `56740569`. Iterating over
+five constant shifts gives the compiler a fixed bound and preserves both
+the fifth-byte overflow check and the cursor on failure.
+
+Decode a sequential 2.2 mesh with 400,000 raw faces, index i modulo the
+point count, no attributes. One pinned CPU, five warmups, median of 15
+decodes per process, all six build orders repeated five times. Median
+times in ms for one codegen unit. Deltas are median paired time changes
+against `56740569` with quartiles, rebuilding the library with eight
+codegen units for the last column.
+
+| Points | 56740569 | c958c7b5 | Fixed | 1 unit | 8 units |
+|---:|---:|---:|---:|---:|---:|
+| 60k (u16 control) | 0.696 | 0.698 | 0.696 | +1.0% [-1.9, +4.0] | +0.6% [-3.3, +3.2] |
+| 70k | 1.735 | 2.363 | 1.535 | -10.4% [-12.9, -7.7] | -5.2% [-7.1, -3.5] |
+| 200k | 1.793 | 2.466 | 1.572 | -12.2% [-13.2, -8.9] | -4.2% [-5.2, -2.6] |
+| 1M | 1.813 | 2.495 | 1.580 | -11.8% [-14.1, -9.7] | -4.8% [-6.7, -2.0] |
+
+Both builds recovered the loss. The magnitude depends on the build.
+These measurements isolate connectivity and exclude attribute work.

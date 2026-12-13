@@ -1916,8 +1916,9 @@ fn ensure_index_names_a_point(index: u64, num_points: usize) -> Status {
 #[inline(always)]
 fn read_point_index(data: &[u8], pos: &mut usize, num_points: usize) -> Result<u32, DracoError> {
     let mut val = 0u32;
-    let mut shift = 0u32;
-    loop {
+    // Fixed shifts let the optimizer unroll the reads and keep the width
+    // check off the common one- to three-byte path.
+    for shift in [0, 7, 14, 21, 28] {
         let Some(&b) = data.get(*pos) else {
             return Err(index_read_error());
         };
@@ -1927,12 +1928,11 @@ fn read_point_index(data: &[u8], pos: &mut usize, num_points: usize) -> Result<u
         }
         val |= u32::from(b & 0x7F) << shift;
         if b & 0x80 == 0 {
-            break;
+            ensure_index_names_a_point(u64::from(val), num_points)?;
+            return Ok(val);
         }
-        shift += 7;
     }
-    ensure_index_names_a_point(u64::from(val), num_points)?;
-    Ok(val)
+    Err(index_read_error())
 }
 
 // Errors are built out of line so the inlined reader keeps only its branches.
