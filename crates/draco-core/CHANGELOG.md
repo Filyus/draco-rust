@@ -49,17 +49,18 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in `PointDVector::partition`/`swap_points` and a fused single-pass axis scan
   in `DynamicIntegerPointsKdTreeEncoder::get_and_encode_axis` (`-7.6%` to
   `-13.3%` on 200k-point 3D clouds), keeping encoded bitstreams byte-identical.
-- Decode sequential mesh connectivity with varint indices -- what the encoder
-  writes for a sequential mesh of 65,536 to 2^21 points -- `57%` faster
-  (`4.98` to `2.13 ms` for 400,000 faces) by reading the indices in place
-  rather than through one out-of-line call each; the speed of that loop also
-  no longer depends on where the linker places it. The reader keeps the
-  five-byte `varUI32` width check and runs it over fixed shifts, which takes
-  `4-12%` off the loop (depending on codegen units) against the same check
-  written as a variable-shift loop.
-- Encode the same sequential varint indices into a buffer reserved up front,
-  one to three bytes each, instead of through the generic varint writer.
-  Output is byte-identical.
+- Reduce the time to decode sequential mesh connectivity with varint indices.
+  Reading indices directly from the input reduced connectivity decode time
+  from `4.98` to `2.13 ms` for 400,000 faces in the original experiment.
+  The subsequent fixed-shift reader enforces the five-byte `varUI32` limit
+  while taking `4-12%` less time than the in-place 64-bit reader used before
+  that limit was introduced. Both measurements exclude attribute decoding.
+- Reduce full sequential mesh encoding time by `8-18%` across two builds
+  on the measured position-only grids, compared with the previous generic
+  varint writer. The encoder reserves the output buffer up front and writes
+  each face index in one to three bytes. Encoded bytes are unchanged.
+  These changes apply to raw varint connectivity, used for meshes with
+  65,536 to 2^21 - 1 points.
 
 ### Fixed
 

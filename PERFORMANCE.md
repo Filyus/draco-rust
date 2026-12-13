@@ -111,7 +111,8 @@ the report breaks these out by family. All 88 family/operation/speed cells
 favor Rust against 1.5.9. This agrees with the 2026-11-24 run at `180b9de7`
 within the run-to-run spread, cell for cell; that run's C++ build no longer
 exists, and this one is the same tag, compiler and flags. Every table below
-that compares against C++ was re-taken in the same run.
+that compares against C++ carries its measurement date and commit. The large
+sequential mesh table was updated separately on 2026-12-13.
 
 Point clouds, from [`point_cloud_matrix`](#point-clouds-both-operations-one-process):
 eight generated clouds, 14-bit positions, `us` per 1,000 points, the median
@@ -316,6 +317,22 @@ and writes each validated index in one to three bytes. The decoder reads
 the indices in place, one inlined varint read each; through a call per index
 the same loop ran at about twice the time and moved by 7% with code layout
 (`PERFORMANCE-LOG.md`, "Varint Face Indices: A Layout Edge Two Calls Deep").
+
+The table above compares Rust with C++ Draco. The following comparisons
+measure the effect of individual changes between Rust versions. Percentages
+describe reductions in elapsed time.
+
+| Change | Rust baseline | Measured operation | Time reduction |
+| --- | --- | --- | ---: |
+| Specialized index writer (`64dd3fb2`) | Generic writer (`bb24af99`) | Full encode of the three position-only grids | `11-18%`, confirmed as `8-16%` in an independent build |
+| Fixed-shift index reader (`bb24af99`) | In-place 64-bit reader before strict width checking (`56740569`) | Connectivity decode, excluding attributes | `4-12%` across two builds |
+| Fixed-shift index reader (`bb24af99`) | Strict variable-shift reader that introduced a regression (`c958c7b5`) | Connectivity decode, excluding attributes | `27-37%` across two builds |
+
+The decoder experiments used meshes with 400,000 faces and 70,000, 200,000
+or 1,000,000 points. See the
+[writer experiment](PERFORMANCE-LOG.md#writing-sequential-face-indices) and
+[reader experiment](PERFORMANCE-LOG.md#fixed-shifts-for-varint-face-indices)
+for controls and spreads.
 
 ### Real Models, Compress Then Decompress, Every Speed
 
