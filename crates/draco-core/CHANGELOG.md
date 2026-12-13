@@ -31,6 +31,12 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rejects sub-metadata nested deeper than 64 levels (down from 1000), keeping
   recursive decode and drop stack depth bounded on small worker stacks and
   WebAssembly against hostile streams.
+- **Refuse to encode metadata this crate cannot decode.** `Metadata::encode`
+  and `GeometryMetadata::encode` return an invalid-parameter error for
+  sub-metadata nested more than 64 levels below the root, as the decoder
+  does. The depth of the geometry block and of every attribute block is
+  checked before the first byte is written, so a refused encode leaves the
+  `EncoderBuffer` untouched.
 - **No process-environment reads in default builds.** The `DECODE_PHASES`
   wall-clock phase probe is now gated behind the opt-in `decode_phases`
   feature (matching `count_table_loads`), so default library builds
@@ -47,15 +53,26 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   writes for a sequential mesh of 65,536 to 2^21 points -- `57%` faster
   (`4.98` to `2.13 ms` for 400,000 faces) by reading the indices in place
   rather than through one out-of-line call each; the speed of that loop also
-  no longer depends on where the linker places it.
+  no longer depends on where the linker places it. The reader keeps the
+  five-byte `varUI32` width check and runs it over fixed shifts, which takes
+  `4-12%` off the loop (depending on codegen units) against the same check
+  written as a variable-shift loop.
+- Encode the same sequential varint indices into a buffer reserved up front,
+  one to three bytes each, instead of through the generic varint writer.
+  Output is byte-identical.
 
 ### Fixed
 
-- Reject over-width `varUI32` counts across mesh, point-cloud, Valence, rANS,
-  and prediction decoders before limits or collection sizing. Check rANS
-  payload lengths in both legacy and current streams when converting them
-  to the host `usize`. This prevents 32-bit and 64-bit targets from
-  interpreting the same malformed counts differently.
+- Reject over-width `varUI32` values -- more than five bytes or above
+  `u32::MAX` -- across mesh, point-cloud, Valence, rANS, and prediction
+  decoders before limits or collection sizing. This covers counts, attribute
+  unique ids, metadata counts, entry sizes and attribute ids, EdgeBreaker
+  split and hole event deltas, signed 32-bit varint symbols and sequential
+  varint face indices. Check rANS payload lengths in both legacy and current
+  streams when converting them to the host `usize`. This prevents 32-bit and
+  64-bit targets from interpreting the same malformed values differently,
+  where C++ Draco 1.5.9 wraps them to 32 bits. `DecoderBuffer::decode_varint`
+  also refuses a value past 64 bits.
 - Decode non-canonical octahedral transform id 2 using the bitstream-versioned
   transform-data layout: v2.2 and later omit `center_value`, while older id 2
   streams and canonicalized transform id 3 still carry it.
@@ -67,9 +84,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   to `Difference` below speed 4, matching Google Draco instead of falling back
   to `Wrap`.
 - Enforce `DecodeLimits::max_points` in `MeshDecoder` (for both sequential and
-  EdgeBreaker meshes, including post-seam point expansion) and check
-  `DecodeLimits::max_faces` in compressed sequential connectivity before
-  decoding and allocating index buffers.
+  EdgeBreaker meshes, including post-seam point expansion, where each point
+  is counted before the split topology is committed, so a refused mesh keeps
+  only the points below the limit) and check `DecodeLimits::max_faces` in
+  compressed sequential connectivity before decoding and allocating index
+  buffers.
 
 ## [2.5.1](https://github.com/Filyus/draco-rust/compare/draco-core-v2.5.0...draco-core-v2.5.1) - 2026-11-26
 
