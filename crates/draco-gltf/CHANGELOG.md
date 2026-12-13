@@ -233,6 +233,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`Document` states its 4 GiB bound.** Its tape addresses JSON text with
   32-bit offsets: parsing refuses a larger input, and a tree edited past that
   size panics when next read, which its documentation now says.
+- **`ResourceLimits::max_total_buffer_bytes` states what it bounds for
+  buffers sharing a chunk.** Each buffer naming one GLB chunk gets a copy of
+  the bytes it reads, so a short document can declare many buffers over one
+  large chunk; every copy counts against the limit, which its documentation
+  now says.
 - **`.gltf` output names a generated buffer file away from every URI.** It
   looked only at the `uri` of buffers, images, files and external assets, so
   an extension naming `buffer-0.bin` could have that file written over; any
