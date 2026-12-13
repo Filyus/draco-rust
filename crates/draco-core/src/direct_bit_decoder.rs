@@ -35,17 +35,17 @@ impl DirectBitDecoder {
             return false;
         }
         let num_words = (size_in_bytes / 4) as usize;
-        if source_buffer.remaining_size() < size_in_bytes as usize {
+        let Ok(bytes) = source_buffer.decode_slice(size_in_bytes as usize) else {
             return false;
-        }
+        };
         self.bits.reserve(num_words);
-        for _ in 0..num_words {
-            let w = match source_buffer.decode_u32() {
-                Ok(v) => v,
-                Err(_) => return false,
-            };
-            self.bits.push(w);
-        }
+        self.bits.extend(
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&chunk| u32::from_le_bytes(chunk)),
+        );
         self.pos = 0;
         self.num_used_bits = 0;
         true
@@ -65,16 +65,9 @@ impl DirectBitDecoder {
     /// [`RAnsBitDecoder::decode_next_bit`]: crate::rans_bit_decoder::RAnsBitDecoder::decode_next_bit
     #[inline]
     pub fn decode_next_bit(&mut self) -> Option<bool> {
-        if self.pos >= self.bits.len() {
-            return None;
-        }
-        let selector = 1u32 << (31 - self.num_used_bits);
-        let bit = (self.bits[self.pos] & selector) != 0;
-        self.num_used_bits += 1;
-        if self.num_used_bits == 32 {
-            self.pos += 1;
-            self.num_used_bits = 0;
-        }
+        let word = *self.bits.get(self.pos)?;
+        let bit = ((word << self.num_used_bits) >> 31) != 0;
+        self.consume(1);
         Some(bit)
     }
 

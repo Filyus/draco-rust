@@ -132,9 +132,16 @@ impl<'a> AnsDecoder<'a> {
 
     #[inline(always)]
     pub fn read_normalize(&mut self) {
-        while self.state < self.l_base && self.buf_offset > 0 {
-            self.buf_offset -= 1;
-            self.state = (self.state << 8) | self.buf[self.buf_offset] as u32;
+        if self.state < self.l_base {
+            let mut offset = self.buf_offset.min(self.buf.len());
+            while self.state < self.l_base {
+                let Some(next) = offset.checked_sub(1) else {
+                    break;
+                };
+                offset = next;
+                self.state = (self.state << 8) | self.buf[offset] as u32;
+            }
+            self.buf_offset = offset;
         }
     }
 

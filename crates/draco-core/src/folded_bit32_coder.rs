@@ -68,7 +68,7 @@ impl FoldedBit32Encoder {
 
 #[cfg(feature = "decoder")]
 pub struct FoldedBit32Decoder<'a> {
-    folded_number_decoders: Vec<RAnsBitDecoder<'a>>,
+    folded_number_decoders: Box<[RAnsBitDecoder<'a>; 32]>,
     bit_decoder: RAnsBitDecoder<'a>,
 }
 
@@ -76,7 +76,7 @@ pub struct FoldedBit32Decoder<'a> {
 impl<'a> Default for FoldedBit32Decoder<'a> {
     fn default() -> Self {
         Self {
-            folded_number_decoders: (0..32).map(|_| RAnsBitDecoder::new()).collect(),
+            folded_number_decoders: Box::new(std::array::from_fn(|_| RAnsBitDecoder::new())),
             bit_decoder: RAnsBitDecoder::new(),
         }
     }
@@ -89,7 +89,7 @@ impl<'a> FoldedBit32Decoder<'a> {
     }
 
     pub fn start_decoding(&mut self, source_buffer: &mut DecoderBuffer<'a>) -> bool {
-        for dec in &mut self.folded_number_decoders {
+        for dec in self.folded_number_decoders.iter_mut() {
             if !dec.start_decoding(source_buffer) {
                 return false;
             }
@@ -106,6 +106,7 @@ impl<'a> FoldedBit32Decoder<'a> {
     ///
     /// [`DirectBitDecoder`]: crate::direct_bit_decoder::DirectBitDecoder
     /// [`RAnsBitDecoder::decode_next_bit`]: crate::rans_bit_decoder::RAnsBitDecoder::decode_next_bit
+    #[inline]
     pub fn decode_next_bit(&mut self) -> bool {
         self.bit_decoder.decode_next_bit()
     }
@@ -116,12 +117,9 @@ impl<'a> FoldedBit32Decoder<'a> {
             return false;
         }
         let mut result = 0u32;
-        for i in 0..nbits {
-            let Some(decoder) = self.folded_number_decoders.get_mut(i as usize) else {
-                return false;
-            };
+        for decoder in &mut self.folded_number_decoders[..nbits as usize] {
             let bit = decoder.decode_next_bit();
-            result = (result << 1) + (bit as u32);
+            result = (result << 1) | (bit as u32);
         }
         *value = result;
         true
@@ -129,7 +127,7 @@ impl<'a> FoldedBit32Decoder<'a> {
 
     pub fn end_decoding(&mut self) {
         self.bit_decoder.end_decoding();
-        for dec in &mut self.folded_number_decoders {
+        for dec in self.folded_number_decoders.iter_mut() {
             dec.end_decoding();
         }
     }

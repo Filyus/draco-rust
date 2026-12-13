@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-117 rounds: 75 landed, 18 diagnostic, 14 null, 8 retracted, 2 rejected.
+118 rounds: 76 landed, 18 diagnostic, 14 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -157,6 +157,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [DirectBitDecoder u64 Window And KD-Tree Unpacking](#directbitdecoder-u64-window-and-kd-tree-unpacking) | landed | `-4.7–12.0% KD-tree decode, 222.5M -> 214.4M Ir; RGB-D consumer benchmark -18.4% end-to-end vs 2.6.0` |
 | [Reciprocal rABS Bit Write And Fixed FoldedBit32Encoder](#reciprocal-rabs-bit-write-and-fixed-foldedbit32encoder) | landed | `-1.0–5.6% KD-tree encode wall-clock time across dim 3..6, byte-identical` |
 | [Direct KD-Tree Float32 Dequantization](#direct-kd-tree-float32-dequantization) | landed | `-2.3–7.2% KD-tree decode wall-clock time, 214.4M -> 206.3M Ir` |
+| [Bulk DirectBitDecoder, Fixed FoldedBit32Decoder, And rANS Normalization](#bulk-directbitdecoder-fixed-foldedbit32decoder-and-rans-normalization) | landed | `-0.6–13.1% KD-tree decode, 206.3M -> 185.7M Ir` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6613,5 +6614,49 @@ Changes across `crates/draco-core/src/attribute_quantization_transform.rs` and
 Under Callgrind on Linux, `rgbd` speed 5 decode drops from `214,399,495` Ir
 (`a6290318`) to `206,336,261` Ir (`-8.06M` Ir, `-3.8%`), eliminating
 `write_u32_components_from_decoded` from the quantized float path.
+
+Verdict: **landed**.
+
+## Bulk DirectBitDecoder, Fixed FoldedBit32Decoder, And rANS Normalization
+
+2026-12-13, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
+codegen unit, pinned to logical CPU 0). Safe Rust (`unsafe_code = "forbid"` in
+`draco-core`). Measured over baseline `5c9b2404`.
+
+Three changes across `crates/draco-core/src/direct_bit_decoder.rs`,
+`crates/draco-core/src/folded_bit32_coder.rs`, and `crates/draco-core/src/ans.rs`:
+
+1. **Bulk word loading and branchless `decode_next_bit` in `DirectBitDecoder`.**
+   `start_decoding` reads the bit payload via one `decode_slice` +
+   `as_chunks::<4>()` word conversion (`3.84M -> 0.14M` inclusive Ir in
+   `start_decoding`), and `decode_next_bit` replaces two bounds checks and a
+   branch on `num_used_bits == 32` with `self.bits.get(self.pos)?` plus
+   `(used >> 5)` / `(used & 31)`.
+2. **Fixed `[RAnsBitDecoder; 32]` array in `FoldedBit32Decoder`.** Mirrors
+   `FoldedBit32Encoder` with `Box<[RAnsBitDecoder<'a>; 32]>` and iterates over
+   `&mut self.folded_number_decoders[..nbits as usize]` once per call instead of
+   `get_mut(i as usize)` on every bit (`-11.61M` Ir). Adding `#[inline]` to
+   `RAnsBitDecoder::decode_next_bit` was tested separately and measured to
+   `0` Ir difference under fat LTO, so it was omitted.
+3. **Register-local offset and bounds elision in `AnsDecoder::read_normalize`.**
+   Guards the refill loop behind `if self.state < self.l_base`, clamps
+   `offset = self.buf_offset.min(self.buf.len())` once on entry, and steps
+   with `checked_sub(1)`, proving `self.buf[offset]` in bounds (`-6.18M` Ir).
+
+200,000-point synthetic clouds (CPU 0 medians; FNV-1a hashes
+match `5c9b2404` on every configuration):
+
+| Case | `5c9b2404` (dec ms) | This commit (dec ms) | Change |
+| --- | ---: | ---: | ---: |
+| `xyz dim=3` speed 0 / 5 / 8 | `8.52 / 8.35 / 7.82` | `8.01 / 7.95 / 7.73` | `-6.0 / -4.8 / -1.2%` |
+| `lidar dim=4` speed 0 / 5 / 8 | `8.32 / 6.95 / 6.67` | `8.13 / 6.60 / 6.54` | `-2.3 / -5.0 / -1.9%` |
+| `rgbd dim=4` (`rgba a=ff`) speed 0 / 5 / 8 | `10.73 / 11.94 / 11.28` | `10.02 / 11.18 / 11.00` | `-6.6 / -6.4 / -2.5%` |
+| `lidar dim=5` speed 0 / 5 / 8 | `9.40 / 8.14 / 7.78` | `8.81 / 7.80 / 7.73` | `-6.3 / -4.2 / -0.6%` |
+| `pos+rgb dim=6` speed 0 / 5 / 8 | `11.89 / 10.88 / 10.27` | `11.17 / 10.42 / 10.18` | `-6.1 / -4.2 / -0.9%` |
+| `raw kdtree dim=3..6` (`14b`) `cl=5` | `4.87 / 5.34 / 6.03 / 6.38` | `4.71 / 5.09 / 5.58 / 5.98` | `-3.3 / -4.7 / -7.5 / -6.3%` |
+| `raw kdtree dim=4` (`32b`) `cl=6 / 5 / 2` | `6.41 / 6.12 / 5.89` | `5.85 / 5.32 / 5.37` | `-8.7 / -13.1 / -8.8%` |
+
+Under Callgrind on Linux, `rgbd` speed 5 `decode_attributes` drops from
+`206,334,998` Ir (`5c9b2404`) to `185,684,664` Ir (`-20.65M` Ir, `-10.0%`).
 
 Verdict: **landed**.

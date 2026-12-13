@@ -36,6 +36,10 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   samples into deferred `DataBuffer` storage, without building an
   intermediate portable `Uint32` attribute unless the attribute's transform
   is skipped.
+- **Faster bit-stream and rANS decoding.** `DirectBitDecoder` bulk-loads
+  32-bit words via slice chunking, `FoldedBit32Decoder` switches to a fixed
+  32-element array, and `AnsDecoder::read_normalize` keeps its buffer offset
+  local with bounds elision.
 
 ## [2.6.0](https://github.com/Filyus/draco-rust/compare/draco-core-v2.5.1...draco-core-v2.6.0) - 2026-12-13
 
