@@ -670,6 +670,159 @@ impl AttributeQuantizationTransform {
         );
         !failed.into_inner()
     }
+
+    fn prepare_dequantizer(
+        &self,
+        target_attribute: &PointAttribute,
+    ) -> Result<(Dequantizer, usize, usize), DracoError> {
+        if target_attribute.data_type() != DataType::Float32 {
+            return Err(DracoError::invalid_parameter(format!(
+                "Dequantization needs a float32 target, got {:?}",
+                target_attribute.data_type()
+            )));
+        }
+
+        if !VALID_QUANTIZATION_BITS.contains(&self.quantization_bits) {
+            return Err(invalid_quantization_bits(self.quantization_bits));
+        }
+
+        // quantization_bits tops out at 30, so this fits in i32 either way;
+        // the u64 shift is kept so a future range change doesn't have to
+        // remember to widen it.
+        let max_quantized_value: i32 = ((1u64 << (self.quantization_bits as u32)) - 1) as i32;
+        let mut dequantizer = Dequantizer::new();
+        if !dequantizer.init(self.range, max_quantized_value) {
+            return Err(DracoError::invalid_parameter(format!(
+                "Dequantizer rejects range {} over {max_quantized_value} steps",
+                self.range
+            )));
+        }
+
+        let num_components = target_attribute.num_components() as usize;
+        if self.min_values.len() < num_components {
+            return Err(DracoError::invalid_parameter(format!(
+                "Quantization parameters cover {} components, attribute has {num_components}",
+                self.min_values.len()
+            )));
+        }
+
+        let Ok(dst_stride) = usize::try_from(target_attribute.byte_stride()) else {
+            return Err(DracoError::general("Negative target byte stride"));
+        };
+
+        Ok((dequantizer, num_components, dst_stride))
+    }
+
+    /// Dequantizes strided `u32` samples produced by the KD-tree decoder
+    /// directly into `target_attribute` without materializing an intermediate
+    /// byte-packed `Uint32` portable attribute.
+    #[cfg(feature = "point_cloud_decode")]
+    pub(crate) fn inverse_transform_strided_u32(
+        &self,
+        decoded: &[u32],
+        total_dimensionality: usize,
+        offset: usize,
+        target_attribute: &mut PointAttribute,
+    ) -> Status {
+        let (dequantizer, num_components, dst_stride) =
+            self.prepare_dequantizer(target_attribute)?;
+
+        let overflow = || DracoError::general("Attribute byte range overflow");
+        let truncated = || DracoError::general("Dequantization source or target data is truncated");
+        let alloc_failed = |_| DracoError::general("Failed to allocate dequantized values");
+
+        let Some(offset_end) = offset.checked_add(num_components) else {
+            return Err(overflow());
+        };
+        if offset_end > total_dimensionality {
+            return Err(truncated());
+        }
+
+        let num_values = target_attribute.size();
+        const COMPONENT_SIZE: usize = std::mem::size_of::<u32>();
+        let Some(tight_stride) = num_components.checked_mul(COMPONENT_SIZE) else {
+            return Err(overflow());
+        };
+        let Some(required_src) = num_values.checked_mul(total_dimensionality) else {
+            return Err(overflow());
+        };
+        let Some(src) = decoded.get(..required_src) else {
+            return Err(truncated());
+        };
+        let Some(required_dst) = num_values.checked_mul(dst_stride) else {
+            return Err(overflow());
+        };
+
+        // The only caller dequantizes into attributes the KD-tree decoder
+        // declared, which store their components tightly (`init_deferred`).
+        // Any other stride is refused before anything is allocated or written,
+        // rather than given a path no attribute in this crate takes.
+        if num_components > 0 && dst_stride != tight_stride {
+            return Err(DracoError::general(format!(
+                "Dequantization target stride {dst_stride} is not the tight {tight_stride}"
+            )));
+        }
+        let tight = num_components > 0;
+        if tight && target_attribute.buffer().data_size() == 0 {
+            let mins = &self.min_values[..num_components];
+            return target_attribute
+                .buffer_mut()
+                .try_fill_with(required_dst, |out| {
+                    if num_components == 3 && total_dimensionality == 3 && offset == 0 {
+                        let [m0, m1, m2] = [mins[0], mins[1], mins[2]];
+                        for &[q0, q1, q2] in src.as_chunks::<3>().0 {
+                            let f0 = dequantizer.dequantize_float(q0 as i32) + m0;
+                            let f1 = dequantizer.dequantize_float(q1 as i32) + m1;
+                            let f2 = dequantizer.dequantize_float(q2 as i32) + m2;
+                            out.extend_from_slice(&f0.to_le_bytes());
+                            out.extend_from_slice(&f1.to_le_bytes());
+                            out.extend_from_slice(&f2.to_le_bytes());
+                        }
+                    } else {
+                        for src_entry in src.chunks_exact(total_dimensionality) {
+                            let src_comp = &src_entry[offset..offset_end];
+                            for (&q, &min_value) in src_comp.iter().zip(mins) {
+                                let val = dequantizer.dequantize_float(q as i32) + min_value;
+                                out.extend_from_slice(&val.to_le_bytes());
+                            }
+                        }
+                    }
+                })
+                .map_err(alloc_failed);
+        }
+
+        if target_attribute.buffer().data_size() < required_dst {
+            target_attribute
+                .buffer_mut()
+                .try_resize(required_dst)
+                .map_err(alloc_failed)?;
+        }
+        if num_components == 0 {
+            return Ok(());
+        }
+
+        let dst_data = target_attribute.buffer_mut().data_mut();
+        if dst_data.len() < required_dst {
+            return Err(truncated());
+        }
+
+        let mins = &self.min_values[..num_components];
+        for (src_entry, dst_entry) in src
+            .chunks_exact(total_dimensionality)
+            .zip(dst_data[..required_dst].chunks_exact_mut(tight_stride))
+        {
+            let src_comp = &src_entry[offset..offset_end];
+            for ((&q, dst_component), &min_value) in src_comp
+                .iter()
+                .zip(dst_entry.as_chunks_mut::<4>().0.iter_mut())
+                .zip(mins)
+            {
+                let val = dequantizer.dequantize_float(q as i32) + min_value;
+                *dst_component = val.to_le_bytes();
+            }
+        }
+        Ok(())
+    }
 }
 
 impl AttributeTransform for AttributeQuantizationTransform {
@@ -743,43 +896,9 @@ impl AttributeTransform for AttributeQuantizationTransform {
         attribute: &PointAttribute,
         target_attribute: &mut PointAttribute,
     ) -> Status {
-        if target_attribute.data_type() != DataType::Float32 {
-            return Err(DracoError::invalid_parameter(format!(
-                "Dequantization needs a float32 target, got {:?}",
-                target_attribute.data_type()
-            )));
-        }
-
-        if !VALID_QUANTIZATION_BITS.contains(&self.quantization_bits) {
-            return Err(invalid_quantization_bits(self.quantization_bits));
-        }
-
-        // quantization_bits tops out at 30, so this fits in i32 either way;
-        // the u64 shift is kept so a future range change doesn't have to
-        // remember to widen it.
-        let max_quantized_value: i32 = ((1u64 << (self.quantization_bits as u32)) - 1) as i32;
-        let mut dequantizer = Dequantizer::new();
-        if !dequantizer.init(self.range, max_quantized_value) {
-            return Err(DracoError::invalid_parameter(format!(
-                "Dequantizer rejects range {} over {max_quantized_value} steps",
-                self.range
-            )));
-        }
-
-        let num_components = target_attribute.num_components() as usize;
-        if self.min_values.len() < num_components {
-            return Err(DracoError::invalid_parameter(format!(
-                "Quantization parameters cover {} components, attribute has {num_components}",
-                self.min_values.len()
-            )));
-        }
+        let (dequantizer, num_components, dst_stride) =
+            self.prepare_dequantizer(target_attribute)?;
         let num_values = target_attribute.size();
-
-        let Ok(dst_stride) = usize::try_from(target_attribute.byte_stride()) else {
-            return Err(DracoError::general(
-                "Negative target byte stride".to_string(),
-            ));
-        };
         let Ok(src_stride) = usize::try_from(attribute.byte_stride()) else {
             return Err(DracoError::general(
                 "Negative source byte stride".to_string(),
@@ -1690,5 +1809,124 @@ mod tests {
         // caller reading them sees what the decoder will produce.
         on_grid(transform.round_trip_component(0, -1.0).unwrap(), 1.0);
         on_grid(transform.round_trip_component(0, 3.0).unwrap(), 2.0);
+    }
+
+    #[cfg(feature = "point_cloud_decode")]
+    #[test]
+    fn inverse_transform_strided_u32_matches_inverse_transform_attribute() {
+        let mut transform = AttributeQuantizationTransform::new();
+        transform
+            .set_parameters(10, &[-2.5, 0.25, 100.0], 12.75)
+            .unwrap();
+
+        let entries: [[u32; 3]; 4] = [
+            [0, 511, 1023],
+            [17, 256, 888],
+            [1023, 0, 42],
+            [333, 777, 128],
+        ];
+
+        // Reference via PointAttribute::inverse_transform_attribute.
+        let mut portable = PointAttribute::new();
+        portable.init(
+            GeometryAttributeType::Position,
+            3,
+            DataType::Uint32,
+            false,
+            entries.len(),
+        );
+        for (i, entry) in entries.iter().enumerate() {
+            for (c, &q) in entry.iter().enumerate() {
+                portable
+                    .buffer_mut()
+                    .write((i * 3 + c) * 4, &q.to_le_bytes());
+            }
+        }
+        let mut expected = PointAttribute::new();
+        expected.init(
+            GeometryAttributeType::Position,
+            3,
+            DataType::Float32,
+            false,
+            entries.len(),
+        );
+        transform
+            .inverse_transform_attribute(&portable, &mut expected)
+            .unwrap();
+
+        // 1. Tight dim=3 offset=0 into deferred (empty) target buffer.
+        let tight_decoded: Vec<u32> = entries.iter().flatten().copied().collect();
+        let mut tight_deferred = PointAttribute::new();
+        tight_deferred
+            .init_deferred(
+                GeometryAttributeType::Position,
+                3,
+                DataType::Float32,
+                false,
+                entries.len(),
+            )
+            .unwrap();
+        transform
+            .inverse_transform_strided_u32(&tight_decoded, 3, 0, &mut tight_deferred)
+            .unwrap();
+        assert_eq!(tight_deferred.buffer().data(), expected.buffer().data());
+
+        // 2. Strided dim=5 offset=2 into pre-sized target buffer.
+        let mut strided_decoded = Vec::with_capacity(entries.len() * 5);
+        for entry in &entries {
+            strided_decoded.extend_from_slice(&[99, 77]);
+            strided_decoded.extend_from_slice(entry);
+        }
+        let mut strided_presized = PointAttribute::new();
+        strided_presized.init(
+            GeometryAttributeType::Position,
+            3,
+            DataType::Float32,
+            false,
+            entries.len(),
+        );
+        transform
+            .inverse_transform_strided_u32(&strided_decoded, 5, 2, &mut strided_presized)
+            .unwrap();
+        assert_eq!(strided_presized.buffer().data(), expected.buffer().data());
+
+        // 3. Strided dim=5 offset=2 into deferred (empty) target buffer.
+        let mut strided_deferred = PointAttribute::new();
+        strided_deferred
+            .init_deferred(
+                GeometryAttributeType::Position,
+                3,
+                DataType::Float32,
+                false,
+                entries.len(),
+            )
+            .unwrap();
+        transform
+            .inverse_transform_strided_u32(&strided_decoded, 5, 2, &mut strided_deferred)
+            .unwrap();
+        assert_eq!(strided_deferred.buffer().data(), expected.buffer().data());
+
+        // 4. Error cases: offset out of range and truncated decoded slice.
+        let mut err_target = PointAttribute::new();
+        err_target
+            .init_deferred(
+                GeometryAttributeType::Position,
+                3,
+                DataType::Float32,
+                false,
+                entries.len(),
+            )
+            .unwrap();
+        assert!(transform
+            .inverse_transform_strided_u32(&strided_decoded, 5, 3, &mut err_target)
+            .is_err());
+        assert!(transform
+            .inverse_transform_strided_u32(
+                &tight_decoded[..tight_decoded.len() - 1],
+                3,
+                0,
+                &mut err_target
+            )
+            .is_err());
     }
 }

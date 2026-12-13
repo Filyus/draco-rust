@@ -31,6 +31,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Division-free binary rABS encoding.** `RAnsBitEncoder::end_encoding`
   replaces per-bit hardware division with a precomputed two-entry Alverson
   reciprocal multiply and `FoldedBit32Encoder` uses a fixed 32-element array.
+- **Direct KD-tree float dequantization.** `KdTreeAttributesDecoder`
+  dequantizes quantized `Float32` attributes directly from decoded `u32`
+  samples into deferred `DataBuffer` storage, without building an
+  intermediate portable `Uint32` attribute unless the attribute's transform
+  is skipped.
 
 ## [2.6.0](https://github.com/Filyus/draco-rust/compare/draco-core-v2.5.1...draco-core-v2.6.0) - 2026-12-13
 

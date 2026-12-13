@@ -19,7 +19,6 @@ use crate::status::{DracoError, Status};
 pub struct KdTreeAttributesDecoder {
     attribute_ids: Vec<i32>,
     skip_attribute_transforms: Vec<GeometryAttributeType>,
-    quantized_portable_attributes: Vec<PointAttribute>,
     attribute_quantization_transforms: Vec<AttributeQuantizationTransform>,
     min_signed_values: Vec<i32>,
     attribute_specs: Vec<AttributeSpec>,
@@ -48,7 +47,6 @@ impl KdTreeAttributesDecoder {
         Self {
             attribute_ids: vec![first_att_id],
             skip_attribute_transforms: Vec::new(),
-            quantized_portable_attributes: Vec::new(),
             attribute_quantization_transforms: Vec::new(),
             min_signed_values: Vec::new(),
             attribute_specs: Vec::new(),
@@ -188,7 +186,6 @@ impl KdTreeAttributesDecoder {
     ) -> Status {
         let num_expected_points = point_cloud.num_points();
         // Don't clear transforms/min_values here as they are decoded separately.
-        self.quantized_portable_attributes.clear();
         self.attribute_specs.clear();
         self.signed_attribute_specs.clear();
         self.cached_decoded = None;
@@ -203,7 +200,6 @@ impl KdTreeAttributesDecoder {
         }
 
         let mut total_dimensionality: usize = 0;
-        let mut float_specs: Vec<(i32, usize, usize)> = Vec::new();
 
         for &att_id in &self.attribute_ids {
             let att = point_cloud.try_attribute(att_id)?;
@@ -226,9 +222,7 @@ impl KdTreeAttributesDecoder {
                     self.min_signed_values
                         .resize(self.min_signed_values.len() + num_components, 0);
                 }
-                DataType::Float32 => {
-                    float_specs.push((att_id, total_dimensionality, num_components));
-                }
+                DataType::Float32 => {}
                 other => {
                     return Err(DracoError::unsupported_feature(format!(
                         "The KD-tree coder does not carry {other:?} attributes"
@@ -273,34 +267,7 @@ impl KdTreeAttributesDecoder {
             )));
         }
 
-        self.take_attribute_buffers(point_cloud, decoded.len())?;
-
-        // Fill non-float attributes directly, and create portable attributes for float.
-        for (att_id, offset, num_components) in float_specs {
-            let att = point_cloud.try_attribute(att_id)?;
-            let mut portable = PointAttribute::default();
-            portable.try_init(
-                att.attribute_type(),
-                att.num_components(),
-                DataType::Uint32,
-                false,
-                num_expected_points,
-            )?;
-            portable.set_identity_mapping();
-
-            write_u32_components_from_decoded(
-                &decoded,
-                total_dimensionality,
-                offset,
-                num_components,
-                num_expected_points,
-                &mut portable,
-                DataType::Uint32,
-            )
-            .map_err(|err| err.context(format!("Portable copy of attribute {att_id}")))?;
-
-            self.quantized_portable_attributes.push(portable);
-        }
+        self.take_attribute_buffers(point_cloud, decoded.len(), false)?;
 
         for spec in &self.attribute_specs {
             if matches!(
@@ -322,10 +289,9 @@ impl KdTreeAttributesDecoder {
             }
         }
 
-        // Store decoded stream for later transforms.
-        // We keep it by re-decoding into attributes as needed using stored offsets.
-        // (For now we stash it into a hidden field by reconstructing on demand is expensive,
-        // so we compute signed values later by reading from decoded slice again.)
+        // The decoded values are kept whole until the transforms run:
+        // `transform_attributes_to_original_format` reads each `Float32`
+        // attribute's columns straight out of them and drops them afterwards.
         self.cached_decoded = Some(CachedDecoded {
             decoded,
             total_dimensionality,
@@ -334,21 +300,27 @@ impl KdTreeAttributesDecoder {
         Ok(())
     }
 
-    /// Sizes every attribute's buffer for its declared points.
+    /// Sizes attribute buffers for their declared points.
     ///
     /// Taken once the KD-tree has produced the values rather than when the
     /// attributes were declared: `decoded_values` exist by then and their
     /// count has been checked against the declared one, so this is memory
-    /// backed by data instead of by a header. The fills write at computed
-    /// offsets and need the room in one piece, which is why the values are not
-    /// pushed instead.
+    /// backed by data instead of by a header. Fills that write at computed
+    /// offsets need the room in one piece, and take it here fallibly. With
+    /// `size_float` false, `Float32` attributes stay deferred: direct
+    /// dequantization in `transform_attributes_to_original_format` fills them
+    /// sequentially and sizes them itself.
     fn take_attribute_buffers(
         &self,
         point_cloud: &mut PointCloud,
         decoded_values: usize,
+        size_float: bool,
     ) -> Status {
         for &att_id in &self.attribute_ids {
             let att = point_cloud.try_attribute_mut(att_id)?;
+            if !size_float && att.data_type() == DataType::Float32 {
+                continue;
+            }
             let stride = usize::try_from(att.byte_stride()).map_err(|_| {
                 DracoError::general(format!("Attribute {att_id} has a negative byte stride"))
             })?;
@@ -463,7 +435,7 @@ impl KdTreeAttributesDecoder {
                 decoder.num_decoded_points()
             )));
         }
-        self.take_attribute_buffers(point_cloud, decoded.len())?;
+        self.take_attribute_buffers(point_cloud, decoded.len(), true)?;
 
         // Each value is written as the low bytes of its 32 bits, whatever the
         // attribute's type, as upstream's output iterator copies them.
@@ -581,8 +553,6 @@ impl KdTreeAttributesDecoder {
             }
             decoded
         };
-        self.take_attribute_buffers(point_cloud, decoded.len())?;
-
         // Upstream's `DequantizePoints3`: the values are offset by the largest
         // quantized value to make them unsigned, and share one step for all
         // three axes. The subtraction wraps in `uint32_t` and is then read as
@@ -624,6 +594,7 @@ impl KdTreeAttributesDecoder {
             return Ok(());
         }
 
+        self.take_attribute_buffers(point_cloud, decoded.len(), true)?;
         let att = point_cloud.try_attribute_mut(att_id)?;
         let stride = att.byte_stride() as usize;
         for (point, row) in decoded.as_chunks::<3>().0.iter().enumerate() {
@@ -700,7 +671,7 @@ impl KdTreeAttributesDecoder {
 
         // Floats.
         let mut float_attr_index = 0usize;
-        for &att_id in &self.attribute_ids {
+        for (spec_index, &att_id) in self.attribute_ids.iter().enumerate() {
             let attribute = point_cloud.try_attribute(att_id)?;
             let dt = attribute.data_type();
             if dt == DataType::Float32 {
@@ -712,33 +683,47 @@ impl KdTreeAttributesDecoder {
                             "Attribute {att_id} has no quantization parameters at index {float_attr_index}"
                         ))
                     })?;
+                let spec = self.attribute_specs.get(spec_index).ok_or_else(|| {
+                    DracoError::general(format!(
+                        "Attribute {att_id} has no decoded layout specification"
+                    ))
+                })?;
                 if self
                     .skip_attribute_transforms
                     .contains(&attribute.attribute_type())
                 {
                     let mut transform_data = AttributeTransformData::new();
                     transform.copy_to_attribute_transform_data(&mut transform_data);
-                    let portable = self
-                        .quantized_portable_attributes
-                        .get_mut(float_attr_index)
-                        .ok_or_else(|| {
-                            DracoError::general(format!(
-                                "Attribute {att_id} has no portable copy at index {float_attr_index}"
-                            ))
-                        })?;
+                    let num_points = attribute.size();
+                    let mut portable = PointAttribute::default();
+                    portable.try_init(
+                        attribute.attribute_type(),
+                        attribute.num_components(),
+                        DataType::Uint32,
+                        false,
+                        num_points,
+                    )?;
+                    portable.set_identity_mapping();
+                    write_u32_components_from_decoded(
+                        &cached.decoded,
+                        cached.total_dimensionality,
+                        spec.offset,
+                        spec.num_components,
+                        num_points,
+                        &mut portable,
+                        DataType::Uint32,
+                    )
+                    .map_err(|err| err.context(format!("Portable copy of attribute {att_id}")))?;
                     let target = point_cloud.try_attribute_mut(att_id)?;
-                    target.set_transformed_values(std::mem::take(portable), transform_data);
+                    target.set_transformed_values(portable, transform_data);
                 } else {
-                    let portable = self
-                        .quantized_portable_attributes
-                        .get(float_attr_index)
-                        .ok_or_else(|| {
-                            DracoError::general(format!(
-                                "Attribute {att_id} has no portable copy at index {float_attr_index}"
-                            ))
-                        })?;
                     let target = point_cloud.try_attribute_mut(att_id)?;
-                    transform.inverse_transform_attribute(portable, target)?;
+                    transform.inverse_transform_strided_u32(
+                        &cached.decoded,
+                        cached.total_dimensionality,
+                        spec.offset,
+                        target,
+                    )?;
                 }
 
                 float_attr_index += 1;
