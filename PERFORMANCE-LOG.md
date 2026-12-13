@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-115 rounds: 73 landed, 18 diagnostic, 14 null, 8 retracted, 2 rejected.
+116 rounds: 74 landed, 18 diagnostic, 14 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -155,6 +155,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [KD-Tree: Constant-Bit Skip, dim 3–6 Specialization, And IterMut Partition](#kd-tree-constant-bit-skip-dim-36-specialization-and-itermut-partition) | landed | `cl=6 dim=4–6 -25% to -50% encode, IterMut partition -5–8% dim=3, byte-identical` |
 | [DirectBitEncoder u64 Buffer And KD-Tree Identity Attribute Packing](#directbitencoder-u64-buffer-and-kd-tree-identity-attribute-packing) | landed | `-29–33% DirectBitEncoder Ir, -781.3 KiB point_ids allocs at 200k points` |
 | [DirectBitDecoder u64 Window And KD-Tree Unpacking](#directbitdecoder-u64-window-and-kd-tree-unpacking) | landed | `-4.7–12.0% KD-tree decode, 222.5M -> 214.4M Ir; RGB-D consumer benchmark -18.4% end-to-end vs 2.6.0` |
+| [Reciprocal rABS Bit Write And Fixed FoldedBit32Encoder](#reciprocal-rabs-bit-write-and-fixed-foldedbit32encoder) | landed | `-1.0–5.6% KD-tree encode wall-clock time across dim 3..6, byte-identical` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6524,5 +6525,52 @@ RGB-D consumer harness on CPU 0 (200k points, byte-identical FNV-1a outputs,
 (`-18.4%`), `lidar_200k_kdtree_12b` `22.44 -> 20.28 ms` (`-9.6%`), and
 `xyz_200k_kdtree_12b` `19.21 -> 17.91 ms` (`-6.8%`), with 3 fewer allocations
 (`-781.3 KiB`).
+
+Verdict: **landed**.
+
+## Reciprocal rABS Bit Write And Fixed FoldedBit32Encoder
+
+2026-12-13, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
+codegen unit, pinned to logical CPU 0) and Ubuntu WSL Callgrind (`Ir`). Safe
+Rust (`unsafe_code = "forbid"` in `draco-core`). Measured over `a6290318`.
+
+Two changes across `crates/draco-core/src/rans_bit_encoder.rs` and
+`crates/draco-core/src/folded_bit32_coder.rs`:
+
+1. **Alverson reciprocal step in `RAnsBitEncoder::end_encoding`.** Replaces
+   the per-bit `self.state / l_s` hardware division on the rABS state's
+   dependency chain with a two-entry `[RabsStep; 2]` lookup (`bit == 0` /
+   `bit == 1`) precomputed once for `zero_prob in 1..=255` and
+   `256 - zero_prob`, keeping `state` in a local register and reserving
+   `AnsCoder` buffer capacity up front (`self.bits.len() * 4 + 8`). Verified
+   bit-for-bit against `AnsCoder::rabs_desc_write` for every `p0 in 1..=255`
+   across the state window (its edges, both sides of the renormalization
+   bound, and a stride of 1021 through the rest).
+2. **Fixed `[RAnsBitEncoder; 32]` array in `FoldedBit32Encoder`.** Replaces the
+   heap `Vec<RAnsBitEncoder>` with `Box<[RAnsBitEncoder; 32]>` and slices
+   `..nbits as usize` once per call instead of indexing per bit.
+
+Also tested and rejected (`null` / `rejected`, not kept): an `active_count ==
+1` O(1) early return inside `best_axis_fixed` (`dynamic_integer_points_kd_tree.rs`)
+added `+9.6M` Ir on `rgbd` speed 0 (`429.6M -> 439.2M`) and `+10.6M` Ir on
+`lidar` speed 0 (`317.8M -> 328.5M`) because nodes with `size >= 64` rarely
+have one active axis while the extra checks disturbed loop unrolling.
+
+200,000-point synthetic clouds (CPU 0 medians; FNV-1a outputs match `a6290318`
+on every configuration):
+
+| Case | `a6290318` (enc ms) | This commit (enc ms) | Change |
+| --- | ---: | ---: | ---: |
+| `xyz dim=3` speed 0 / 5 / 8 | `19.13 / 15.87 / 15.06` | `18.48 / 15.06 / 14.22` | `-3.4 / -5.1 / -5.6%` |
+| `lidar dim=4` speed 0 / 5 / 8 | `20.08 / 16.04 / 15.46` | `19.88 / 15.63 / 15.19` | `-1.0 / -2.6 / -1.7%` |
+| `rgbd dim=4` (`rgba a=ff`) speed 0 / 5 / 8 | `26.14 / 26.12 / 24.34` | `25.23 / 24.93 / 23.23` | `-3.5 / -4.6 / -4.6%` |
+| `lidar dim=5` speed 0 / 5 / 8 | `21.41 / 18.07 / 17.37` | `20.92 / 17.40 / 16.77` | `-2.3 / -3.7 / -3.5%` |
+| `pos+rgb dim=6` speed 0 / 5 / 8 | `25.86 / 21.25 / 20.33` | `25.19 / 20.49 / 19.61` | `-2.6 / -3.6 / -3.5%` |
+| `raw kdtree dim=3..6` `cl=6` | `18.34 / 19.75 / 20.66 / 21.54` | `18.01 / 19.36 / 20.19 / 21.11` | `-1.8 / -2.0 / -2.3 / -2.0%` |
+| `raw kdtree dim=3..6` `cl=5` | `16.79 / 17.77 / 18.27 / 19.09` | `16.42 / 17.32 / 17.90 / 18.88` | `-2.2 / -2.5 / -2.0 / -1.1%` |
+
+Callgrind `Ir` is nearly flat (`rgbd` speed 5 `328.9M -> 325.9M`, `lidar`
+speed 5 `241.8M -> 247.8M`) because `div` counts as one instruction while
+costing serialized latency on real x86-64 hardware.
 
 Verdict: **landed**.
