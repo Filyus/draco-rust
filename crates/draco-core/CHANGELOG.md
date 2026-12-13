@@ -45,6 +45,10 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `PointDVector` buffer without intermediate portable `Uint32` allocations,
   packs dense identity `Uint8`/`Uint16`/`Uint32` attributes from slice
   chunks, and computes the tree bit length with a bitwise-OR reduction.
+- **Batched KD-tree leaf bit coding and bulk bit-buffer flush.** Pack and
+  unpack 1..=32-bit KD-tree leaf remainders for `dim = 3..=6` in a single
+  bit-stream window per point, and flush `DirectBitEncoder` words to the
+  output in one copy.
 
 ### Changed
 

@@ -232,6 +232,22 @@ impl EncoderBuffer {
         self.buffer.extend_from_slice(&val.to_le_bytes());
     }
 
+    /// Appends a slice of `u32` values in little-endian byte order.
+    #[cfg(feature = "encoder")]
+    pub(crate) fn encode_u32_slice(&mut self, words: &[u32]) {
+        #[cfg(target_endian = "little")]
+        {
+            self.buffer.extend_from_slice(bytemuck::cast_slice(words));
+        }
+        #[cfg(not(target_endian = "little"))]
+        {
+            self.buffer.reserve(words.len() * 4);
+            for &word in words {
+                self.buffer.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+    }
+
     /// Appends a little-endian `u64`.
     pub fn encode_u64(&mut self, val: u64) {
         self.buffer.extend_from_slice(&val.to_le_bytes());
