@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-116 rounds: 74 landed, 18 diagnostic, 14 null, 8 retracted, 2 rejected.
+117 rounds: 75 landed, 18 diagnostic, 14 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -156,6 +156,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [DirectBitEncoder u64 Buffer And KD-Tree Identity Attribute Packing](#directbitencoder-u64-buffer-and-kd-tree-identity-attribute-packing) | landed | `-29–33% DirectBitEncoder Ir, -781.3 KiB point_ids allocs at 200k points` |
 | [DirectBitDecoder u64 Window And KD-Tree Unpacking](#directbitdecoder-u64-window-and-kd-tree-unpacking) | landed | `-4.7–12.0% KD-tree decode, 222.5M -> 214.4M Ir; RGB-D consumer benchmark -18.4% end-to-end vs 2.6.0` |
 | [Reciprocal rABS Bit Write And Fixed FoldedBit32Encoder](#reciprocal-rabs-bit-write-and-fixed-foldedbit32encoder) | landed | `-1.0–5.6% KD-tree encode wall-clock time across dim 3..6, byte-identical` |
+| [Direct KD-Tree Float32 Dequantization](#direct-kd-tree-float32-dequantization) | landed | `-2.3–7.2% KD-tree decode wall-clock time, 214.4M -> 206.3M Ir` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6572,5 +6573,45 @@ on every configuration):
 Callgrind `Ir` is nearly flat (`rgbd` speed 5 `328.9M -> 325.9M`, `lidar`
 speed 5 `241.8M -> 247.8M`) because `div` counts as one instruction while
 costing serialized latency on real x86-64 hardware.
+
+Verdict: **landed**.
+
+## Direct KD-Tree Float32 Dequantization
+
+2026-12-13, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
+codegen unit, pinned to logical CPU 0). Safe Rust (`unsafe_code = "forbid"` in
+`draco-core`). Measured over baseline `1a0acec1`.
+
+Changes across `crates/draco-core/src/attribute_quantization_transform.rs` and
+`crates/draco-core/src/kd_tree_attributes_decoder.rs`:
+
+1. **Direct strided dequantizer (`inverse_transform_strided_u32`).** Dequantizes
+   interleaved `[u32; total_dimensionality]` samples produced by the KD-tree
+   decoder straight into the `Float32` target attribute via
+   `DataBuffer::try_fill_with`, avoiding the intermediate 2.4 MB `Uint32`
+   portable `PointAttribute` allocation and zero-fill per quantized float
+   attribute, with an unrolled `num_components == 3 && total_dimensionality == 3 && offset == 0`
+   fast path and a fallback for presized targets; a target whose stride is
+   not the tight one is refused.
+2. **Deferred allocation in `KdTreeAttributesDecoder`.** Removed the
+   `quantized_portable_attributes` buffer, skipped pre-resizing `Float32`
+   output attributes in `take_attribute_buffers` on the 2.3+ path (the
+   pre-2.3 paths still size them fallibly before writing), and constructed a portable
+   `Uint32` attribute lazily only when `set_skip_attribute_transform` is active.
+
+200,000-point synthetic clouds (CPU 0 medians; decoded FNV-1a hashes match
+`1a0acec1` on every configuration):
+
+| Case | `1a0acec1` (dec ms) | This commit (dec ms) | Change |
+| --- | ---: | ---: | ---: |
+| `xyz dim=3` speed 0 / 5 / 8 | `9.08 / 8.68 / 8.15` | `8.56 / 8.27 / 7.84` | `-5.7 / -4.7 / -3.8%` |
+| `lidar dim=4` speed 0 / 5 / 8 | `8.81 / 7.43 / 7.21` | `8.34 / 6.90 / 6.69` | `-5.3 / -7.1 / -7.2%` |
+| `rgbd dim=4` (`rgba a=ff`) speed 0 / 5 / 8 | `11.25 / 12.47 / 11.93` | `10.62 / 11.91 / 11.35` | `-5.6 / -4.5 / -4.9%` |
+| `lidar dim=5` speed 0 / 5 / 8 | `9.89 / 8.66 / 8.31` | `9.40 / 8.08 / 7.89` | `-5.0 / -6.7 / -5.1%` |
+| `pos+rgb dim=6` speed 0 / 5 / 8 | `12.23 / 11.11 / 10.74` | `11.79 / 10.86 / 10.43` | `-3.6 / -2.3 / -2.9%` |
+
+Under Callgrind on Linux, `rgbd` speed 5 decode drops from `214,399,495` Ir
+(`a6290318`) to `206,336,261` Ir (`-8.06M` Ir, `-3.8%`), eliminating
+`write_u32_components_from_decoded` from the quantized float path.
 
 Verdict: **landed**.
