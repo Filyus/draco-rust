@@ -71,20 +71,99 @@ fn increment_mod(v: u32, m: u32) -> u32 {
     }
 }
 
-fn partition_dim3_axis<const AXIS: usize>(mut pts: &mut [[u32; 3]], value: u32) -> usize {
-    let mut left = 0;
-    while let Some(front) = pts.iter().position(|p| p[AXIS] >= value) {
-        left += front;
-        pts = &mut pts[front..];
-        let Some(rel_back) = pts[1..].iter().rposition(|p| p[AXIS] < value) else {
-            return left;
-        };
-        let back = rel_back + 1;
-        pts.swap(0, back);
-        left += 1;
-        pts = &mut pts[1..back];
+/// Evaluates `$body` with `$D` bound to the runtime dimension `$dim` as a
+/// `const usize` when it is one of the specialized 3..=6, and `$fallback`
+/// otherwise. Picking a const-generic instance takes a `match` on the runtime
+/// value; this keeps the list of specialized dimensions in one place.
+macro_rules! with_fixed_dim {
+    ($dim:expr, |$D:ident| $body:expr, _ => $fallback:expr $(,)?) => {
+        match $dim {
+            3 => {
+                const $D: usize = 3;
+                $body
+            }
+            4 => {
+                const $D: usize = 4;
+                $body
+            }
+            5 => {
+                const $D: usize = 5;
+                $body
+            }
+            6 => {
+                const $D: usize = 6;
+                $body
+            }
+            _ => $fallback,
+        }
+    };
+}
+
+/// [`PointDVector::partition`] for a dimension known at compile time. The
+/// axis is made a constant too, so the scan reads one fixed column of each
+/// point.
+#[inline(always)]
+fn partition_fixed<const DIM: usize>(pts: &mut [[u32; DIM]], axis: usize, value: u32) -> usize {
+    const { assert!(DIM <= 6) };
+    match axis {
+        0 => partition_fixed_axis::<DIM, 0>(pts, value),
+        1 => partition_fixed_axis::<DIM, 1>(pts, value),
+        2 => partition_fixed_axis::<DIM, 2>(pts, value),
+        3 if DIM > 3 => partition_fixed_axis::<DIM, 3>(pts, value),
+        4 if DIM > 4 => partition_fixed_axis::<DIM, 4>(pts, value),
+        5 if DIM > 5 => partition_fixed_axis::<DIM, 5>(pts, value),
+        _ => panic!("axis {axis} out of range for dimension {DIM}"),
     }
-    left + pts.len()
+}
+
+fn partition_fixed_axis<const DIM: usize, const AXIS: usize>(
+    pts: &mut [[u32; DIM]],
+    value: u32,
+) -> usize {
+    let mut left = 0;
+    let mut it = pts.iter_mut();
+    while let Some(front_item) = it.next() {
+        if front_item[AXIS] >= value {
+            loop {
+                let Some(back_item) = it.next_back() else {
+                    return left;
+                };
+                if back_item[AXIS] < value {
+                    std::mem::swap(front_item, back_item);
+                    left += 1;
+                    break;
+                }
+            }
+        } else {
+            left += 1;
+        }
+    }
+    left
+}
+
+#[cfg(feature = "encoder")]
+fn count_splits_fixed<const DIM: usize>(pts: &[[u32; DIM]], splits: [u32; DIM]) -> [u32; DIM] {
+    let mut counts = [0u32; DIM];
+    for p in pts {
+        for i in 0..DIM {
+            counts[i] += u32::from(p[i] < splits[i]);
+        }
+    }
+    counts
+}
+
+#[cfg(feature = "encoder")]
+fn compute_masks_fixed<const DIM: usize>(data: &[u32], axis_or: &mut [u32], axis_and: &mut [u32]) {
+    let mut or_acc = [0u32; DIM];
+    let mut and_acc = [u32::MAX; DIM];
+    for p in data.as_chunks::<DIM>().0 {
+        for i in 0..DIM {
+            or_acc[i] |= p[i];
+            and_acc[i] &= p[i];
+        }
+    }
+    axis_or[..DIM].copy_from_slice(&or_acc);
+    axis_and[..DIM].copy_from_slice(&and_acc);
 }
 
 #[derive(Clone)]
@@ -129,21 +208,14 @@ impl PointDVector {
         &mut self.data
     }
 
-    /// Exchanges two points, all components at once.
-    ///
-    /// One split proves the two runs disjoint and both in range; the
-    /// component-at-a-time form re-proved both ends on every component, which
-    /// on the partition below is the single most executed thing in a KD-tree
-    /// encode.
+    /// Exchanges two points, all components at once: one split proves the
+    /// two runs disjoint and both in range, where a swap per component would
+    /// check both ends on every component.
     pub fn swap_points(&mut self, a: usize, b: usize) {
         if a == b {
             return;
         }
         let dim = self.dimension;
-        if dim == 3 {
-            self.data.as_chunks_mut::<3>().0.swap(a, b);
-            return;
-        }
         let (lo, hi) = if a < b { (a, b) } else { (b, a) };
         let (head, tail) = self.data.split_at_mut(hi * dim);
         head[lo * dim..][..dim].swap_with_slice(&mut tail[..dim]);
@@ -168,16 +240,14 @@ impl PointDVector {
     /// column entry is one, on the comparison this loop executes more often
     /// than anything else in a KD-tree encode.
     pub fn partition(&mut self, begin: usize, end: usize, axis: usize, value: u32) -> usize {
-        if self.dimension == 3 {
-            let pts = &mut self.data.as_chunks_mut::<3>().0[begin..end];
-            let offset = match axis {
-                0 => partition_dim3_axis::<0>(pts, value),
-                1 => partition_dim3_axis::<1>(pts, value),
-                2 => partition_dim3_axis::<2>(pts, value),
-                _ => panic!("axis {axis} out of range for dimension 3"),
-            };
-            return begin + offset;
-        }
+        with_fixed_dim!(
+            self.dimension,
+            |D| {
+                let pts = &mut self.data.as_chunks_mut::<D>().0[begin..end];
+                return begin + partition_fixed::<D>(pts, axis, value);
+            },
+            _ => {}
+        );
         let stride = self.dimension;
         let mut first = begin;
         let mut last = end;
@@ -249,7 +319,9 @@ pub struct DynamicIntegerPointsKdTreeEncoder {
     deviations: Vec<u32>,
     num_remaining_bits: Vec<u32>,
     splits: Vec<u32>,
-    axes: Vec<u32>,
+    axis_or: Vec<u32>,
+    axis_and: Vec<u32>,
+    all_fit_in_bit_length: bool,
     /// The node being encoded: its base, then its levels, `dimension` each.
     row: Vec<u32>,
     undo: Vec<SplitUndo>,
@@ -271,14 +343,21 @@ impl DynamicIntegerPointsKdTreeEncoder {
             _ => unreachable!(),
         };
 
+        let scratch_len = if (3..=6).contains(&dimension) {
+            0
+        } else {
+            dimension as usize
+        };
         Self {
             compression_level,
             bit_length: 0,
             dimension,
-            deviations: vec![0; dimension as usize],
-            num_remaining_bits: vec![0; dimension as usize],
-            splits: vec![0; dimension as usize],
-            axes: vec![0; dimension as usize],
+            deviations: vec![0; scratch_len],
+            num_remaining_bits: vec![0; scratch_len],
+            splits: vec![0; scratch_len],
+            axis_or: vec![u32::MAX; dimension as usize],
+            axis_and: vec![0; dimension as usize],
+            all_fit_in_bit_length: false,
             row: Vec::new(),
             undo: Vec::new(),
             numbers_encoder,
@@ -286,6 +365,38 @@ impl DynamicIntegerPointsKdTreeEncoder {
             axis_encoder: DirectBitEncoder::new(),
             half_encoder: DirectBitEncoder::new(),
         }
+    }
+
+    fn compute_axis_masks(&mut self, points: &PointDVector, bit_length: u32) {
+        let dim = self.dimension as usize;
+        self.axis_or.fill(0);
+        self.axis_and.fill(u32::MAX);
+        if dim == 0 || points.num_points() == 0 {
+            self.all_fit_in_bit_length = true;
+            return;
+        }
+        with_fixed_dim!(
+            dim,
+            |D| compute_masks_fixed::<D>(points.as_slice(), &mut self.axis_or, &mut self.axis_and),
+            _ => {
+                for point in points.as_slice().chunks_exact(dim) {
+                    for i in 0..dim {
+                        let v = point[i];
+                        self.axis_or[i] |= v;
+                        self.axis_and[i] &= v;
+                    }
+                }
+            }
+        );
+        let high_bits_mask = if bit_length < 32 {
+            !((1u32 << bit_length) - 1)
+        } else {
+            0
+        };
+        self.all_fit_in_bit_length = self
+            .axis_or
+            .iter()
+            .all(|&mask| (mask & high_bits_mask) == 0);
     }
 
     pub fn encode_points(
@@ -301,6 +412,8 @@ impl DynamicIntegerPointsKdTreeEncoder {
             return;
         }
 
+        self.compute_axis_masks(points, bit_length);
+
         self.numbers_encoder.start_encoding();
         self.remaining_bits_encoder.start_encoding();
         self.axis_encoder.start_encoding();
@@ -312,6 +425,78 @@ impl DynamicIntegerPointsKdTreeEncoder {
         self.remaining_bits_encoder.end_encoding(buffer);
         self.axis_encoder.end_encoding(buffer);
         self.half_encoder.end_encoding(buffer);
+    }
+
+    fn best_axis_fixed<const DIM: usize>(
+        &self,
+        points: &PointDVector,
+        begin: usize,
+        end: usize,
+        old_base: &[u32],
+        levels: &[u32],
+    ) -> u32 {
+        let size = (end - begin) as u32;
+        let mut rem = [0u32; DIM];
+        let mut split = [0u32; DIM];
+        let mut is_const = [false; DIM];
+        let mut any_remaining = false;
+        let mut first_const: Option<usize> = None;
+
+        for i in 0..DIM {
+            let r = self.bit_length - levels[i];
+            rem[i] = r;
+            if r > 0 {
+                any_remaining = true;
+                let bit = 1u32 << (r - 1);
+                let cb = self.all_fit_in_bit_length
+                    && ((self.axis_or[i] & bit) == 0 || (self.axis_and[i] & bit) != 0);
+                is_const[i] = cb;
+                if cb && first_const.is_none() {
+                    first_const = Some(i);
+                }
+                split[i] = old_base[i] + bit;
+            }
+        }
+
+        if !any_remaining || first_const == Some(0) {
+            return 0;
+        }
+
+        let pts = &points.as_slice().as_chunks::<DIM>().0[begin..end];
+        let counts = if first_const == Some(1) {
+            if rem[0] == 0 {
+                return 1;
+            }
+            let s0 = split[0];
+            let mut c0 = 0u32;
+            for p in pts {
+                c0 += u32::from(p[0] < s0);
+            }
+            let mut arr = [0u32; DIM];
+            arr[0] = c0;
+            arr
+        } else {
+            count_splits_fixed::<DIM>(pts, split)
+        };
+
+        let limit = first_const.map_or(DIM, |fc| fc + 1);
+        let mut max_value = 0u32;
+        let mut best_axis = 0u32;
+        for i in 0..limit {
+            if rem[i] != 0 {
+                let dev = if is_const[i] {
+                    size
+                } else {
+                    let cnt = counts[i];
+                    cnt.max(size - cnt)
+                };
+                if dev > max_value {
+                    max_value = dev;
+                    best_axis = i as u32;
+                }
+            }
+        }
+        best_axis
     }
 
     fn get_and_encode_axis(
@@ -330,112 +515,81 @@ impl DynamicIntegerPointsKdTreeEncoder {
         let size = (end - begin) as u32;
         debug_assert!(size != 0);
 
-        let mut best_axis = 0u32;
         if size < 64 {
+            let mut best_axis = 0u32;
             for axis in 1..self.dimension {
                 if levels[best_axis as usize] > levels[axis as usize] {
                     best_axis = axis;
                 }
             }
-        } else if self.dimension == 3 {
-            let rem = [
-                self.bit_length - levels[0],
-                self.bit_length - levels[1],
-                self.bit_length - levels[2],
-            ];
-            let split = [
-                if rem[0] > 0 {
-                    old_base[0] + (1u32 << (rem[0] - 1))
-                } else {
-                    0
-                },
-                if rem[1] > 0 {
-                    old_base[1] + (1u32 << (rem[1] - 1))
-                } else {
-                    0
-                },
-                if rem[2] > 0 {
-                    old_base[2] + (1u32 << (rem[2] - 1))
-                } else {
-                    0
-                },
-            ];
-            let mut c0 = 0u32;
-            let mut c1 = 0u32;
-            let mut c2 = 0u32;
-            if (rem[0] | rem[1] | rem[2]) != 0 {
-                for &[x, y, z] in &points.as_slice().as_chunks::<3>().0[begin..end] {
-                    c0 += u32::from(x < split[0]);
-                    c1 += u32::from(y < split[1]);
-                    c2 += u32::from(z < split[2]);
-                }
-            }
-            let counts = [c0, c1, c2];
-            let mut max_value = 0u32;
-            best_axis = 0;
-            for i in 0..3 {
-                let dev = if rem[i] > 0 {
-                    let cnt = counts[i];
-                    cnt.max(size - cnt)
-                } else {
-                    0
-                };
-                self.num_remaining_bits[i] = rem[i];
-                self.deviations[i] = dev;
-                if rem[i] != 0 && dev > max_value {
-                    max_value = dev;
-                    best_axis = i as u32;
-                }
-            }
-            self.axis_encoder
-                .encode_least_significant_bits32(4, best_axis);
-        } else {
-            let dim = self.dimension as usize;
-            let mut any_remaining = false;
-            for i in 0..dim {
-                self.deviations[i] = 0;
-                let rem = self.bit_length - levels[i];
-                self.num_remaining_bits[i] = rem;
-                if rem > 0 {
-                    self.splits[i] = old_base[i] + (1u32 << (rem - 1));
-                    any_remaining = true;
-                } else {
-                    self.splits[i] = 0;
-                }
-            }
-            if any_remaining && dim > 0 {
-                let slice = &points.as_slice()[begin * dim..end * dim];
-                for point in slice.chunks_exact(dim) {
-                    for ((&coord, &split), cnt) in point
-                        .iter()
-                        .zip(self.splits.iter())
-                        .zip(self.deviations.iter_mut())
-                    {
-                        *cnt += u32::from(coord < split);
-                    }
-                }
-                for i in 0..dim {
-                    if self.num_remaining_bits[i] > 0 {
-                        let cnt = self.deviations[i];
-                        self.deviations[i] = cnt.max(size - cnt);
-                    } else {
-                        self.deviations[i] = 0;
-                    }
-                }
-            }
-
-            let mut max_value = 0u32;
-            best_axis = 0;
-            for i in 0..dim {
-                if self.num_remaining_bits[i] != 0 && self.deviations[i] > max_value {
-                    max_value = self.deviations[i];
-                    best_axis = i as u32;
-                }
-            }
-            self.axis_encoder
-                .encode_least_significant_bits32(4, best_axis);
+            return best_axis;
         }
 
+        let best_axis = match self.dimension {
+            3 => self.best_axis_fixed::<3>(points, begin, end, old_base, levels),
+            4 => self.best_axis_fixed::<4>(points, begin, end, old_base, levels),
+            5 => self.best_axis_fixed::<5>(points, begin, end, old_base, levels),
+            6 => self.best_axis_fixed::<6>(points, begin, end, old_base, levels),
+            _ => {
+                let dim = self.dimension as usize;
+                let mut any_remaining = false;
+                let mut first_const: Option<usize> = None;
+                for i in 0..dim {
+                    self.deviations[i] = 0;
+                    let rem = self.bit_length - levels[i];
+                    self.num_remaining_bits[i] = rem;
+                    if rem > 0 {
+                        let bit = 1u32 << (rem - 1);
+                        let cb = self.all_fit_in_bit_length
+                            && ((self.axis_or[i] & bit) == 0 || (self.axis_and[i] & bit) != 0);
+                        if cb && first_const.is_none() {
+                            first_const = Some(i);
+                        }
+                        self.splits[i] = old_base[i] + bit;
+                        any_remaining = true;
+                    } else {
+                        self.splits[i] = 0;
+                    }
+                }
+                if !any_remaining || first_const == Some(0) {
+                    0
+                } else {
+                    if dim > 0 {
+                        let slice = &points.as_slice()[begin * dim..end * dim];
+                        for point in slice.chunks_exact(dim) {
+                            for ((&coord, &split), cnt) in point
+                                .iter()
+                                .zip(self.splits.iter())
+                                .zip(self.deviations.iter_mut())
+                            {
+                                *cnt += u32::from(coord < split);
+                            }
+                        }
+                        for i in 0..dim {
+                            if self.num_remaining_bits[i] > 0 {
+                                let cnt = self.deviations[i];
+                                self.deviations[i] = cnt.max(size - cnt);
+                            } else {
+                                self.deviations[i] = 0;
+                            }
+                        }
+                    }
+
+                    let mut max_value = 0u32;
+                    let mut best = 0u32;
+                    for i in 0..dim {
+                        if self.num_remaining_bits[i] != 0 && self.deviations[i] > max_value {
+                            max_value = self.deviations[i];
+                            best = i as u32;
+                        }
+                    }
+                    best
+                }
+            }
+        };
+
+        self.axis_encoder
+            .encode_least_significant_bits32(4, best_axis);
         best_axis
     }
 
@@ -524,19 +678,14 @@ impl DynamicIntegerPointsKdTreeEncoder {
             }
 
             if num_remaining_points <= 2 {
-                self.axes[0] = axis;
-                for i in 1..self.dimension as usize {
-                    self.axes[i] = increment_mod(self.axes[i - 1], self.dimension);
-                }
+                let axis_start = axis as usize;
                 for p in begin..end {
                     let point = points.point(p);
-                    for j in 0..self.dimension as usize {
-                        let num_bits = self.bit_length - levels[self.axes[j] as usize];
+                    for axis_j in (axis_start..dimension).chain(0..axis_start) {
+                        let num_bits = self.bit_length - levels[axis_j];
                         if num_bits != 0 {
-                            self.remaining_bits_encoder.encode_least_significant_bits32(
-                                num_bits,
-                                point[self.axes[j] as usize],
-                            );
+                            self.remaining_bits_encoder
+                                .encode_least_significant_bits32(num_bits, point[axis_j]);
                         }
                     }
                 }
@@ -548,7 +697,14 @@ impl DynamicIntegerPointsKdTreeEncoder {
             let axis_index = axis as usize;
             let new_base_axis_value = base[axis_index] + modifier;
 
-            let split = points.partition(begin, end, axis as usize, new_base_axis_value);
+            let split = if self.all_fit_in_bit_length && (self.axis_or[axis_index] & modifier) == 0
+            {
+                end
+            } else if self.all_fit_in_bit_length && (self.axis_and[axis_index] & modifier) != 0 {
+                begin
+            } else {
+                points.partition(begin, end, axis_index, new_base_axis_value)
+            };
 
             let required_bits = most_significant_bit(num_remaining_points);
             let first_half = (split - begin) as u32;
@@ -794,6 +950,36 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
             .decode_least_significant_bits32(nbits, value)
     }
 
+    fn decode_leaf_fixed<const DIM: usize>(
+        &mut self,
+        num_remaining_points: u32,
+        axis: usize,
+        base: &[u32],
+        levels: &[u32],
+        out: &mut Vec<u32>,
+    ) -> bool {
+        let base: &[u32; DIM] = base.try_into().unwrap();
+        let levels: &[u32; DIM] = levels.try_into().unwrap();
+        for _ in 0..num_remaining_points {
+            let mut pt = [0u32; DIM];
+            for axis_j in (axis..DIM).chain(0..axis) {
+                let num_bits = self.bit_length - levels[axis_j];
+                let mut value = 0u32;
+                if num_bits != 0
+                    && !self
+                        .remaining_bits_decoder
+                        .decode_least_significant_bits32(num_bits, &mut value)
+                {
+                    return false;
+                }
+                pt[axis_j] = value | base[axis_j];
+            }
+            out.extend_from_slice(&pt);
+            self.num_decoded_points += 1;
+        }
+        true
+    }
+
     fn decode_internal(&mut self, num_points: u32, out: &mut Vec<u32>) -> bool {
         // The row and its undo log move out of `self` for the duration of the
         // walk so the node's base and levels can be read in place while the
@@ -924,34 +1110,40 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
             }
 
             if num_remaining_points <= 2 {
-                for _ in 0..num_remaining_points {
-                    // The point is assembled in the output vector rather than
-                    // in a scratch row that is then appended: the axis order is
-                    // a permutation of every dimension, so each of these slots
-                    // is written exactly once, and appending a scratch row
-                    // would be one more memcpy per point.
-                    let start = out.len();
-                    out.resize(start + dimension, 0);
-                    let p = &mut out[start..];
-                    // That permutation is the rotation starting at `axis`, so
-                    // it is carried in a variable rather than materialised into
-                    // a table each node.
-                    let mut axis_j = axis;
-                    for _ in 0..dimension {
-                        let num_bits = self.bit_length - levels[axis_j];
-                        let mut value = 0u32;
-                        if num_bits != 0 {
-                            let ok = self
-                                .remaining_bits_decoder
-                                .decode_least_significant_bits32(num_bits, &mut value);
-                            if !ok {
-                                return false;
+                let ok = match dimension {
+                    3 => self.decode_leaf_fixed::<3>(num_remaining_points, axis, base, levels, out),
+                    4 => self.decode_leaf_fixed::<4>(num_remaining_points, axis, base, levels, out),
+                    5 => self.decode_leaf_fixed::<5>(num_remaining_points, axis, base, levels, out),
+                    6 => self.decode_leaf_fixed::<6>(num_remaining_points, axis, base, levels, out),
+                    _ => {
+                        let mut ok = true;
+                        for _ in 0..num_remaining_points {
+                            let start = out.len();
+                            out.resize(start + dimension, 0);
+                            let p = &mut out[start..];
+                            for axis_j in (axis..dimension).chain(0..axis) {
+                                let num_bits = self.bit_length - levels[axis_j];
+                                let mut value = 0u32;
+                                if num_bits != 0
+                                    && !self
+                                        .remaining_bits_decoder
+                                        .decode_least_significant_bits32(num_bits, &mut value)
+                                {
+                                    ok = false;
+                                    break;
+                                }
+                                p[axis_j] = value | base[axis_j];
                             }
+                            if !ok {
+                                break;
+                            }
+                            self.num_decoded_points += 1;
                         }
-                        p[axis_j] = value | base[axis_j];
-                        axis_j = increment_mod(axis_j as u32, self.dimension) as usize;
+                        ok
                     }
-                    self.num_decoded_points += 1;
+                };
+                if !ok {
+                    return false;
                 }
                 continue;
             }
@@ -1065,7 +1257,7 @@ mod tests {
     }
 
     #[test]
-    fn partition_dim3_matches_generic_two_ended_scan() {
+    fn partition_fixed_dims_match_generic_two_ended_scan() {
         let mut state = 0x517cc1b727220a95u64;
         let mut next = || {
             state = state
@@ -1074,35 +1266,37 @@ mod tests {
             ((state >> 32) as u32) % 16
         };
 
-        for len in [0usize, 1, 2, 3, 7, 16, 65] {
-            let mut base = PointDVector::new(len, 3);
-            for v in base.as_mut_slice() {
-                *v = next();
-            }
-            for axis in 0..3 {
-                for value in [0u32, 1, 8, 15, 16] {
-                    for (begin, end) in [
-                        (0, len),
-                        (len / 4, len.saturating_sub(len / 5)),
-                        (len / 2, len / 2),
-                    ] {
-                        if begin > end {
-                            continue;
+        for dim in [3usize, 4, 5, 6] {
+            for len in [0usize, 1, 2, 3, 7, 16, 65] {
+                let mut base = PointDVector::new(len, dim);
+                for v in base.as_mut_slice() {
+                    *v = next();
+                }
+                for axis in 0..dim {
+                    for value in [0u32, 1, 8, 15, 16] {
+                        for (begin, end) in [
+                            (0, len),
+                            (len / 4, len.saturating_sub(len / 5)),
+                            (len / 2, len / 2),
+                        ] {
+                            if begin > end {
+                                continue;
+                            }
+                            let mut actual = base.clone();
+                            let mut expected = base.as_slice().to_vec();
+                            let actual_split = actual.partition(begin, end, axis, value);
+                            let expected_split =
+                                reference_partition(&mut expected, dim, begin, end, axis, value);
+                            assert_eq!(
+                                actual_split, expected_split,
+                                "split mismatch dim={dim} len={len} axis={axis} value={value} range={begin}..{end}"
+                            );
+                            assert_eq!(
+                                actual.as_slice(),
+                                expected.as_slice(),
+                                "permutation mismatch dim={dim} len={len} axis={axis} value={value} range={begin}..{end}"
+                            );
                         }
-                        let mut actual = base.clone();
-                        let mut expected = base.as_slice().to_vec();
-                        let actual_split = actual.partition(begin, end, axis, value);
-                        let expected_split =
-                            reference_partition(&mut expected, 3, begin, end, axis, value);
-                        assert_eq!(
-                            actual_split, expected_split,
-                            "split mismatch len={len} axis={axis} value={value} range={begin}..{end}"
-                        );
-                        assert_eq!(
-                            actual.as_slice(),
-                            expected.as_slice(),
-                            "permutation mismatch len={len} axis={axis} value={value} range={begin}..{end}"
-                        );
                     }
                 }
             }
@@ -1147,10 +1341,16 @@ mod tests {
             ((state >> 32) as u32) & 0xFF
         };
 
-        for dim in [1usize, 2, 3, 4, 6] {
+        for dim in [1usize, 2, 3, 4, 5, 6] {
             let mut pts = PointDVector::new(96, dim);
-            for v in pts.as_mut_slice() {
-                *v = next();
+            for (idx, v) in pts.as_mut_slice().iter_mut().enumerate() {
+                let comp = idx % dim;
+                // Keep one high-bit-constant axis when dim >= 4 to exercise `first_const`.
+                *v = if dim >= 4 && comp == 1 {
+                    (next() & 0x7F) | 0x80
+                } else {
+                    next()
+                };
             }
             let base = vec![0u32; dim];
             // Include a case where axis 0 is already exhausted (level == bit_length)
@@ -1165,6 +1365,7 @@ mod tests {
             for levels in level_cases {
                 let mut enc = DynamicIntegerPointsKdTreeEncoder::new(6, dim as u32);
                 enc.bit_length = 8;
+                enc.compute_axis_masks(&pts, 8);
                 enc.axis_encoder.start_encoding();
                 let got = enc.get_and_encode_axis(&pts, 8, 88, &base, &levels, 0);
                 let want = reference_best_axis(&pts, 8, 88, &base, &levels, 8);
@@ -1184,28 +1385,41 @@ mod tests {
             ((state >> 32) as u32) & 0x3FF
         };
 
-        for dim in [1usize, 2, 3, 6] {
-            let num_points = 128;
-            let mut pts = PointDVector::new(num_points, dim);
-            for v in pts.as_mut_slice() {
-                *v = next();
+        for dim in [1usize, 2, 3, 4, 5, 6] {
+            for (bits, constant_alpha) in [(0u32, false), (10, false), (32, true)] {
+                let num_points = 128;
+                let mut pts = PointDVector::new(num_points, dim);
+                for (idx, v) in pts.as_mut_slice().iter_mut().enumerate() {
+                    *v = match bits {
+                        0 => 0,
+                        32 if constant_alpha && (idx % dim) == dim - 1 => {
+                            0xff00_0000 | (next() & 0x00ff_ffff)
+                        }
+                        32 => next() & 0x0fff,
+                        _ => next(),
+                    };
+                }
+                let mut expected: Vec<Vec<u32>> =
+                    (0..num_points).map(|i| pts.point(i).to_vec()).collect();
+                expected.sort();
+
+                let mut enc = DynamicIntegerPointsKdTreeEncoder::new(6, dim as u32);
+                let mut enc_buf = EncoderBuffer::new();
+                enc.encode_points(&mut pts, bits, &mut enc_buf);
+
+                let mut dec_buf = DecoderBuffer::new(enc_buf.data());
+                let mut dec = DynamicIntegerPointsKdTreeDecoder::new(6, dim as u32);
+                let out = dec
+                    .decode_points(&mut dec_buf, num_points as u32)
+                    .unwrap_or_else(|err| panic!("decode failed for dim={dim} bits={bits}: {err}"));
+                let mut decoded: Vec<Vec<u32>> =
+                    out.chunks_exact(dim).map(|c| c.to_vec()).collect();
+                decoded.sort();
+                assert_eq!(
+                    decoded, expected,
+                    "roundtrip mismatch for dim={dim} bits={bits}"
+                );
             }
-            let mut expected: Vec<Vec<u32>> =
-                (0..num_points).map(|i| pts.point(i).to_vec()).collect();
-            expected.sort();
-
-            let mut enc = DynamicIntegerPointsKdTreeEncoder::new(6, dim as u32);
-            let mut enc_buf = EncoderBuffer::new();
-            enc.encode_points(&mut pts, 10, &mut enc_buf);
-
-            let mut dec_buf = DecoderBuffer::new(enc_buf.data());
-            let mut dec = DynamicIntegerPointsKdTreeDecoder::new(6, dim as u32);
-            let out = dec
-                .decode_points(&mut dec_buf, num_points as u32)
-                .unwrap_or_else(|err| panic!("decode failed for dim={dim}: {err}"));
-            let mut decoded: Vec<Vec<u32>> = out.chunks_exact(dim).map(|c| c.to_vec()).collect();
-            decoded.sort();
-            assert_eq!(decoded, expected, "roundtrip mismatch for dim={dim}");
         }
     }
 
@@ -1240,5 +1454,71 @@ mod tests {
         let levels = [0, 0, 0];
 
         assert_eq!(decoder.get_axis(64, &levels, 0), None);
+    }
+
+    #[cfg(all(feature = "encoder", feature = "decoder"))]
+    #[test]
+    fn kd_tree_handles_leaf_and_axis_scan_boundaries() {
+        for cl in [2u8, 5, 6] {
+            for dim in [3usize, 4, 5, 6] {
+                for &num_points in &[1usize, 2, 3, 63, 64, 65] {
+                    let mut state = (cl as u64) << 24 | (dim as u64) << 8 | (num_points as u64);
+                    let mut next = || {
+                        state = state
+                            .wrapping_mul(6364136223846793005)
+                            .wrapping_add(1442695040888963407);
+                        ((state >> 32) as u32) & 0x0FFF
+                    };
+                    let mut pts = PointDVector::new(num_points, dim);
+                    for (idx, v) in pts.as_mut_slice().iter_mut().enumerate() {
+                        *v = if idx % dim == dim - 1 {
+                            0x0800 | (next() & 0x03FF)
+                        } else {
+                            next()
+                        };
+                    }
+                    let mut expected: Vec<Vec<u32>> =
+                        (0..num_points).map(|i| pts.point(i).to_vec()).collect();
+                    expected.sort();
+
+                    let mut enc = DynamicIntegerPointsKdTreeEncoder::new(cl, dim as u32);
+                    let mut enc_buf = EncoderBuffer::new();
+                    enc.encode_points(&mut pts, 12, &mut enc_buf);
+
+                    let mut dec_buf = DecoderBuffer::new(enc_buf.data());
+                    let mut dec = DynamicIntegerPointsKdTreeDecoder::new(cl, dim as u32);
+                    let out = dec
+                        .decode_points(&mut dec_buf, num_points as u32)
+                        .expect("kd-tree boundary decode must succeed");
+                    let mut decoded: Vec<Vec<u32>> =
+                        out.chunks_exact(dim).map(|c| c.to_vec()).collect();
+                    decoded.sort();
+                    assert_eq!(
+                        decoded, expected,
+                        "mismatch for cl={cl} dim={dim} num_points={num_points}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "encoder")]
+    #[test]
+    fn compute_axis_masks_disables_constant_bit_skip_when_coordinate_exceeds_bit_length() {
+        let mut pts = PointDVector::new(4, 3);
+        // Declared bit_length is 8, but point 2 has 0x100 on axis 0.
+        pts.as_mut_slice()
+            .copy_from_slice(&[1, 2, 3, 4, 5, 6, 0x100, 8, 9, 10, 11, 12]);
+        let mut enc = DynamicIntegerPointsKdTreeEncoder::new(6, 3);
+        enc.compute_axis_masks(&pts, 8);
+        assert!(
+            !enc.all_fit_in_bit_length,
+            "coordinates outside [0, 1 << bit_length) must disable O(1) bitmask skip"
+        );
+
+        // Fitting values enable the fast path cleanly.
+        pts.point_mut(2)[0] = 0xFF;
+        enc.compute_axis_masks(&pts, 8);
+        assert!(enc.all_fit_in_bit_length);
     }
 }

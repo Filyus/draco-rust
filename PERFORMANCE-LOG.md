@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-112 rounds: 70 landed, 18 diagnostic, 14 null, 8 retracted, 2 rejected.
+113 rounds: 71 landed, 18 diagnostic, 14 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -152,6 +152,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Fixed Shifts for Varint Face Indices](#fixed-shifts-for-varint-face-indices) | landed | `strict width retained, 27-37% less time than c958c7b5` |
 | [Writing Sequential Face Indices](#writing-sequential-face-indices) | landed | `11-18% less encode time on grids with varint indices` |
 | [Traversal and KD-Tree Bit Streams](#traversal-and-kd-tree-bit-streams) | null | `small changes overlap the movement of unrelated controls` |
+| [KD-Tree: Constant-Bit Skip, dim 3–6 Specialization, And IterMut Partition](#kd-tree-constant-bit-skip-dim-36-specialization-and-itermut-partition) | landed | `cl=6 dim=4–6 -25% to -50% encode, IterMut partition -5–8% dim=3, byte-identical` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6395,3 +6396,48 @@ unrelated grid encodes moved by +3.3% (speed 10, eight units) and -2.0%
 (speed 4, one unit). The small consistent reductions in KD-tree encode
 time merit a closer look if that workload becomes a priority. No bit-stream
 changes landed from this round.
+
+## KD-Tree: Constant-Bit Skip, dim 3–6 Specialization, And IterMut Partition
+
+2026-12-13, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
+codegen unit, pinned to logical CPU 0). Safe Rust (`unsafe_code = "forbid"` in
+`draco-core`). Measured over baseline `f479a4ad`.
+
+Changes in `crates/draco-core/src/dynamic_integer_points_kd_tree.rs`:
+
+1. **Constant-bit O(1) skip via `axis_or` / `axis_and`.** One linear pass
+   computes per-axis bitwise OR and AND and verifies that all coordinates fit
+   `bit_length`. Since upper `levels[axis]` bits equal `base[axis]` for every
+   point in `[begin, end)`, testing `p[axis] < base[axis] + modifier` matches
+   testing bit `modifier`: when `(axis_or[axis] & modifier) == 0` or
+   `(axis_and[axis] & modifier) != 0`, `encode_walk` sets `split = end` or
+   `begin` in O(1), and for `dim = 3..=6` `get_and_encode_axis` (`cl == 6`,
+   `size >= 64`) returns immediately on `first_const == Some(0)` and scans only
+   axis 0 on `first_const == Some(1)`.
+2. **Const-dimension specialization for `dim = 3..=6` and `DoubleEndedIterator`
+   partition.** `PointDVector::{partition, swap_points}` and
+   `count_splits_fixed` cover `dim = 3, 4, 5, 6` via `as_chunks[_mut]::<DIM>()`,
+   and `partition_fixed_axis` uses one `pts.iter_mut()` (`next` / `next_back` +
+   `std::mem::swap`) instead of per-swap sub-slicing and bounds checks.
+3. **Register leaf rotation.** `encode_walk` drops `self.axes` in the
+   `num_remaining_points <= 2` leaf loop in favor of `(axis..dim).chain(0..axis)`,
+   and `decode_leaf_fixed` assembles `dim = 3..=6` leaves in `[u32; DIM]`
+   before `extend_from_slice` (decode speed is paired with the bit-reader
+   and unpacking pass in the follow-up round).
+
+200,000-point synthetic clouds (12-bit positions, median of 11 iterations on
+CPU 0; FNV-1a hashes matched `f479a4ad` on every configuration):
+
+| Case | `f479a4ad` (enc ms) | This commit (enc ms) | Change |
+| --- | ---: | ---: | ---: |
+| `xyz dim=3` speed 0 / 5 / 8 | `20.84 / 16.70 / 16.14` | `19.13 / 15.79 / 15.20` | `-8.2 / -5.4 / -5.8%` |
+| `lidar dim=4` (`xyz+u16`) speed 0 / 5 | `30.25 / 17.37` | `20.00 / 16.04` | `-33.9 / -7.7%` |
+| `rgbd dim=4` (`rgba a=ff`) speed 0 / 5 | `51.48 / 30.19` | `26.02 / 25.86` | `-49.5 / -14.3%` |
+| `lidar dim=5` (`xyz+u16+u8`) speed 0 / 5 | `28.74 / 19.74` | `21.42 / 17.71` | `-25.5 / -10.3%` |
+| `pos+rgb dim=6` speed 0 / 5 | `36.24 / 21.61` | `25.46 / 20.63` | `-29.7 / -4.5%` |
+| `raw kdtree dim=3` `bits=14` `cl=6 / 5 / 2` | `19.85 / 18.13 / 17.67` | `18.45 / 16.89 / 16.52` | `-7.1 / -6.8 / -6.5%` |
+| `raw kdtree dim=4` `bits=14` `cl=6 / 5 / 2` | `26.06 / 20.71 / 20.29` | `19.89 / 17.80 / 17.45` | `-23.7 / -14.1 / -14.0%` |
+| `raw kdtree dim=5` `bits=14` `cl=6 / 5 / 2` | `27.02 / 21.06 / 20.74` | `21.21 / 18.88 / 18.45` | `-21.5 / -10.4 / -11.0%` |
+| `raw kdtree dim=6` `bits=14` `cl=6 / 5 / 2` | `28.05 / 21.70 / 21.51` | `21.43 / 19.26 / 18.77` | `-23.6 / -11.2 / -12.7%` |
+
+Verdict: **landed**.

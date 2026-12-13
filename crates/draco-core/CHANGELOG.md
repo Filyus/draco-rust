@@ -16,6 +16,15 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   to twice its declared size, and a refused allocation is a decode error
   instead of an abort.
 
+### Performance
+
+- **KD-tree encode constant-bit skip and `dim = 3..=6` specialization.**
+  Determine constant-bit partitions in O(1) and short-circuit `cl=6` axis
+  scans on early globally constant bits via per-axis bitmasks, specialize
+  `PointDVector` and axis counting for `dim = 3..=6` with a single-iterator
+  `partition_fixed_axis`, and keep leaf axis rotation in registers while
+  preserving byte-identical output.
+
 ## [2.6.0](https://github.com/Filyus/draco-rust/compare/draco-core-v2.5.1...draco-core-v2.6.0) - 2026-12-13
 
 ### Added
