@@ -40,6 +40,17 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   32-bit words via slice chunking, `FoldedBit32Decoder` switches to a fixed
   32-element array, and `AnsDecoder::read_normalize` keeps its buffer offset
   local with bounds elision.
+- **Direct KD-tree float quantization and dense packing.**
+  `KdTreeAttributesEncoder` quantizes `Float32` attributes straight into its
+  `PointDVector` buffer without intermediate portable `Uint32` allocations,
+  packs dense identity `Uint8`/`Uint16`/`Uint32` attributes from slice
+  chunks, and computes the tree bit length with a bitwise-OR reduction.
+
+### Changed
+
+- `KdTreeAttributesEncoder::encode_attributes` (doc-hidden) no longer takes
+  the point cloud: it encodes the `PointDVector` that
+  `transform_attributes_to_portable_format` builds, which must run first.
 
 ## [2.6.0](https://github.com/Filyus/draco-rust/compare/draco-core-v2.5.1...draco-core-v2.6.0) - 2026-12-13
 

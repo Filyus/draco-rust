@@ -16,15 +16,14 @@ use crate::encoder_buffer::EncoderBuffer;
 use crate::encoder_options::EncoderOptions;
 use crate::geometry_indices::PointIndex;
 use crate::point_cloud::PointCloud;
-use crate::prediction_scheme::EntryToPointIdMap;
 use crate::status::{DracoError, Status};
 
 pub struct KdTreeAttributesEncoder {
     attribute_ids: Vec<i32>,
     num_components: u32,
     attribute_quantization_transforms: Vec<(i32, AttributeQuantizationTransform)>,
-    quantized_portable_attributes: Vec<crate::geometry_attribute::PointAttribute>,
     min_signed_values: Vec<(i32, i32)>,
+    point_vector: Option<PointDVector>,
 }
 
 impl KdTreeAttributesEncoder {
@@ -33,8 +32,8 @@ impl KdTreeAttributesEncoder {
             attribute_ids: vec![first_att_id],
             num_components: 0,
             attribute_quantization_transforms: Vec::new(),
-            quantized_portable_attributes: Vec::new(),
             min_signed_values: Vec::new(),
+            point_vector: None,
         }
     }
 
@@ -72,11 +71,10 @@ impl KdTreeAttributesEncoder {
         options: &EncoderOptions,
     ) -> Status {
         self.attribute_quantization_transforms.clear();
-        self.quantized_portable_attributes.clear();
         self.min_signed_values.clear();
+        self.point_vector = None;
 
         let num_points = point_cloud.num_points();
-        let mut explicit_point_ids: Option<Vec<PointIndex>> = None;
 
         let mut total_components: u32 = 0;
         for &att_id in &self.attribute_ids {
@@ -85,46 +83,42 @@ impl KdTreeAttributesEncoder {
         }
         self.num_components = total_components;
 
+        let total_dim = total_components as usize;
+        let mut point_vector = PointDVector::new(num_points, total_dim);
+        let mut num_processed_components: usize = 0;
+
         for &att_id in &self.attribute_ids {
             let att = point_cloud.attribute(att_id);
+            let num_att_components = att.num_components() as usize;
+            let stride = att.byte_stride() as usize;
+            let component_size = att.data_type().byte_length();
+            let dense_identity = num_att_components > 0
+                && att.is_mapping_identity()
+                && stride == num_att_components * component_size
+                && num_points
+                    .checked_mul(stride)
+                    .is_some_and(|n| att.buffer().data_size() >= n);
+
             match att.data_type() {
                 DataType::Float32 => {
                     let transform = init_quantization_transform(att, options, att_id, 1)?;
-
-                    let mut portable_att = crate::geometry_attribute::PointAttribute::default();
-                    portable_att.init(
-                        att.attribute_type(),
-                        att.num_components(),
-                        DataType::Uint32,
-                        false,
+                    transform.transform_strided_u32(
+                        att,
                         num_points,
-                    );
-                    portable_att.set_identity_mapping();
-
-                    let point_map = if att.is_mapping_identity() {
-                        EntryToPointIdMap::from_point_indices(&[])
-                    } else {
-                        let ids = explicit_point_ids.get_or_insert_with(|| {
-                            (0..num_points).map(|i| PointIndex(i as u32)).collect()
-                        });
-                        EntryToPointIdMap::from_point_indices(ids)
-                    };
-                    transform.transform_attribute(att, point_map, &mut portable_att)?;
-
+                        total_dim,
+                        num_processed_components,
+                        point_vector.as_mut_slice(),
+                    )?;
                     self.attribute_quantization_transforms
                         .push((att_id, transform));
-                    self.quantized_portable_attributes.push(portable_att);
                 }
                 DataType::Int32 | DataType::Int16 | DataType::Int8 => {
-                    // Determine per-component minimum.
-                    let num_components = att.num_components() as usize;
-                    let mut min_vals = vec![i32::MAX; num_components];
-                    let stride = att.byte_stride() as usize;
-                    let component_size = att.data_type().byte_length();
+                    // Determine per-component minimum, then pack shifted unsigned values.
+                    let mut min_vals = vec![i32::MAX; num_att_components];
                     for i in 0..num_points {
                         let avi = att.mapped_index(PointIndex(i as u32));
                         let base = avi.0 as usize * stride;
-                        for c in 0..num_components {
+                        for c in 0..num_att_components {
                             let v = read_as_i32(
                                 att.buffer(),
                                 base + c * component_size,
@@ -135,22 +129,82 @@ impl KdTreeAttributesEncoder {
                             }
                         }
                     }
+                    for p in 0..num_points {
+                        let avi = att.mapped_index(PointIndex(p as u32));
+                        let base = avi.0 as usize * stride;
+                        let dst = point_vector.point_mut(p);
+                        for (c, &minv) in min_vals.iter().enumerate() {
+                            let signed = read_as_i32(
+                                att.buffer(),
+                                base + c * component_size,
+                                att.data_type(),
+                            );
+                            // Wrapping matches C++ `signed_point[c] - min_signed_values_[..]`
+                            // cast to `uint32_t` even across full-range `i32` inputs.
+                            dst[num_processed_components + c] = signed.wrapping_sub(minv) as u32;
+                        }
+                    }
                     self.min_signed_values
                         .extend(min_vals.into_iter().map(|value| (att_id, value)));
                 }
-                _ => {}
+                DataType::Uint32 | DataType::Uint16 | DataType::Uint8 if dense_identity => {
+                    let src = &att.buffer().data()[..num_points * stride];
+                    let dst = point_vector.as_mut_slice();
+                    let columns =
+                        num_processed_components..num_processed_components + num_att_components;
+                    match att.data_type() {
+                        DataType::Uint32 => {
+                            pack_dense::<4>(src, dst, total_dim, columns, u32::from_le_bytes)
+                        }
+                        DataType::Uint16 => pack_dense::<2>(src, dst, total_dim, columns, |raw| {
+                            u16::from_le_bytes(raw).into()
+                        }),
+                        _ => pack_dense::<1>(src, dst, total_dim, columns, |[b]| b.into()),
+                    }
+                }
+                DataType::Uint32 | DataType::Uint16 | DataType::Uint8 => {
+                    pack_integer_attribute_fallback(
+                        att,
+                        num_points,
+                        num_processed_components,
+                        &mut point_vector,
+                    );
+                }
+                other => {
+                    return Err(DracoError::unsupported_feature(format!(
+                        "The KD-tree coder does not carry {other:?} attributes"
+                    )));
+                }
             }
+
+            num_processed_components += num_att_components;
         }
 
+        self.point_vector = Some(point_vector);
         Ok(())
     }
 
+    /// Consumes the `PointDVector` built by
+    /// `transform_attributes_to_portable_format` and writes the KD-tree
+    /// bitstream. Calling this before `transform_attributes_to_portable_format`
+    /// or calling it twice without re-transforming fails before writing to
+    /// `out_buffer`.
     pub fn encode_attributes(
         &mut self,
-        point_cloud: &PointCloud,
         options: &EncoderOptions,
         out_buffer: &mut EncoderBuffer,
     ) -> Status {
+        let mut point_vector = self.point_vector.take().ok_or_else(|| {
+            DracoError::general(
+                "transform_attributes_to_portable_format must run before encode_attributes",
+            )
+        })?;
+        if self.num_components == 0 && point_vector.num_points() > 0 {
+            return Err(DracoError::invalid_parameter(
+                "KD-tree attributes encoder requires at least one component for non-empty point clouds",
+            ));
+        }
+
         // Draco C++: compression_level = min(10 - GetSpeed(), 6), and GetSpeed
         // is the larger of the encoding and decoding speeds.
         let speed = options.get_speed();
@@ -176,148 +230,13 @@ impl KdTreeAttributesEncoder {
 
         out_buffer.encode_u8(compression_level);
 
-        let num_points = point_cloud.num_points();
-        let mut point_vector = PointDVector::new(num_points, self.num_components as usize);
-
-        let mut num_processed_components: usize = 0;
-        let mut num_processed_quantized_attributes: usize = 0;
-        let mut num_processed_signed_components: usize = 0;
-
-        for &att_id in &self.attribute_ids {
-            let att = point_cloud.attribute(att_id);
-            let use_quantized;
-
-            let src: &crate::geometry_attribute::PointAttribute = match att.data_type() {
-                DataType::Uint32
-                | DataType::Uint16
-                | DataType::Uint8
-                | DataType::Int32
-                | DataType::Int16
-                | DataType::Int8 => {
-                    use_quantized = false;
-                    att
-                }
-                DataType::Float32 => {
-                    use_quantized = true;
-                    let pa =
-                        &self.quantized_portable_attributes[num_processed_quantized_attributes];
-                    num_processed_quantized_attributes += 1;
-                    pa
-                }
-                other => {
-                    return Err(DracoError::unsupported_feature(format!(
-                        "The KD-tree coder does not carry {other:?} attributes"
-                    )));
-                }
-            };
-
-            let num_att_components = src.num_components() as usize;
-            let stride = src.byte_stride() as usize;
-            let component_size = src.data_type().byte_length();
-            let total_dim = self.num_components as usize;
-            let dense_identity = src.is_mapping_identity()
-                && stride == num_att_components * component_size
-                && num_points
-                    .checked_mul(stride)
-                    .is_some_and(|n| src.buffer().data_size() >= n);
-
-            match src.data_type() {
-                DataType::Uint32 => {
-                    if dense_identity
-                        && total_dim == num_att_components
-                        && num_processed_components == 0
-                    {
-                        let src_bytes = &src.buffer().data()[..num_points * stride];
-                        for (dst, raw) in point_vector
-                            .as_mut_slice()
-                            .iter_mut()
-                            .zip(src_bytes.as_chunks::<4>().0)
-                        {
-                            *dst = u32::from_le_bytes(*raw);
-                        }
-                    } else {
-                        for p in 0..num_points {
-                            let avi = src.mapped_index(PointIndex(p as u32));
-                            let base = avi.0 as usize * stride;
-                            let dst = point_vector.point_mut(p);
-                            for c in 0..num_att_components {
-                                let v = read_as_u32(
-                                    src.buffer(),
-                                    base + c * component_size,
-                                    DataType::Uint32,
-                                );
-                                dst[num_processed_components + c] = v;
-                            }
-                        }
-                    }
-                }
-                DataType::Int32 | DataType::Int16 | DataType::Int8 => {
-                    for p in 0..num_points {
-                        let avi = src.mapped_index(PointIndex(p as u32));
-                        let base = avi.0 as usize * stride;
-                        let dst = point_vector.point_mut(p);
-                        for c in 0..num_att_components {
-                            let signed = read_as_i32(
-                                src.buffer(),
-                                base + c * component_size,
-                                src.data_type(),
-                            );
-                            let minv =
-                                self.min_signed_values[num_processed_signed_components + c].1;
-                            // Wrapping, as C++ `signed_point[c] - min_signed_values_[..]`
-                            // assigned to a uint32_t is: the difference of two
-                            // i32 does not fit i32 when the attribute spans the
-                            // full range, but two's complement makes the
-                            // wrapped bits the exact u32 difference, which is
-                            // what the decoder adds `minv` back to. Plain
-                            // subtraction only differed by panicking in debug.
-                            dst[num_processed_components + c] = signed.wrapping_sub(minv) as u32;
-                        }
-                    }
-                    num_processed_signed_components += num_att_components;
-                }
-                DataType::Uint16 | DataType::Uint8 => {
-                    for p in 0..num_points {
-                        let avi = src.mapped_index(PointIndex(p as u32));
-                        let base = avi.0 as usize * stride;
-                        let dst = point_vector.point_mut(p);
-                        for c in 0..num_att_components {
-                            let v = read_as_u32(
-                                src.buffer(),
-                                base + c * component_size,
-                                src.data_type(),
-                            );
-                            dst[num_processed_components + c] = v;
-                        }
-                    }
-                }
-                other => {
-                    // Float32 reaches here only as its Uint32 portable copy, so
-                    // this arm means the portable conversion did not happen.
-                    return Err(DracoError::general(format!(
-                        "Attribute {att_id} reached the KD-tree coder as {other:?}                         {}",
-                        if use_quantized {
-                            ", with a portable copy that is not Uint32"
-                        } else {
-                            ""
-                        }
-                    )));
-                }
-            }
-
-            num_processed_components += num_att_components;
-        }
-
-        // Compute maximum bit length.
-        let mut num_bits: u32 = 0;
-        for &v in point_vector.as_slice() {
-            if v != 0 {
-                let msb = 32 - v.leading_zeros();
-                if msb > num_bits {
-                    num_bits = msb;
-                }
-            }
-        }
+        // Compute maximum bit length via bitwise OR across all values (max MSB == MSB of OR).
+        let max_or = point_vector
+            .as_slice()
+            .iter()
+            .copied()
+            .fold(0u32, |acc, v| acc | v);
+        let num_bits = 32 - max_or.leading_zeros();
 
         let mut encoder =
             DynamicIntegerPointsKdTreeEncoder::new(compression_level, self.num_components);
@@ -524,6 +443,64 @@ fn read_as_i32(buffer: &crate::data_buffer::DataBuffer, offset: usize, data_type
     }
 }
 
+/// Packs an attribute stored densely in point order, whose components are
+/// `W`-byte little-endian unsigned integers, into `columns` of every
+/// `total_dim`-wide point of `dst`.
+#[inline(always)]
+fn pack_dense<const W: usize>(
+    src: &[u8],
+    dst: &mut [u32],
+    total_dim: usize,
+    columns: std::ops::Range<usize>,
+    read: impl Fn([u8; W]) -> u32,
+) {
+    // A one-component attribute, an intensity or a packed color, is common
+    // enough to skip the per-point column loop for.
+    if columns.len() == 1 {
+        for (raw, dst_entry) in src
+            .as_chunks::<W>()
+            .0
+            .iter()
+            .zip(dst.chunks_exact_mut(total_dim))
+        {
+            dst_entry[columns.start] = read(*raw);
+        }
+        return;
+    }
+    let width = columns.len() * W;
+    for (src_entry, dst_entry) in src.chunks_exact(width).zip(dst.chunks_exact_mut(total_dim)) {
+        for (d, raw) in dst_entry[columns.clone()]
+            .iter_mut()
+            .zip(src_entry.as_chunks::<W>().0)
+        {
+            *d = read(*raw);
+        }
+    }
+}
+
+fn pack_integer_attribute_fallback(
+    att: &crate::geometry_attribute::PointAttribute,
+    num_points: usize,
+    offset: usize,
+    point_vector: &mut PointDVector,
+) {
+    let num_att_components = att.num_components() as usize;
+    if num_att_components == 0 || num_points == 0 {
+        return;
+    }
+    let stride = att.byte_stride() as usize;
+    let data_type = att.data_type();
+    let component_size = data_type.byte_length();
+    for p in 0..num_points {
+        let avi = att.mapped_index(PointIndex(p as u32));
+        let base = avi.0 as usize * stride;
+        let dst = point_vector.point_mut(p);
+        for c in 0..num_att_components {
+            dst[offset + c] = read_as_u32(att.buffer(), base + c * component_size, data_type);
+        }
+    }
+}
+
 fn read_as_u32(buffer: &crate::data_buffer::DataBuffer, offset: usize, data_type: DataType) -> u32 {
     match data_type {
         DataType::Uint8 => {
@@ -542,5 +519,232 @@ fn read_as_u32(buffer: &crate::data_buffer::DataBuffer, offset: usize, data_type
             u32::from_le_bytes(bytes)
         }
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry_attribute::{GeometryAttributeType, PointAttribute};
+
+    #[test]
+    fn encode_attributes_requires_fresh_transform_without_mutating_output() {
+        let mut pc = PointCloud::new();
+        pc.set_num_points(2);
+        let mut u8_attr = PointAttribute::new();
+        u8_attr.init(GeometryAttributeType::Color, 2, DataType::Uint8, false, 2);
+        u8_attr.buffer_mut().write(0, &[1, 2, 3, 4]);
+        let id = pc.add_attribute(u8_attr);
+
+        let mut encoder = KdTreeAttributesEncoder::new(id);
+        let options = EncoderOptions::default();
+        let mut out = EncoderBuffer::new();
+
+        // Calling before `transform_attributes_to_portable_format` fails cleanly.
+        assert!(encoder.encode_attributes(&options, &mut out).is_err());
+        assert!(out.data().is_empty());
+
+        encoder
+            .transform_attributes_to_portable_format(&pc, &options)
+            .unwrap();
+        encoder.encode_attributes(&options, &mut out).unwrap();
+        let len_after_first = out.data().len();
+        assert!(len_after_first > 0);
+
+        // Second call without re-transforming fails and writes zero extra bytes.
+        assert!(encoder.encode_attributes(&options, &mut out).is_err());
+        assert_eq!(out.data().len(), len_after_first);
+    }
+
+    #[test]
+    fn zero_point_and_zero_component_integer_attributes_do_not_panic() {
+        let mut pc = PointCloud::new();
+        pc.set_num_points(3);
+        let mut pos = PointAttribute::new();
+        pos.init(
+            GeometryAttributeType::Position,
+            3,
+            DataType::Uint32,
+            false,
+            3,
+        );
+        let pos_id = pc.add_attribute(pos);
+        let mut empty_comp = PointAttribute::new();
+        empty_comp.init(
+            GeometryAttributeType::Generic,
+            0,
+            DataType::Uint32,
+            false,
+            3,
+        );
+        let empty_id = pc.add_attribute(empty_comp);
+
+        let options = EncoderOptions::default();
+        let mut only_empty = KdTreeAttributesEncoder::new(empty_id);
+        only_empty
+            .transform_attributes_to_portable_format(&pc, &options)
+            .unwrap();
+        let mut only_empty_out = EncoderBuffer::new();
+        assert!(only_empty
+            .encode_attributes(&options, &mut only_empty_out)
+            .is_err());
+        assert!(only_empty_out.data().is_empty());
+
+        let mut encoder = KdTreeAttributesEncoder::new(pos_id);
+        encoder.add_attribute_id(empty_id);
+        encoder
+            .transform_attributes_to_portable_format(&pc, &options)
+            .unwrap();
+        let mut out = EncoderBuffer::new();
+        encoder.encode_attributes(&options, &mut out).unwrap();
+
+        pc.set_num_points(0);
+        only_empty
+            .transform_attributes_to_portable_format(&pc, &options)
+            .unwrap();
+        only_empty
+            .encode_attributes(&options, &mut only_empty_out)
+            .unwrap();
+        encoder
+            .transform_attributes_to_portable_format(&pc, &options)
+            .unwrap();
+        encoder.encode_attributes(&options, &mut out).unwrap();
+    }
+
+    #[cfg(feature = "point_cloud_decode")]
+    #[test]
+    fn mixed_attributes_full_i32_and_repeated_mapping_roundtrip() {
+        use crate::decoder_buffer::DecoderBuffer;
+        use crate::geometry_indices::AttributeValueIndex;
+        use crate::point_cloud_decoder::PointCloudDecoder;
+        use crate::point_cloud_encoder::PointCloudEncoder;
+
+        let num_points = 4usize;
+        let mut pc = PointCloud::new();
+        pc.set_num_points(num_points);
+
+        let mut pos = PointAttribute::new();
+        pos.init(
+            GeometryAttributeType::Position,
+            3,
+            DataType::Float32,
+            false,
+            4,
+        );
+        for (i, v) in [
+            [0.0f32, 1.0, 2.0],
+            [1.0, 2.0, 3.0],
+            [2.0, 3.0, 4.0],
+            [3.0, 4.0, 5.0],
+        ]
+        .iter()
+        .enumerate()
+        {
+            for (c, &f) in v.iter().enumerate() {
+                pos.buffer_mut().write((i * 3 + c) * 4, &f.to_le_bytes());
+            }
+        }
+        let pos_id = pc.add_attribute(pos);
+
+        let mut rgba = PointAttribute::new();
+        rgba.init(GeometryAttributeType::Color, 2, DataType::Uint8, false, 2);
+        rgba.buffer_mut().write(0, &[10, 20, 200, 250]);
+        rgba.set_explicit_mapping_from(&[
+            AttributeValueIndex(1),
+            AttributeValueIndex(0),
+            AttributeValueIndex(1),
+            AttributeValueIndex(0),
+        ]);
+        let rgba_id = pc.add_attribute(rgba);
+
+        let mut u16_attr = PointAttribute::new();
+        u16_attr.init(
+            GeometryAttributeType::Generic,
+            1,
+            DataType::Uint16,
+            false,
+            4,
+        );
+        for (i, &val) in [0u16, 1024, 4096, 65535].iter().enumerate() {
+            u16_attr.buffer_mut().write(i * 2, &val.to_le_bytes());
+        }
+        let u16_id = pc.add_attribute(u16_attr);
+
+        let mut u32_attr = PointAttribute::new();
+        u32_attr.init(
+            GeometryAttributeType::Generic,
+            1,
+            DataType::Uint32,
+            false,
+            4,
+        );
+        for (i, &val) in [1u32, 100_000, 0x1234_5678, u32::MAX].iter().enumerate() {
+            u32_attr.buffer_mut().write(i * 4, &val.to_le_bytes());
+        }
+        let u32_id = pc.add_attribute(u32_attr);
+
+        let mut i32_attr = PointAttribute::new();
+        i32_attr.init(GeometryAttributeType::Generic, 1, DataType::Int32, false, 4);
+        for (i, &val) in [i32::MIN, -7, 42, i32::MAX].iter().enumerate() {
+            i32_attr.buffer_mut().write(i * 4, &val.to_le_bytes());
+        }
+        let i32_id = pc.add_attribute(i32_attr);
+
+        let mut options = EncoderOptions::default();
+        options.set_encoding_method(1);
+        options.set_attribute_quantization(pos_id, 11);
+
+        let attr_ids = [pos_id, rgba_id, u16_id, u32_id, i32_id];
+        let expected_rows = collect_rows_for(&pc, num_points, attr_ids);
+
+        let mut encoder = PointCloudEncoder::new();
+        encoder.set_point_cloud(pc);
+        let mut buf = EncoderBuffer::new();
+        encoder.encode(&options, &mut buf).unwrap();
+
+        let mut dec_pc = PointCloud::new();
+        let mut decoder = PointCloudDecoder::new();
+        let mut dec_buf = DecoderBuffer::new(buf.data());
+        decoder.decode(&mut dec_buf, &mut dec_pc).unwrap();
+
+        let actual_rows = collect_rows_for(&dec_pc, num_points, attr_ids);
+        assert_eq!(actual_rows, expected_rows);
+    }
+
+    #[cfg(feature = "point_cloud_decode")]
+    fn collect_rows_for(
+        cloud: &PointCloud,
+        num_points: usize,
+        ids: [i32; 5],
+    ) -> Vec<([i32; 3], u8, u8, u16, u32, i32)> {
+        let p_att = cloud.attribute(ids[0]);
+        let c_att = cloud.attribute(ids[1]);
+        let s16 = cloud.attribute(ids[2]);
+        let s32 = cloud.attribute(ids[3]);
+        let si32 = cloud.attribute(ids[4]);
+        let mut rows = Vec::with_capacity(num_points);
+        for p in 0..num_points {
+            let pt = PointIndex(p as u32);
+            let pb = p_att.value_bytes(pt).unwrap();
+            let cb = c_att.value_bytes(pt).unwrap();
+            let b16 = s16.value_bytes(pt).unwrap();
+            let b32 = s32.value_bytes(pt).unwrap();
+            let bi32 = si32.value_bytes(pt).unwrap();
+            let xyz = [
+                f32::from_le_bytes(pb[0..4].try_into().unwrap()).round() as i32,
+                f32::from_le_bytes(pb[4..8].try_into().unwrap()).round() as i32,
+                f32::from_le_bytes(pb[8..12].try_into().unwrap()).round() as i32,
+            ];
+            rows.push((
+                xyz,
+                cb[0],
+                cb[1],
+                u16::from_le_bytes(b16.try_into().unwrap()),
+                u32::from_le_bytes(b32.try_into().unwrap()),
+                i32::from_le_bytes(bi32.try_into().unwrap()),
+            ));
+        }
+        rows.sort();
+        rows
     }
 }

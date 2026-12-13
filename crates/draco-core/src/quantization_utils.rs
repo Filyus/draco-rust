@@ -31,6 +31,7 @@ impl Quantizer {
         }
     }
 
+    #[inline(always)]
     pub fn quantize_float(&self, val: f32) -> i32 {
         let val = val * self.inverse_delta;
         // Use explicit f32 literal to avoid accidental promotion to f64 and

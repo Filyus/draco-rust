@@ -823,6 +823,147 @@ impl AttributeQuantizationTransform {
         }
         Ok(())
     }
+
+    /// Quantizes `num_points` entries of `Float32` `attribute` directly into
+    /// interleaved `[u32; total_dimensionality]` slots at `offset`, without
+    /// materializing an intermediate byte-packed `Uint32` portable attribute.
+    #[cfg(feature = "encoder")]
+    pub(crate) fn transform_strided_u32(
+        &self,
+        attribute: &PointAttribute,
+        num_points: usize,
+        total_dimensionality: usize,
+        offset: usize,
+        dst: &mut [u32],
+    ) -> Status {
+        if !VALID_QUANTIZATION_BITS.contains(&self.quantization_bits) {
+            return Err(invalid_quantization_bits(self.quantization_bits));
+        }
+        let num_components = attribute.num_components() as usize;
+        if self.min_values.len() < num_components {
+            return Err(DracoError::invalid_parameter(format!(
+                "Quantization parameters cover {} components, attribute has {num_components}",
+                self.min_values.len()
+            )));
+        }
+
+        let overflow = || DracoError::general("Attribute byte offset overflow");
+        let truncated = || DracoError::general("Quantization source or target data is truncated");
+
+        let Some(offset_end) = offset.checked_add(num_components) else {
+            return Err(overflow());
+        };
+        if offset_end > total_dimensionality {
+            return Err(truncated());
+        }
+        let Some(required_dst) = num_points.checked_mul(total_dimensionality) else {
+            return Err(overflow());
+        };
+        let Some(dst) = dst.get_mut(..required_dst) else {
+            return Err(truncated());
+        };
+        let Ok(src_stride) = usize::try_from(attribute.byte_stride()) else {
+            return Err(DracoError::general("Negative source byte stride"));
+        };
+        let Some(width) = num_components.checked_mul(4) else {
+            return Err(overflow());
+        };
+        if num_components == 0 || num_points == 0 {
+            return Ok(());
+        }
+
+        let max_quantized_value: i32 = ((1u64 << (self.quantization_bits as u32)) - 1) as i32;
+        let mut quantizer = Quantizer::new();
+        quantizer.init(self.range, max_quantized_value);
+        let src_data = attribute.buffer().data();
+
+        if attribute.is_mapping_identity() && src_stride == width {
+            if let Some(src) = num_points
+                .checked_mul(src_stride)
+                .and_then(|n| src_data.get(..n))
+            {
+                if num_components == 3 {
+                    let mins = [self.min_values[0], self.min_values[1], self.min_values[2]];
+                    for (raw, dst_entry) in src
+                        .as_chunks::<12>()
+                        .0
+                        .iter()
+                        .zip(dst.chunks_exact_mut(total_dimensionality))
+                    {
+                        dst_entry[offset..offset + 3].copy_from_slice(&self.quantize_xyz_chunk(
+                            raw,
+                            mins,
+                            &quantizer,
+                            max_quantized_value,
+                        ));
+                    }
+                    return Ok(());
+                }
+                let mins = &self.min_values[..num_components];
+                for (src_entry, dst_entry) in src
+                    .chunks_exact(width)
+                    .zip(dst.chunks_exact_mut(total_dimensionality))
+                {
+                    let dst_comp = &mut dst_entry[offset..offset_end];
+                    for ((raw, d), &min_val) in
+                        src_entry.as_chunks::<4>().0.iter().zip(dst_comp).zip(mins)
+                    {
+                        let val = f32::from_le_bytes(*raw) - min_val;
+                        *d = self
+                            .stored_quantized(quantizer.quantize_float(val), max_quantized_value)
+                            as u32;
+                    }
+                }
+                return Ok(());
+            }
+        }
+
+        let mins = &self.min_values[..num_components];
+        for (i, dst_entry) in dst.chunks_exact_mut(total_dimensionality).enumerate() {
+            let att_val_idx = attribute.mapped_index(PointIndex(i as u32));
+            let Some(src_offset) = (att_val_idx.0 as usize).checked_mul(src_stride) else {
+                return Err(overflow());
+            };
+            let Some(src_end) = src_offset.checked_add(width) else {
+                return Err(overflow());
+            };
+            let Some(src_entry) = src_data.get(src_offset..src_end) else {
+                return Err(truncated());
+            };
+            let dst_comp = &mut dst_entry[offset..offset_end];
+            for ((raw, d), &min_val) in src_entry.as_chunks::<4>().0.iter().zip(dst_comp).zip(mins)
+            {
+                let val = f32::from_le_bytes(*raw) - min_val;
+                *d = self.stored_quantized(quantizer.quantize_float(val), max_quantized_value)
+                    as u32;
+            }
+        }
+
+        Ok(())
+    }
+
+    #[cfg(feature = "encoder")]
+    #[inline(always)]
+    fn quantize_xyz_chunk(
+        &self,
+        raw: &[u8; 12],
+        mins: [f32; 3],
+        quantizer: &Quantizer,
+        max_quantized_value: i32,
+    ) -> [u32; 3] {
+        let quantize = |bytes: [u8; 4], min: f32| {
+            let val = f32::from_le_bytes(bytes) - min;
+            self.stored_quantized(quantizer.quantize_float(val), max_quantized_value) as u32
+        };
+        let (components, []) = raw.as_chunks::<4>() else {
+            unreachable!("12 bytes are three 4-byte components")
+        };
+        [
+            quantize(components[0], mins[0]),
+            quantize(components[1], mins[1]),
+            quantize(components[2], mins[2]),
+        ]
+    }
 }
 
 impl AttributeTransform for AttributeQuantizationTransform {
@@ -1927,6 +2068,173 @@ mod tests {
                 0,
                 &mut err_target
             )
+            .is_err());
+    }
+
+    #[cfg(feature = "encoder")]
+    #[test]
+    fn transform_strided_u32_matches_transform_attribute() {
+        let mut src = PointAttribute::new();
+        src.init(
+            GeometryAttributeType::Position,
+            3,
+            DataType::Float32,
+            false,
+            4,
+        );
+        let samples: [[f32; 3]; 4] = [
+            [-1.5, 0.25, 10.0],
+            [0.0, 0.5, 12.5],
+            [2.0, -0.5, 15.0],
+            [3.25, 1.0, 11.25],
+        ];
+        for (i, entry) in samples.iter().enumerate() {
+            for (c, &v) in entry.iter().enumerate() {
+                src.buffer_mut().write((i * 3 + c) * 4, &v.to_le_bytes());
+            }
+        }
+
+        let mut transform = AttributeQuantizationTransform::new();
+        transform.compute_parameters(&src, 11).unwrap();
+
+        let mut expected = PointAttribute::default();
+        transform
+            .transform_attribute(&src, EntryToPointIdMap::identity(4), &mut expected)
+            .unwrap();
+        let expected_u32: Vec<u32> = expected
+            .buffer()
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| u32::from_le_bytes(c))
+            .collect();
+
+        // 1. Tight dim=3 offset=0.
+        let mut tight = vec![0u32; 4 * 3];
+        transform
+            .transform_strided_u32(&src, 4, 3, 0, &mut tight)
+            .unwrap();
+        assert_eq!(tight, expected_u32);
+
+        // 2. Strided dim=5 offset=2 with non-identity point map.
+        let mut mapped = PointAttribute::new();
+        mapped.init(
+            GeometryAttributeType::Position,
+            3,
+            DataType::Float32,
+            false,
+            4,
+        );
+        for (i, entry) in samples.iter().enumerate() {
+            for (c, &v) in entry.iter().enumerate() {
+                mapped.buffer_mut().write((i * 3 + c) * 4, &v.to_le_bytes());
+            }
+        }
+        mapped.set_explicit_mapping_from(&[
+            crate::geometry_indices::AttributeValueIndex(3),
+            crate::geometry_indices::AttributeValueIndex(1),
+            crate::geometry_indices::AttributeValueIndex(0),
+            crate::geometry_indices::AttributeValueIndex(2),
+        ]);
+        let mut expected_mapped = PointAttribute::default();
+        let ids: Vec<PointIndex> = (0..4).map(PointIndex).collect();
+        transform
+            .transform_attribute(
+                &mapped,
+                EntryToPointIdMap::from_point_indices(&ids),
+                &mut expected_mapped,
+            )
+            .unwrap();
+        let expected_mapped_u32: Vec<u32> = expected_mapped
+            .buffer()
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| u32::from_le_bytes(c))
+            .collect();
+
+        let mut strided = vec![77u32; 4 * 5];
+        transform
+            .transform_strided_u32(&mapped, 4, 5, 2, &mut strided)
+            .unwrap();
+        for i in 0..4 {
+            assert_eq!(
+                &strided[i * 5 + 2..i * 5 + 5],
+                &expected_mapped_u32[i * 3..i * 3 + 3]
+            );
+            assert_eq!(&strided[i * 5..i * 5 + 2], &[77, 77]);
+        }
+
+        // 3. Explicit grid clamping (`clamp_to_grid`).
+        let mut clamped_src = PointAttribute::new();
+        clamped_src.init(
+            GeometryAttributeType::Position,
+            3,
+            DataType::Float32,
+            false,
+            2,
+        );
+        for (i, &val) in [-0.5f32, 0.5, 1.5, 0.0, 1.0, 2.0].iter().enumerate() {
+            clamped_src.buffer_mut().write(i * 4, &val.to_le_bytes());
+        }
+        let mut clamped_transform = AttributeQuantizationTransform::new();
+        clamped_transform
+            .set_parameters(8, &[0.0, 0.0, 0.0], 1.0)
+            .unwrap();
+        clamped_transform.set_clamp_to_grid(true);
+        let mut expected_clamped = PointAttribute::default();
+        clamped_transform
+            .transform_attribute(
+                &clamped_src,
+                EntryToPointIdMap::identity(2),
+                &mut expected_clamped,
+            )
+            .unwrap();
+        let expected_clamped_u32: Vec<u32> = expected_clamped
+            .buffer()
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| u32::from_le_bytes(c))
+            .collect();
+        let mut actual_clamped = vec![0u32; 2 * 3];
+        clamped_transform
+            .transform_strided_u32(&clamped_src, 2, 3, 0, &mut actual_clamped)
+            .unwrap();
+        assert_eq!(actual_clamped, expected_clamped_u32);
+
+        // 4. Zero-component / zero-point guard and error cases: offset past dimensionality,
+        // truncated destination, and truncated source buffer.
+        let mut zero_comp = PointAttribute::new();
+        zero_comp.init(
+            GeometryAttributeType::Position,
+            0,
+            DataType::Float32,
+            false,
+            2,
+        );
+        let mut empty_dst: Vec<u32> = Vec::new();
+        assert!(transform
+            .transform_strided_u32(&zero_comp, 2, 0, 0, &mut empty_dst)
+            .is_ok());
+        assert!(transform
+            .transform_strided_u32(&src, 0, 3, 0, &mut empty_dst)
+            .is_ok());
+
+        assert!(transform
+            .transform_strided_u32(&src, 4, 5, 3, &mut strided)
+            .is_err());
+        let mut short_dst = vec![0u32; 4 * 3 - 1];
+        assert!(transform
+            .transform_strided_u32(&src, 4, 3, 0, &mut short_dst)
+            .is_err());
+        let mut truncated_src = src.clone();
+        truncated_src.buffer_mut().resize(20);
+        assert!(transform
+            .transform_strided_u32(&truncated_src, 4, 3, 0, &mut tight)
             .is_err());
     }
 }

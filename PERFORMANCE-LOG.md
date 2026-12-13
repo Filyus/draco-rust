@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-118 rounds: 76 landed, 18 diagnostic, 14 null, 8 retracted, 2 rejected.
+119 rounds: 77 landed, 18 diagnostic, 14 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -158,6 +158,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Reciprocal rABS Bit Write And Fixed FoldedBit32Encoder](#reciprocal-rabs-bit-write-and-fixed-foldedbit32encoder) | landed | `-1.0–5.6% KD-tree encode wall-clock time across dim 3..6, byte-identical` |
 | [Direct KD-Tree Float32 Dequantization](#direct-kd-tree-float32-dequantization) | landed | `-2.3–7.2% KD-tree decode wall-clock time, 214.4M -> 206.3M Ir` |
 | [Bulk DirectBitDecoder, Fixed FoldedBit32Decoder, And rANS Normalization](#bulk-directbitdecoder-fixed-foldedbit32decoder-and-rans-normalization) | landed | `-0.6–13.1% KD-tree decode, 206.3M -> 185.7M Ir` |
+| [Direct KD-Tree Float32 Quantization And Dense Attribute Packing](#direct-kd-tree-float32-quantization-and-dense-attribute-packing) | landed | `-5.3–13.5% KD-tree encode wall-clock time, -39.23M Ir` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6658,5 +6659,60 @@ match `5c9b2404` on every configuration):
 
 Under Callgrind on Linux, `rgbd` speed 5 `decode_attributes` drops from
 `206,334,998` Ir (`5c9b2404`) to `185,684,664` Ir (`-20.65M` Ir, `-10.0%`).
+
+Verdict: **landed**.
+
+## Direct KD-Tree Float32 Quantization And Dense Attribute Packing
+
+2026-12-13, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
+codegen unit, pinned to logical CPU 0). Safe Rust (`unsafe_code = "forbid"` in
+`draco-core`). Measured over baseline `a787f279`.
+
+Changes across `crates/draco-core/src/attribute_quantization_transform.rs`,
+`crates/draco-core/src/kd_tree_attributes_encoder.rs`, and
+`crates/draco-core/src/quantization_utils.rs`:
+
+1. **Direct strided quantizer (`transform_strided_u32`).** Quantizes `Float32`
+   attributes straight into interleaved `PointDVector` `u32` slots inside
+   `KdTreeAttributesEncoder::transform_attributes_to_portable_format`,
+   eliminating the intermediate `Uint32` portable `PointAttribute` allocation
+   (2.4 MB at 200k 3D points), temporary byte serialization, and second-pass
+   `read_as_u32` unpacking, with `#[inline(always)]` on
+   `Quantizer::quantize_float` and specialized `as_chunks::<12>()` paths for
+   dense identity 3-component attributes.
+2. **Dense-identity integer packing and branchless `num_bits`.** Packed dense
+   identity `Uint8`, `Uint16`, and strided `Uint32` attributes in
+   `transform_attributes_to_portable_format` directly from slice chunks
+   without `mapped_index` or `read_as_u32`, and replaced the per-element
+   branching `leading_zeros` loop for `num_bits` with an auto-vectorizable
+   bitwise OR fold (`32 - max_or.leading_zeros()`).
+
+200,000-point synthetic clouds (CPU 0 medians; FNV-1a outputs match `a787f279`
+on every configuration):
+
+| Case | `a787f279` (enc ms) | This commit (enc ms) | Change |
+| --- | ---: | ---: | ---: |
+| `xyz dim=3` speed 0 / 5 / 8 | `18.39 / 15.15 / 14.33` | `17.13 / 14.06 / 13.06` | `-6.9 / -7.2 / -8.9%` |
+| `lidar dim=4` speed 0 / 5 / 8 | `19.66 / 15.78 / 15.03` | `17.85 / 14.04 / 13.47` | `-9.2 / -11.0 / -10.4%` |
+| `rgbd dim=4` (`rgba a=ff`) speed 0 / 5 / 8 | `25.39 / 24.69 / 23.05` | `23.49 / 23.38 / 21.40` | `-7.5 / -5.3 / -7.2%` |
+| `lidar dim=5` speed 0 / 5 / 8 | `21.27 / 17.85 / 17.25` | `19.19 / 15.53 / 14.92` | `-9.8 / -13.0 / -13.5%` |
+| `pos+rgb dim=6` speed 0 / 5 / 8 | `24.93 / 20.53 / 19.51` | `23.34 / 18.61 / 17.53` | `-6.4 / -9.4 / -10.1%` |
+
+Under Callgrind on Linux, `rgbd` speed 5 `transform_attributes_to_portable_format`
+drops `40,752,282 -> 29,220,820` Ir (`-11.53M` Ir) and `encode_attributes` drops
+`284,342,623 -> 256,642,473` Ir (`-27.70M` Ir), cutting combined attribute
+quantization, packing, and tree encoding from `325,094,905` to `285,863,293` Ir
+(`-39.23M` Ir, `-12.1%`).
+
+Two shapes in this code carry the speed (2026-12-14, same machine and probe,
+byte-identical output). The three-component branch of `transform_strided_u32`
+slices its destination as `offset..offset + 3`: with a runtime end,
+`copy_from_slice` no longer sees a constant length, and the transform stage
+measured `0.96 -> 1.75 ms` on every cloud carrying positions. The dense packing
+helper keeps a loop of its own for one-component attributes, at every width;
+without it `lidar dim=5` transform measured `+0.08 ms`. A separate
+`total_dimensionality == 3` branch beside the general three-component one
+measured nothing (`0.93` against `0.96 ms`), and neither did writing
+`quantize_xyz_chunk` with `std::array::from_fn`.
 
 Verdict: **landed**.
