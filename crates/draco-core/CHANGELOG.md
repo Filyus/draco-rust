@@ -51,11 +51,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   output in one copy.
 - **Const-dimension KD-tree stack walk (`dim = 3..=6`).** Specialize
   `DynamicIntegerPointsKdTreeEncoder` and `DynamicIntegerPointsKdTreeDecoder`
-  with fixed-size `[u32; DIM]` stack frames and in-place right-child
-  continuation, avoiding undo-log unwinding and dynamic row slicing for
-  3-to-6-dimensional clouds (with lower instruction counts and faster decoding,
-  while `speed = 0` encoding stays slightly sensitive to the larger binary
-  layout).
+  with fixed-size `[u32; DIM]` stack frames, in-place right-child continuation,
+  and inline small-node `cl=6` axis selection, avoiding undo-log unwinding and
+  dynamic row slicing for 3-to-6-dimensional clouds.
 
 ### Changed
 
