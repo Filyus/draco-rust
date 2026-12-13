@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-113 rounds: 71 landed, 18 diagnostic, 14 null, 8 retracted, 2 rejected.
+114 rounds: 72 landed, 18 diagnostic, 14 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -153,6 +153,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Writing Sequential Face Indices](#writing-sequential-face-indices) | landed | `11-18% less encode time on grids with varint indices` |
 | [Traversal and KD-Tree Bit Streams](#traversal-and-kd-tree-bit-streams) | null | `small changes overlap the movement of unrelated controls` |
 | [KD-Tree: Constant-Bit Skip, dim 3–6 Specialization, And IterMut Partition](#kd-tree-constant-bit-skip-dim-36-specialization-and-itermut-partition) | landed | `cl=6 dim=4–6 -25% to -50% encode, IterMut partition -5–8% dim=3, byte-identical` |
+| [DirectBitEncoder u64 Buffer And KD-Tree Identity Attribute Packing](#directbitencoder-u64-buffer-and-kd-tree-identity-attribute-packing) | landed | `-29–33% DirectBitEncoder Ir, -781.3 KiB point_ids allocs at 200k points` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6439,5 +6440,41 @@ CPU 0; FNV-1a hashes matched `f479a4ad` on every configuration):
 | `raw kdtree dim=4` `bits=14` `cl=6 / 5 / 2` | `26.06 / 20.71 / 20.29` | `19.89 / 17.80 / 17.45` | `-23.7 / -14.1 / -14.0%` |
 | `raw kdtree dim=5` `bits=14` `cl=6 / 5 / 2` | `27.02 / 21.06 / 20.74` | `21.21 / 18.88 / 18.45` | `-21.5 / -10.4 / -11.0%` |
 | `raw kdtree dim=6` `bits=14` `cl=6 / 5 / 2` | `28.05 / 21.70 / 21.51` | `21.43 / 19.26 / 18.77` | `-23.6 / -11.2 / -12.7%` |
+
+Verdict: **landed**.
+
+## DirectBitEncoder u64 Buffer And KD-Tree Identity Attribute Packing
+
+2026-12-13, AMD Ryzen AI 7 350, Ubuntu WSL Callgrind (`Ir`) and Windows
+(`rustc 1.100.0`, release LTO, one codegen unit). Measured over `063fd25d`.
+
+Two changes across `crates/draco-core/src/direct_bit_encoder.rs` and
+`crates/draco-core/src/kd_tree_attributes_encoder.rs`:
+
+1. **`DirectBitEncoder` 64-bit accumulator.** Buffering written bits in
+   `local_bits: u64` eliminates the `nbits <= remaining` word-crossing branch
+   in `encode_least_significant_bits32` while preserving MSB-first bit masking.
+2. **Identity mapping in `KdTreeAttributesEncoder`.** Skips allocating
+   `point_ids` (`800 KiB` at 200k points) in
+   `transform_attributes_to_portable_format` when an attribute is
+   identity-mapped (also unlocking `AttributeQuantizationTransform`'s
+   3-component fast path), and adds a direct `as_chunks::<4>` copy when one
+   dense identity `Uint32` attribute fills `PointDVector`.
+
+Callgrind instruction counts (200k-point clouds, 12-bit positions):
+
+- `lidar dim=5` speed 5 (`cl=5`): `253.7M -> 241.8M` Ir (`direct_bit_encoder`
+  `22.2M -> 14.9M`, `-32.9%`).
+- `lidar dim=5` speed 0 (`cl=6`): `329.1M -> 317.8M` Ir (`direct_bit_encoder`
+  `22.2M -> 15.0M`).
+- `rgbd dim=4` (`rgba a=ff`) speed 5: `direct_bit_encoder` `20.4M -> 14.4M` Ir
+  (`-29.8%`); total `333.4M -> 328.9M` Ir.
+
+A nested multi-attribute `chunks_exact` packing loop in `encode_attributes`
+was also measured in Callgrind and rejected (`+1.7M` to `+3.6M` Ir over the
+per-point path on multi-attribute clouds); only the single-attribute identity
+fast path was kept. Clock medians stayed within run-to-run spread on CPU 0;
+keeping the changes for the `-781.3 KiB` allocation reduction and `-5M` to
+`-12M` Ir drop.
 
 Verdict: **landed**.

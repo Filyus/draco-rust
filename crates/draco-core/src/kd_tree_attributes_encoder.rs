@@ -76,7 +76,7 @@ impl KdTreeAttributesEncoder {
         self.min_signed_values.clear();
 
         let num_points = point_cloud.num_points();
-        let point_ids: Vec<PointIndex> = (0..num_points).map(|i| PointIndex(i as u32)).collect();
+        let mut explicit_point_ids: Option<Vec<PointIndex>> = None;
 
         let mut total_components: u32 = 0;
         for &att_id in &self.attribute_ids {
@@ -101,11 +101,15 @@ impl KdTreeAttributesEncoder {
                     );
                     portable_att.set_identity_mapping();
 
-                    transform.transform_attribute(
-                        att,
-                        EntryToPointIdMap::from_point_indices(&point_ids),
-                        &mut portable_att,
-                    )?;
+                    let point_map = if att.is_mapping_identity() {
+                        EntryToPointIdMap::from_point_indices(&[])
+                    } else {
+                        let ids = explicit_point_ids.get_or_insert_with(|| {
+                            (0..num_points).map(|i| PointIndex(i as u32)).collect()
+                        });
+                        EntryToPointIdMap::from_point_indices(ids)
+                    };
+                    transform.transform_attribute(att, point_map, &mut portable_att)?;
 
                     self.attribute_quantization_transforms
                         .push((att_id, transform));
@@ -210,20 +214,40 @@ impl KdTreeAttributesEncoder {
             let num_att_components = src.num_components() as usize;
             let stride = src.byte_stride() as usize;
             let component_size = src.data_type().byte_length();
+            let total_dim = self.num_components as usize;
+            let dense_identity = src.is_mapping_identity()
+                && stride == num_att_components * component_size
+                && num_points
+                    .checked_mul(stride)
+                    .is_some_and(|n| src.buffer().data_size() >= n);
 
             match src.data_type() {
                 DataType::Uint32 => {
-                    for p in 0..num_points {
-                        let avi = src.mapped_index(PointIndex(p as u32));
-                        let base = avi.0 as usize * stride;
-                        let dst = point_vector.point_mut(p);
-                        for c in 0..num_att_components {
-                            let v = read_as_u32(
-                                src.buffer(),
-                                base + c * component_size,
-                                DataType::Uint32,
-                            );
-                            dst[num_processed_components + c] = v;
+                    if dense_identity
+                        && total_dim == num_att_components
+                        && num_processed_components == 0
+                    {
+                        let src_bytes = &src.buffer().data()[..num_points * stride];
+                        for (dst, raw) in point_vector
+                            .as_mut_slice()
+                            .iter_mut()
+                            .zip(src_bytes.as_chunks::<4>().0)
+                        {
+                            *dst = u32::from_le_bytes(*raw);
+                        }
+                    } else {
+                        for p in 0..num_points {
+                            let avi = src.mapped_index(PointIndex(p as u32));
+                            let base = avi.0 as usize * stride;
+                            let dst = point_vector.point_mut(p);
+                            for c in 0..num_att_components {
+                                let v = read_as_u32(
+                                    src.buffer(),
+                                    base + c * component_size,
+                                    DataType::Uint32,
+                                );
+                                dst[num_processed_components + c] = v;
+                            }
                         }
                     }
                 }
