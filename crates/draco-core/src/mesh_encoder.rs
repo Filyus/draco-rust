@@ -1285,11 +1285,10 @@ impl MeshEncoder {
             // all, so every sequential mesh below 2.2 with 65536 or more
             // points was written unreadable; 1.3 is a claimed version, so
             // this one is a live fix, not just parity.
-            for face_id in 0..mesh.num_faces() {
-                let face = mesh.face(FaceIndex(face_id as u32));
-                for i in 0..3 {
-                    out_buffer.encode_varint(face[i].0 as u64);
-                }
+            // validate_face_indices checked every index against num_points.
+            out_buffer.reserve(mesh.num_faces() * 9);
+            for index in mesh.faces().as_flattened() {
+                out_buffer.encode_varint_u21(index.0);
             }
         } else {
             // Default: use u32 for very large meshes

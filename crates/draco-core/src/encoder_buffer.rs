@@ -202,6 +202,26 @@ impl EncoderBuffer {
         self.buffer.push(val);
     }
 
+    pub(crate) fn reserve(&mut self, additional: usize) {
+        self.buffer.reserve(additional);
+    }
+
+    /// A validated point index below 2^21 occupies at most three bytes.
+    #[inline]
+    pub(crate) fn encode_varint_u21(&mut self, index: u32) {
+        debug_assert!(index < 1 << 21);
+        let low = index as u8;
+        let mid = (index >> 7) as u8;
+        if index >= 1 << 14 {
+            self.buffer
+                .extend_from_slice(&[low | 128, mid | 128, (index >> 14) as u8]);
+        } else if index >= 128 {
+            self.buffer.extend_from_slice(&[low | 128, mid]);
+        } else {
+            self.buffer.push(low);
+        }
+    }
+
     /// Appends a little-endian `u16`.
     pub fn encode_u16(&mut self, val: u16) {
         self.buffer.extend_from_slice(&val.to_le_bytes());
@@ -252,5 +272,23 @@ impl EncoderBuffer {
     /// Returns the encoded byte length.
     pub fn size(&self) -> usize {
         self.buffer.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn point_indices_match_generic_varints() {
+        let mut expected = EncoderBuffer::new();
+        let mut actual = EncoderBuffer::new();
+        for index in 0..(1u32 << 21) {
+            expected.clear();
+            actual.clear();
+            expected.encode_varint(index);
+            actual.encode_varint_u21(index);
+            assert_eq!(actual.data(), expected.data(), "index {index}");
+        }
     }
 }
