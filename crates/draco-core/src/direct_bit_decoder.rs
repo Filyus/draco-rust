@@ -104,6 +104,53 @@ impl DirectBitDecoder {
         }
     }
 
+    /// Reads `DIM` sequential bit fields in rotated axis order starting at
+    /// `start_axis`, when their total width `total_bits` fits in `1..=32` bits,
+    /// from a single 64-bit window lookup.
+    #[inline]
+    pub(crate) fn decode_rotated_bits_32<const DIM: usize>(
+        &mut self,
+        start_axis: usize,
+        nbits: &[u32; DIM],
+        total_bits: u32,
+        out: &mut [u32; DIM],
+    ) -> bool {
+        if total_bits == 0 || total_bits > 32 || start_axis >= DIM {
+            return false;
+        }
+        let mut acc = match self.bits.get(self.pos..) {
+            Some([word_l, word_r, ..]) => {
+                ((u64::from(*word_l) << 32) | u64::from(*word_r)) << self.num_used_bits
+            }
+            Some([word]) => {
+                if total_bits > 32 - self.num_used_bits {
+                    return false;
+                }
+                u64::from(*word) << (32 + self.num_used_bits)
+            }
+            _ => return false,
+        };
+
+        let mut j = start_axis;
+        for _ in 0..DIM {
+            let nb = nbits[j];
+            out[j] = if nb != 0 {
+                if nb > 32 {
+                    return false;
+                }
+                let val = (acc >> (64 - nb)) as u32;
+                acc <<= nb;
+                val
+            } else {
+                0
+            };
+            j = if j + 1 == DIM { 0 } else { j + 1 };
+        }
+
+        self.consume(total_bits);
+        true
+    }
+
     pub fn end_decoding(&mut self) {}
 }
 
@@ -242,5 +289,58 @@ mod tests {
                 assert_eq!(dec.decode_next_bit(), Some(false));
             }
         }
+    }
+
+    #[cfg(feature = "encoder")]
+    #[test]
+    fn decode_rotated_bits_32_matches_sequential_reads_and_validates_bounds() {
+        use crate::direct_bit_encoder::DirectBitEncoder;
+        use crate::encoder_buffer::EncoderBuffer;
+
+        for start_axis in 0..4usize {
+            for offset in [0u32, 7, 19, 31] {
+                let nbits = [8u32, 0, 13, 11]; // sum == 32
+                let vals = [0xA5u32, 0, 0x1B39, 0x5E7];
+
+                let mut enc = DirectBitEncoder::new();
+                enc.start_encoding();
+                for i in 0..offset {
+                    enc.encode_bit((i & 1) != 0);
+                }
+                let mut j = start_axis;
+                for _ in 0..4 {
+                    if nbits[j] != 0 {
+                        enc.encode_least_significant_bits32(nbits[j], vals[j]);
+                    }
+                    j = (j + 1) % 4;
+                }
+                enc.encode_bit(true);
+
+                let mut enc_buf = EncoderBuffer::new();
+                enc.end_encoding(&mut enc_buf);
+
+                let mut dec = DirectBitDecoder::new();
+                let mut dec_buf = DecoderBuffer::new(enc_buf.data());
+                assert!(dec.start_decoding(&mut dec_buf));
+                for i in 0..offset {
+                    assert_eq!(dec.decode_next_bit(), Some((i & 1) != 0));
+                }
+                let mut out = [99u32; 4];
+                assert!(dec.decode_rotated_bits_32(start_axis, &nbits, 32, &mut out));
+                assert_eq!(out, vals, "start_axis={start_axis} offset={offset}");
+                assert_eq!(dec.decode_next_bit(), Some(true));
+            }
+        }
+
+        // Single-word tail exact fit and overflow rejection.
+        let mut dec = DirectBitDecoder::new();
+        dec.bits.push(0xABCD_0000);
+        let mut out = [0u32; 3];
+        assert!(!dec.decode_rotated_bits_32(0, &[8, 8, 17], 33, &mut out));
+        assert!(!dec.decode_rotated_bits_32(3, &[8, 8, 8], 24, &mut out));
+        assert!(!dec.decode_rotated_bits_32(0, &[0, 0, 0], 0, &mut out));
+        assert!(dec.decode_rotated_bits_32(1, &[0, 8, 8], 16, &mut out));
+        assert_eq!(out, [0, 0xAB, 0xCD]);
+        assert!(!dec.decode_rotated_bits_32(0, &[8, 8, 1], 17, &mut out));
     }
 }

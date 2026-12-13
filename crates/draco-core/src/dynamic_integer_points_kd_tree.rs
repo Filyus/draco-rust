@@ -71,6 +71,16 @@ fn increment_mod(v: u32, m: u32) -> u32 {
     }
 }
 
+/// The axis after `axis` in a scan that wraps from the last axis to the first.
+#[inline(always)]
+fn next_axis<const DIM: usize>(axis: usize) -> usize {
+    if axis + 1 == DIM {
+        0
+    } else {
+        axis + 1
+    }
+}
+
 /// Evaluates `$body` with `$D` bound to the runtime dimension `$dim` as a
 /// `const usize` when it is one of the specialized 3..=6, and `$fallback`
 /// otherwise. Picking a const-generic instance takes a `match` on the runtime
@@ -598,6 +608,56 @@ impl DynamicIntegerPointsKdTreeEncoder {
             .encode_least_significant_bits32(nbits, value);
     }
 
+    fn encode_leaf_fixed<const DIM: usize>(
+        &mut self,
+        points: &PointDVector,
+        begin: usize,
+        end: usize,
+        axis_start: usize,
+        levels: &[u32],
+    ) {
+        let levels: &[u32; DIM] = levels[..DIM].try_into().unwrap();
+        let mut nbits = [0u32; DIM];
+        let mut total_bits = 0u32;
+        for j in 0..DIM {
+            let nb = self.bit_length - levels[j];
+            nbits[j] = nb;
+            total_bits += nb;
+        }
+        if total_bits == 0 {
+            return;
+        }
+        let pts = &points.as_slice().as_chunks::<DIM>().0[begin..end];
+        if total_bits <= 32 {
+            for pt in pts {
+                let mut acc = 0u64;
+                let mut j = axis_start;
+                for _ in 0..DIM {
+                    let nb = nbits[j];
+                    if nb != 0 {
+                        let mask = u32::MAX >> (32 - nb);
+                        acc = (acc << nb) | u64::from(pt[j] & mask);
+                    }
+                    j = next_axis::<DIM>(j);
+                }
+                self.remaining_bits_encoder
+                    .encode_least_significant_bits32(total_bits, acc as u32);
+            }
+            return;
+        }
+        for pt in pts {
+            let mut j = axis_start;
+            for _ in 0..DIM {
+                let nb = nbits[j];
+                if nb != 0 {
+                    self.remaining_bits_encoder
+                        .encode_least_significant_bits32(nb, pt[j]);
+                }
+                j = next_axis::<DIM>(j);
+            }
+        }
+    }
+
     fn encode_internal(&mut self, points: &mut PointDVector) {
         // The row and the log live on `self` so their allocations outlast one
         // call, and are taken out for the walk so the coders can borrow
@@ -679,13 +739,21 @@ impl DynamicIntegerPointsKdTreeEncoder {
 
             if num_remaining_points <= 2 {
                 let axis_start = axis as usize;
-                for p in begin..end {
-                    let point = points.point(p);
-                    for axis_j in (axis_start..dimension).chain(0..axis_start) {
-                        let num_bits = self.bit_length - levels[axis_j];
-                        if num_bits != 0 {
-                            self.remaining_bits_encoder
-                                .encode_least_significant_bits32(num_bits, point[axis_j]);
+                match dimension {
+                    3 => self.encode_leaf_fixed::<3>(points, begin, end, axis_start, levels),
+                    4 => self.encode_leaf_fixed::<4>(points, begin, end, axis_start, levels),
+                    5 => self.encode_leaf_fixed::<5>(points, begin, end, axis_start, levels),
+                    6 => self.encode_leaf_fixed::<6>(points, begin, end, axis_start, levels),
+                    _ => {
+                        for p in begin..end {
+                            let point = points.point(p);
+                            for axis_j in (axis_start..dimension).chain(0..axis_start) {
+                                let num_bits = self.bit_length - levels[axis_j];
+                                if num_bits != 0 {
+                                    self.remaining_bits_encoder
+                                        .encode_least_significant_bits32(num_bits, point[axis_j]);
+                                }
+                            }
                         }
                     }
                 }
@@ -960,19 +1028,52 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
     ) -> bool {
         let base: &[u32; DIM] = base.try_into().unwrap();
         let levels: &[u32; DIM] = levels.try_into().unwrap();
-        for _ in 0..num_remaining_points {
-            let mut pt = [0u32; DIM];
-            for axis_j in (axis..DIM).chain(0..axis) {
-                let num_bits = self.bit_length - levels[axis_j];
-                let mut value = 0u32;
-                if num_bits != 0
-                    && !self
-                        .remaining_bits_decoder
-                        .decode_least_significant_bits32(num_bits, &mut value)
+        let mut nbits = [0u32; DIM];
+        let mut total_bits = 0u32;
+        for j in 0..DIM {
+            let nb = self.bit_length - levels[j];
+            nbits[j] = nb;
+            total_bits += nb;
+        }
+        if total_bits == 0 {
+            for _ in 0..num_remaining_points {
+                out.extend_from_slice(base);
+                self.num_decoded_points += 1;
+            }
+            return true;
+        }
+        if total_bits <= 32 {
+            for _ in 0..num_remaining_points {
+                let mut pt = [0u32; DIM];
+                if !self
+                    .remaining_bits_decoder
+                    .decode_rotated_bits_32(axis, &nbits, total_bits, &mut pt)
                 {
                     return false;
                 }
-                pt[axis_j] = value | base[axis_j];
+                for j in 0..DIM {
+                    pt[j] |= base[j];
+                }
+                out.extend_from_slice(&pt);
+                self.num_decoded_points += 1;
+            }
+            return true;
+        }
+        for _ in 0..num_remaining_points {
+            let mut pt = [0u32; DIM];
+            let mut j = axis;
+            for _ in 0..DIM {
+                let nb = nbits[j];
+                let mut value = 0u32;
+                if nb != 0
+                    && !self
+                        .remaining_bits_decoder
+                        .decode_least_significant_bits32(nb, &mut value)
+                {
+                    return false;
+                }
+                pt[j] = value | base[j];
+                j = next_axis::<DIM>(j);
             }
             out.extend_from_slice(&pt);
             self.num_decoded_points += 1;

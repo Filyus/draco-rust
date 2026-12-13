@@ -60,9 +60,7 @@ impl DirectBitEncoder {
         self.bits.push((self.local_bits >> 32) as u32);
         let size_in_bytes = (self.bits.len() as u32) * 4;
         target_buffer.encode_u32(size_in_bytes);
-        for &w in &self.bits {
-            target_buffer.encode_u32(w);
-        }
+        target_buffer.encode_u32_slice(&self.bits);
         self.clear();
     }
 }

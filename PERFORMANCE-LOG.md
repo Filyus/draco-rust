@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-119 rounds: 77 landed, 18 diagnostic, 14 null, 8 retracted, 2 rejected.
+120 rounds: 78 landed, 18 diagnostic, 14 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -159,6 +159,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Direct KD-Tree Float32 Dequantization](#direct-kd-tree-float32-dequantization) | landed | `-2.3–7.2% KD-tree decode wall-clock time, 214.4M -> 206.3M Ir` |
 | [Bulk DirectBitDecoder, Fixed FoldedBit32Decoder, And rANS Normalization](#bulk-directbitdecoder-fixed-foldedbit32decoder-and-rans-normalization) | landed | `-0.6–13.1% KD-tree decode, 206.3M -> 185.7M Ir` |
 | [Direct KD-Tree Float32 Quantization And Dense Attribute Packing](#direct-kd-tree-float32-quantization-and-dense-attribute-packing) | landed | `-5.3–13.5% KD-tree encode wall-clock time, -39.23M Ir` |
+| [Batched KD-Tree Leaf Bit Coding And Bulk DirectBitEncoder Write](#batched-kd-tree-leaf-bit-coding-and-bulk-directbitencoder-write) | landed | `-3.4–11.7% KD-tree decode & encode, -35.19M Ir` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6714,5 +6715,50 @@ without it `lidar dim=5` transform measured `+0.08 ms`. A separate
 `total_dimensionality == 3` branch beside the general three-component one
 measured nothing (`0.93` against `0.96 ms`), and neither did writing
 `quantize_xyz_chunk` with `std::array::from_fn`.
+
+Verdict: **landed**.
+
+## Batched KD-Tree Leaf Bit Coding And Bulk DirectBitEncoder Write
+
+2026-12-14, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
+codegen unit, pinned to logical CPU 0) and Ubuntu WSL Callgrind (`Ir`). Safe
+Rust (`unsafe_code = "forbid"` in `draco-core`). Measured over `0f77189b`.
+
+Changes across `crates/draco-core/src/dynamic_integer_points_kd_tree.rs`,
+`crates/draco-core/src/direct_bit_decoder.rs`,
+`crates/draco-core/src/direct_bit_encoder.rs`, and
+`crates/draco-core/src/encoder_buffer.rs`:
+
+1. **Batched 32-bit leaf bit coding (`dim = 3..=6`).** Added
+   `DynamicIntegerPointsKdTreeEncoder::encode_leaf_fixed` and
+   `DirectBitDecoder::decode_rotated_bits_32`: when a leaf's remaining bit
+   widths across `DIM` axes total `1..=32` bits, the encoder packs all axes of
+   a point into one `u64` accumulator and emits a single
+   `encode_least_significant_bits32` call, and `decode_leaf_fixed` reads all
+   axes from a single 64-bit window lookup, avoiding per-component `.chain()`
+   iteration and repeated `DirectBitEncoder`/`DirectBitDecoder` state updates.
+2. **Bulk word copy in `DirectBitEncoder::end_encoding`.** Added
+   `EncoderBuffer::encode_u32_slice` (`bytemuck::cast_slice` on little-endian
+   hosts) to flush `self.bits` in one contiguous slice extend instead of
+   per-word `encode_u32` calls.
+
+200,000-point synthetic clouds (CPU 0 medians; FNV-1a hashes match `0f77189b` on
+every configuration):
+
+| Case | Before (enc / dec ms) | After (enc / dec ms) | Change (enc / dec) |
+| --- | ---: | ---: | ---: |
+| `xyz dim=3` speed 0 / 5 / 8 | `17.13 / 8.07`, `14.06 / 8.01`, `13.06 / 7.77` | `16.85 / 7.61`, `13.40 / 7.39`, `12.54 / 7.10` | `-1.6 / -5.7%`, `-4.7 / -7.7%`, `-4.0 / -8.6%` |
+| `lidar dim=4` speed 0 / 5 / 8 | `17.85 / 8.23`, `14.04 / 6.62`, `13.47 / 6.66` | `17.03 / 7.40`, `12.95 / 6.10`, `12.46 / 5.88` | `-4.6 / -10.1%`, `-7.8 / -7.9%`, `-7.5 / -11.7%` |
+| `rgbd dim=4` (`rgba a=ff`) speed 0 / 5 / 8 | `23.49 / 9.89`, `23.38 / 11.28`, `21.40 / 10.90` | `22.94 / 9.83`, `22.27 / 10.53`, `20.68 / 10.03` | `-2.3 / -0.6%`, `-4.7 / -6.6%`, `-3.4 / -8.0%` |
+| `lidar dim=5` speed 0 / 5 / 8 | `19.19 / 8.86`, `15.53 / 7.76`, `14.92 / 7.63` | `18.44 / 8.55`, `14.86 / 7.71`, `13.99 / 7.57` | `-3.9 / -3.5%`, `-4.3 / -0.6%`, `-6.2 / -0.8%` |
+| `pos+rgb dim=6` speed 0 / 5 / 8 | `23.34 / 11.37`, `18.61 / 10.73`, `17.53 / 10.48` | `22.47 / 10.93`, `17.06 / 10.05`, `16.36 / 9.57` | `-3.7 / -3.9%`, `-8.3 / -6.3%`, `-6.7 / -8.7%` |
+| `raw kdtree dim=3..6` (`14b`) `cl=5` (enc) | `16.43 / 17.35 / 17.96 / 18.70` | `15.78 / 17.00 / 17.63 / 18.16` | `-4.0 / -2.0 / -1.8 / -2.9%` |
+| `raw kdtree dim=3..6` (`14b`) `cl=5` (dec) | `4.99 / 5.09 / 5.62 / 6.36` | `4.46 / 5.01 / 5.70 / 6.03` | `-10.6 / -1.6 / +1.4 / -5.2%` |
+
+Under Callgrind on Linux (`cg-rgbd-dec 5` against `0f77189b`), total instructions
+drop `501,475,148 -> 466,280,240` Ir (`-35.19M` Ir, `-7.0%`): `encode_points`
+drops `255,938,753 -> 242,738,937` Ir (`direct_bit_encoder` `17.04M -> 8.38M`,
+`-50.8%`), and `decode_attributes` drops `185,684,696 -> 163,689,495` Ir
+(`-22.00M` Ir, `-11.8%`).
 
 Verdict: **landed**.
