@@ -71,21 +71,21 @@ For the detailed algorithm matrix, see
 
 ```toml
 [dependencies]
-draco-core = "2.5"
+draco-core = "2.6"
 ```
 
 Decoder-only builds:
 
 ```toml
 [dependencies]
-draco-core = { version = "2.5", default-features = false, features = ["decoder"] }
+draco-core = { version = "2.6", default-features = false, features = ["decoder"] }
 ```
 
 Encoder-only builds:
 
 ```toml
 [dependencies]
-draco-core = { version = "2.5", default-features = false, features = ["encoder"] }
+draco-core = { version = "2.6", default-features = false, features = ["encoder"] }
 ```
 
 ## Feature Flags
@@ -100,6 +100,7 @@ draco-core = { version = "2.5", default-features = false, features = ["encoder"]
 | `legacy_bitstream_encode` | yes | Compatibility support for writing older Draco bitstream layouts and deprecated prediction schemes. |
 | `legacy_bitstream_decode` | yes | Decode older Draco bitstreams and deprecated prediction schemes. |
 | `debug_logs` | no | Internal diagnostics. |
+| `decode_phases` | no | Opt-in `DECODE_PHASES` wall-clock phase probe for profiling. |
 | `force_sequential_seeds` | no | Test/debug control for deterministic seed behavior. |
 
 ## Quick Start
