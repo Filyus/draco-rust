@@ -9,408 +9,176 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.12.0](https://github.com/Filyus/draco-rust/compare/draco-gltf-v0.11.1...draco-gltf-v0.12.0) - 2026-12-13
+
 ### API
 
-- **GLB buffer metadata preservation and fail-closed multi-buffer consolidation.**
-  GLB V2/V3 export now preserves `name`, `extras`, and `extensions` on a single
-  buffer. **Behavior change:** when merging multiple buffers (`buffers.len() > 1`)
-  into one GLB binary chunk, unregistered extensions now refuse export by name
-  instead of merging blindly; custom handlers opt in explicitly via
-  `ExtensionHandler::allows_glb_buffer_consolidation` (defaulting to `false`
-  because GLB consolidation rebases `bufferViews` without invoking
-  `remap_binary_references`) and can be queried through
-  `ExtensionRegistry::allows_glb_buffer_consolidation`, or callers can register
-  `BinaryFreeExtension` / export `.gltf` via `Import::to_gltf_output`.
-  `Import::to_bytes_with_options` with `ExportOptions::allow_unverified_extensions`
-  merges past such extensions instead and names them in
-  `ExportOutput::unverified_extensions`; an extension on a buffer object, or an
-  animation pointer into `/buffers`, still refuses, since the merge would
-  certainly lose it.
-- **GLB v3 keeps a glTF 2.1 document's buffers apart.** Written as `GlbV3`, a
-  2.1 document with several buffers gets one BIN chunk per buffer, each buffer
-  naming its own through `chunk`, so no buffer index or offset moves and no
-  extension is checked. A 2.0 document has no `buffer.chunk` and still merges.
-- **GLB output keeps the chunks an extension added.** A chunk of a type this
-  crate does not know, and in version 3 a BIN chunk no buffer names or a JSON
-  chunk after the document's own, used to be dropped on import; `Import::glb_extra_chunks` now carries each as a
-  `GlbExtraChunk` with its index, type, encoding and bytes; an empty plain
-  BIN chunk carries nothing and is not kept. GLB v3 output keeps each at its
-  index and places the BIN chunks around them, so a buffer keeps the chunk it
-  named while that is free, and fills an index left over with an empty BIN
-  chunk. The document's JSON chunk stays behind the extra chunks kept from
-  before it, since version 3 lets other chunks precede it, and is first when
-  none is, since binary chunks are recommended after it; a buffer placed anew
-  goes after it. A
-  glTF 2.0 document reads its buffer only from chunk 1 behind a JSON chunk
-  0, so for one an extra at index 0 or 1 refuses. GLB v2
-  output writes them after the BIN chunk in their old order, which moves them
-  when the BIN chunk appears or goes, and names each one it moves in
-  `ExportOutput::moved_glb_chunks`; it refuses one that is a second BIN or
-  JSON chunk or has a version 3 encoding (`GlbExtraChunk::fits_glb_v2`). `.gltf` output
-  refuses while any remain; `Import::retain_glb_extra_chunks` drops them.
-  Extra chunks count toward `ResourceLimits::max_total_buffer_bytes`.
-- **A GLB v3 buffer keeps the type of the chunk it names.** glTF 2.1 lets
-  `buffer.chunk` name a chunk of any type, such as a second JSON chunk holding
-  an embedded asset. GLB v3 output wrote every buffer as BIN; a buffer that
-  still names its source chunk and holds all of it is now written back in a
-  chunk of that type, while one holding only a prefix gets BIN.
-  `embed_images_in_place` drops the `chunk` of the buffer it grows, which
-  then gets a BIN chunk.
-- **GLB output of a document without buffer bytes loads again.** A document
-  with no buffers no longer gains an empty buffer it cannot read back, and an
-  empty buffer keeps the empty BIN chunk it is read from.
-- **`EXT_lights_image_based`, `KHR_xmp_json_ld`, `MSFT_lod` and
-  `MSFT_texture_dds` join `BINARY_FREE_EXTENSIONS`**, each checked against its
-  published specification; `CESIUM_primitive_outline`, which names an accessor,
-  is accepted by buffer merging and compaction only.
-- **`Import::materialize_meshopt_in_place` and `Import::embed_images_in_place`.**
-  `materialize_meshopt_in_place` strips `EXT_meshopt_compression` and
-  `KHR_meshopt_compression` metadata and drops orphaned compressed source
-  buffers once import has decoded the fallback buffers, enabling plain GLB
-  export or Draco recompression without manual JSON post-processing.
-  `embed_images_in_place` resolves URI-backed `images[]` entries (both external
-  files via `ResourceResolver` and `data:` URIs) into a binary buffer view with
-  `mimeType` for self-contained GLB export. The bytes are appended to
-  `buffers[0]` unless that buffer carries an extension, so a one-buffer
-  document stays one buffer; that buffer then loses its URI, which no longer
-  names its bytes, so `.gltf` output goes through `to_gltf_output`. A missing
-  `mimeType` is taken from the image's
-  signature before a `data:` media type, which counts only when it is one an
-  image may declare (PNG, JPEG, WebP, KTX2 or AVIF, in any case).
-- **3D Tiles Next `EXT_instance_features` and feature-ID quantization guard.**
-  `EXT_instance_features` is now registered in `BINARY_FREE_EXTENSIONS` (its
-  instance attribute accessors are already tracked and remapped by
-  `EXT_mesh_gpu_instancing`), and `_FEATURE_ID_N` / `_BATCHID` semantics are
-  always left unquantized even when `QuantizationBits::generic` is set, so
-  `Float32` feature and batch IDs do not drift onto wrong metadata rows.
+- **Breaking: `Document` root `uniqueIds` replaces per-object `uid()` accessors.**
+  Per-object `uid()` accessors and per-object `uid` checks are removed in favour
+  of `Document::unique_ids` and `Document::unique_id`. Under `Gltf20`, root
+  `uniqueIds` is refused like other 2.1 fields.
+- **Breaking: `GltfBufferReference` adds `any_glb_v2_padding`.** External struct
+  literals must initialize the new field, which distinguishes glTF 2.0
+  zero-padding rules from glTF 2.1's arbitrary padding bytes inside aligned
+  gaps.
+- **Breaking behavior change: fail-closed multi-buffer GLB consolidation.**
+  Single-buffer GLB v2/v3 export now preserves `name`, `extras`, and
+  `extensions`. Merging multiple buffers (`buffers.len() > 1`) into one GLB
+  binary chunk now refuses unregistered extensions by name instead of merging
+  blindly, because consolidation rebases `bufferViews` without calling
+  `remap_binary_references`:
+  - Custom handlers opt in via `ExtensionHandler::allows_glb_buffer_consolidation`
+    (default `false`), queried via
+    `ExtensionRegistry::allows_glb_buffer_consolidation`.
+  - Callers may also register `BinaryFreeExtension`, export `.gltf` via
+    `Import::to_gltf_output`, or pass `ExportOptions::allow_unverified_extensions`
+    to `Import::to_bytes_with_options` (which reports merged unknown extensions
+    in `ExportOutput::unverified_extensions`).
+  - Extensions on a `buffer` object itself and `KHR_animation_pointer` targets
+    into `/buffers` are still refused, as merging would lose them.
+- **Meshopt materialization and image embedding in place.**
+  - `Import::materialize_meshopt_in_place` strips `EXT_meshopt_compression` /
+    `KHR_meshopt_compression` metadata and drops orphaned compressed source
+    buffers once decoded fallback bytes are present, enabling plain GLB export
+    or Draco recompression; when a buffer retains other live data, compressed
+    bytes are removed in one pass across views while preserving offset alignment
+    mod 8.
+  - `Import::embed_images_in_place` resolves URI-backed `images[]` entries
+    (external files via `ResourceResolver` and `data:` URIs, deduplicating
+    shared URIs into one view) into a binary buffer view with `mimeType`
+    (sniffed from image signatures before `data:` media types, accepting PNG,
+    JPEG, WebP, KTX2, and AVIF). Bytes are appended to `buffers[0]` unless it
+    carries an extension, clearing its `uri` (and its `chunk` if grown).
+  - Both transforms keep rollback state without cloning the whole document or
+    all buffers, and `Import::to_bytes(OutputFormat::SameAsInput)` on a `.gltf`
+    with unbacked buffer bytes now refuses like `GltfJson` (`to_gltf_output`
+    writes companion files instead).
+- **Preserve unknown and multi-buffer GLB chunks.**
+  - `Import::glb_extra_chunks` exposes non-standard GLB chunks (and unreferenced
+    BIN or trailing JSON chunks in GLB v3) as `GlbExtraChunk` (index, type,
+    encoding, bytes); empty plain BIN chunks are not retained.
+  - `Import::retain_glb_extra_chunks` drops them; `ExportOutput::moved_glb_chunks`
+    records `(from, to)` index changes when GLB v2 places extra chunks after
+    the BIN chunk or GLB v3 shifts chunks out of slots 0/1 for a glTF 2.0
+    document.
+  - `GlbExtraChunk::fits_glb_v2` rejects second BIN/JSON chunks, v3 encodings,
+    and lengths not divisible by 4; `.gltf` output refuses while extra chunks
+    remain.
+- **GLB v3 keeps glTF 2.1 buffers apart and preserves chunk types.** Writing a
+  2.1 document as `GlbV3` emits one BIN chunk per buffer with `buffer.chunk`
+  (preserving extra-chunk indices, keeping a buffer's source chunk type when it
+  still covers the whole chunk, and leaving 2.0 documents merged). GLB v2 also
+  retains a 2.1 buffer's non-BIN chunk type when all merged buffers agree, or
+  refuses with a pointer to GLB v3 when they conflict.
+- **Registered extensions and 3D Tiles protection.** `EXT_lights_image_based`,
+  `KHR_xmp_json_ld`, `MSFT_lod`, `MSFT_texture_dds`, and `EXT_instance_features`
+  are added to `BINARY_FREE_EXTENSIONS`; `CESIUM_primitive_outline` is accepted
+  by buffer merging and compaction. `_FEATURE_ID_N` and `_BATCHID` semantics are
+  never quantized even when `QuantizationBits::generic` is set.
 - **Experimental Draco compression for Gaussian splats.**
-  `CompressionOptions::compress_splats` compresses a `POINTS` primitive that
-  declares `KHR_gaussian_splatting` as a Draco point cloud under the nested
-  `TEST_gaussian_splatting_compression_draco` extension, rather than under
-  `KHR_draco_mesh_compression`, whose specification covers triangles only. It
-  requires `CompressionMode::DracoOnly` and expands indexed input into one
-  splat per index. With `draco-point-cloud-decode`, reading decodes the
-  extension and checks it against the base extension: attribute names, shapes
-  and component types, and the declared POSITION bounds. The extension is a
-  draft and its name is provisional. `allow_points` remains for existing
-  callers.
-- **GLB import accepts every container layout the specifications allow.**
-  A GLB v2 BIN chunk may be longer than its buffer by more than the three
-  bytes of alignment, may go unread because buffer 0 has a URI, and may sit
-  in a file that declares no buffer; each used to refuse, and an unread BIN
-  chunk is now kept as an extra chunk. Zero padding is required only of a
-  glTF 2.0 document and only within the alignment; glTF 2.1 lets it hold any
-  bytes, so two buffers may share one chunk. `GltfBufferReference` gains
-  `any_glb_v2_padding` for that (**breaking** for struct literals). A 2.0
-  document's `chunk` property is ignored as the unknown property it is there.
-  A `files` entry that takes its bytes from the document's own JSON chunk
-  refuses, as glTF 2.1 requires, in GLB v2 as in v3, and `parse_glb_json_and_bin` refuses a BIN
-  chunk that is not the second.
-- **GLB output follows the glTF 2.1 recommendations.** A 2.1 document
-  written as GLB v2 names its BIN chunk with `"chunk": 1`, since 2.1 buffers
-  should reference their chunk. `GlbExtraChunk::fits_glb_v2` no longer
-  accepts a chunk whose length is not a multiple of four, which GLB v2 would
-  pad.
-- **In-place transforms copy only what they change.**
-  `materialize_meshopt_in_place` and `embed_images_in_place` used to clone the
-  whole import to roll back to, doubling the peak memory of a large scene;
-  they now keep the document and the length of the buffers they grow, and
-  change the buffers only after the last check that can fail.
-  `materialize_meshopt_in_place` also drops the compressed bytes of a buffer
-  that keeps other live data, moving what is left to the front with each
-  view's offset modulo eight kept, so no accessor loses alignment; it does so
-  only where buffer indices may change too, in one pass over the views
-  however many buffers it compacts. `embed_images_in_place` embeds the
-  bytes of a URI that several images share once, in one buffer view.
-- **`to_bytes(OutputFormat::SameAsInput)` of a `.gltf` import refuses like
-  `GltfJson`** when a buffer holds bytes no URI names, as after
-  `materialize_meshopt_in_place` or `embed_images_in_place`, instead of
-  writing JSON whose buffers have no data; `to_gltf_output` writes them as
-  companion files.
+  `CompressionOptions::compress_splats` compresses `POINTS` primitives declaring
+  `KHR_gaussian_splatting` as a Draco point cloud under the provisional
+  `TEST_gaussian_splatting_compression_draco` extension (requires
+  `CompressionMode::DracoOnly`; expands indexed inputs per splat; validated on
+  read when `draco-point-cloud-decode` is enabled). `allow_points` remains for
+  existing callers.
+
+### Safety and Hardening
+
+- **Always-on bounds and integer checks for buffers and accessors.** Every
+  build (with or without `strict-validation`) now refuses:
+  - `bufferView` ranges extending past their buffer, missing `buffer` or
+    `byteLength` on a view, and non-integer/negative/out-of-range offsets,
+    strides, or `byteLength` values (`-12`, `"12"`, `12.5`, `null`, `> u64`);
+  - non-index references on `accessor.bufferView`, sparse `bufferView`,
+    primitive `indices`, attribute/morph indices, and non-object morph targets;
+  - out-of-range primitive `mode` values and unknown accessor `componentType` /
+    `type` codes unless the document declares an extension;
+  - non-string `uri`, non-boolean meshopt `fallback`, and `uint64` sparse
+    indices in glTF 2.0 documents.
+- **Nested external asset isolation and quotas.** `load_asset` resolves relative
+  URIs from the nested file's directory (eliminating dot segments so `..` cycles
+  are caught), carries `aliases` to nested images and `files`, and checks
+  embedded buffer-view assets against `max_resource_bytes` before copying.
+- **Resource quota accounting.** `ResourceLimits::max_total_buffer_bytes`
+  counts each buffer copy materialized from a shared GLB chunk as well as
+  `GlbExtraChunk` records and payloads; `files` entries slicing the document's
+  own JSON chunk are refused.
+- **`meshopt` decoder hardening.** `decode_vertex_buffer`,
+  `decode_index_buffer`, `decode_index_sequence`, and `apply_filter` return an
+  error instead of panicking on wrong-sized destinations or overflowing counts;
+  import decoding refuses views that decode over compressed or overlapping
+  ranges, or non-integer `byteOffset` / non-string `filter` fields.
+- **Additional `strict-validation` checks.** Validates core data formats for
+  indices, `MAT4` inverse bind matrices, animation inputs/outputs, finite
+  transforms, unit quaternions (`1e-3` norm tolerance), `count >= 1` on
+  accessors/sparse parts, unsigned sparse indices, morph `POSITION` bounds,
+  box/sphere `boundingVolume` shapes, material texture indices, sparse
+  `bufferView` references, `extensionsRequired ⊆ extensionsUsed`, and `aliases`
+  media types (unless an extension is declared).
+- **Documented limits and types.** Documents `Document`'s 4 GiB JSON tape
+  limit, `ResourceLimits::max_total_buffer_bytes` behavior for shared chunks,
+  and `AccessorData::data_type` returning `Uint16` (with `component_type ==
+  5131`) for `float16` accessors.
 
 ### glTF
 
-- **The glTF 2.1 snapshot moves to `draft-2.1` at `8f63bfc6`.** See
-  `GLTF_2_1_SNAPSHOT.md` for the full list.
-  - Strict validation of a 2.1 document accepts the `sint32`, `float16`,
-    `float64`, `sint64` and `uint64` accessor component types, never
-    normalized. Merging buffers into one GLB BIN chunk starts each on eight
-    bytes when a 64-bit accessor needs it, and so does the buffer compaction
-    after Draco compression, which kept only four.
-  - Strict validation requires an accessor's `byteOffset`, its buffer view's
-    `byteOffset` and the view's `byteStride` to be multiples of the
-    component size, under either profile, as glTF 2.0 and 2.1 both require;
-    a sparse accessor's index and value offsets likewise, the indices to
-    their own component size. Sparse indices must be of an unsigned integer
-    type, `uint64` included in a 2.1 document, and `uint64` ones are read
-    and kept on eight bytes wherever buffers are merged or compacted.
-  - UIDs are the keys of the root `uniqueIds` object, whose pointers are
-    checked. **Breaking:** the per-object `uid()` accessors are removed in
-    favour of `Document::unique_ids` and `Document::unique_id`, and the
-    per-object `uid` property is no longer checked. The `Gltf20` profile
-    refuses `uniqueIds`, as it does the other 2.1 root fields. Checking the
-    pointers indexes each large object once, so it takes time linear in the
-    document rather than quadratic.
-    `materialize_meshopt_in_place` keeps a buffer a unique ID names and
-    moves the ID's pointer with the buffers it renumbers; GLB output refuses
-    when it would remove what an ID names, a buffer folded into the first or
-    a `uri` whose bytes move into a chunk, instead of writing a file that
-    does not load. `.gltf` output refuses likewise when an ID names the
-    `chunk` a buffer leaves for a companion file. Draco-only compression
-    moves an ID's pointer with the accessor or buffer view it renumbers, and
-    from a compressed primitive's accessor to the copy that replaces it; it
-    refuses one naming another element it drops, a member the copy lacks,
-    or a buffer, which it rebuilds. An ID used to name whatever took the old
-    index. Writing a primitive's geometry -- `write_primitive`, the fallback
-    of a compressed primitive, `decompress_in_place` -- moves an ID from an
-    accessor nothing uses any more to the one that replaced it.
-  - With `asset.minVersion` `"2.1"`, the `KHR_mesh_quantization` formats
-    need no extension declaration and `TEXCOORD_n` and `COLOR_n` may skip
-    indices. `PackedGeometry::validate` under the draft profile allows those
-    gaps whatever the document's `minVersion`, which geometry does not know;
-    document validation holds the rest.
-  - Where `asset.minVersion` is 2.1, `node.visible` must be a boolean and a
-    channel animating it, by the `visible` path or a `KHR_animation_pointer`
-    to `/nodes/<n>/visible`, must use `STEP` and a `uint8` output. Elsewhere
-    `visible` is an unknown property, which the specification lets a reader
-    ignore, and accepted under either profile.
-  - An animation channel's `path` may be any string, as the schema allows:
-    an unknown one was refused, losing the asset over an animation a reader
-    may skip. `pointer` still needs `KHR_animation_pointer` on the target.
-    A sampler's `interpolation` may likewise be a custom mode by any name.
-  - A glTF 2.1 buffer in GLB v2 may name a chunk of any type, the JSON
-    chunk included, as in GLB v3, and buffer 0 without `uri` or `chunk`
-    reads chunk 1 only when it is BIN, in either version.
-  - The nine-digit limit on attribute indices applies under both profiles.
-  - Scene nodes, node children, skin joints and the extension lists may not
-    repeat an element, under either profile, as glTF 2.0.2 also requires.
-- **Parsing is linear in a padded JSON object.** A lookup by name scanned
-  every member of the object, and readers look names up in the root once per
-  element they check, so a root padded with unknown members before its arrays
-  took time quadratic in the file: about three minutes for 16 MB. An object
-  of 32 members or more is now searched through a key-sorted index built on
-  its first lookup, and validation counts only the root arrays a reference
-  can name.
-- **`decompress_in_place` is linear in the Draco primitives.** Each rewritten
-  primitive rebuilt the document's parsed form, and each batch decoded after
-  one validated the whole document again, so 4,000 primitives took 18 s and
-  the web converter's `decompress` stalled on such a scene. The primitives
-  are now read from the unchanged import, validated once, and the extension
-  lists, unique IDs and validation are settled once at the end.
-- **`to_gltf_output` writes a document with no `buffers`.** It refused one
-  with "buffers is not an array", though GLB output wrote it.
-- **A meshopt placeholder buffer needs no `fallback` tag.** The extension
-  makes the tag optional, and older gltfpack output leaves it out: a buffer
-  with no URI that only compressed views target, in a document requiring
-  meshopt, was refused as naming neither a URI nor a chunk. It is filled by
-  the decoder as a tagged one is.
-- **`to_gltf_output` writes a URI that several buffers share once.** Each
-  buffer became a resource of its own under the shared URI, so writing them
-  to disk put the second over the first. Buffers whose bytes begin one
-  another share the file, which holds the longer, and are written under one
-  spelling of its URI, however the document spelled it (`A.bin`, `./a.bin`,
-  `a%2Ebin`); a buffer whose bytes differ gets a file of its own.
-- **An offset or stride that is not a non-negative integer is refused.** A
-  `byteOffset` of a buffer view, an accessor or its sparse indices or values,
-  or a `byteStride`, written as `-12`, `"12"`, `12.5`, `null` or past `u64`,
-  was read as absent, so the view gave out bytes from offset 0 and a GLB
-  written back changed the data; validation now refuses it under every
-  profile, with or without `strict-validation`. So it does an accessor's or
-  sparse part's `bufferView`, a primitive's `indices`, and an attribute or
-  morph target index of that kind, and a morph target that is not an object:
-  without `strict-validation` they read as zeros, an unindexed draw or a
-  missing attribute.
-- **A buffer view that ends past its buffer is refused on load.** The range
-  was checked only when the view was read, so such a file loaded, and a GLB
-  written from it, its buffers end to end, gave the view the next buffer's
-  bytes. Every build checks it now, with a `byteLength` of view or buffer
-  that is not a non-negative integer, and a view with no `buffer` or
-  `byteLength`, which the check could not reach and a writer carried out
-  as it came in.
-- **`AccessorData::data_type` says what a `float16` accessor reads as.**
-  Draco has no half-precision type, so it is `Uint16` holding the raw bits,
-  told apart by `component_type` 5131.
-- **`Document` states its 4 GiB bound.** Its tape addresses JSON text with
-  32-bit offsets: parsing refuses a larger input, and a tree edited past that
-  size panics when next read, which its documentation now says.
-- **`ResourceLimits::max_total_buffer_bytes` states what it bounds for
-  buffers sharing a chunk.** Each buffer naming one GLB chunk gets a copy of
-  the bytes it reads, so a short document can declare many buffers over one
-  large chunk; every copy counts against the limit, which its documentation
-  now says.
-- **`.gltf` output names a generated buffer file away from every URI.** It
-  looked only at the `uri` of buffers, images, files and external assets, so
-  an extension naming `buffer-0.bin` could have that file written over; any
-  `uri` member at any depth now counts. Two spellings Windows opens as one
-  file -- `a.bin.` or `a.bin ` beside `a.bin` -- count as one when files are
-  named and when buffers naming one file share it.
-- **A nested asset reads its URIs in its own scope.** Relative URIs in a
-  file loaded with `load_asset` resolve from that file's directory rather
-  than the root's (`sub/child.gltf` naming `mesh.bin` asks for
-  `sub/mesh.bin`), dot segments removed, so a cycle through `..` is caught as
-  one. Its `aliases` stay with the import and redirect its images and its own
-  `files` too, not only the buffers read while it was parsed. A nested file
-  embedded in a buffer view is held to `max_resource_bytes`, checked before
-  it is copied.
-- **`decompress_in_place` finds the root arrays once per pass.** Each
-  rewritten primitive looked `meshes`, `accessors`, `bufferViews` and
-  `buffers` up by scanning the root's members, about twenty times, so unknown
-  members ahead of them made decompression quadratic: 300 primitives behind
-  100,000 such members took 2.6 s against 0.2 s now.
-- **Strict validation reads a shared POSITION accessor's bounds once.**
-  They were parsed again for every primitive and morph target using the
-  accessor, so a padded `min` cost the document its length once per
-  primitive: 2000 primitives sharing a 200 kB lexeme took 225 ms to
-  validate against 2 ms to parse.
-- **`compress_primitive` no longer copies the buffers to roll back to.**
-  It cloned the whole import on every call, buffers included; it now keeps
-  the document alone, since the buffers are only appended to or replaced
-  whole by compaction, which hands the old vector back. Each call on an
-  8 MB scene sheds about 1.3 ms; the document clone and validation it still
-  pays are recorded in `PERFORMANCE-LOG.md`.
-- **A compressed point cloud's POSITION bounds are read in one pass.** The
-  bounds its accessor declares come from the decoded stream, read a component
-  at a time through the point map; packed `Float32` VEC3 values, the shape a
-  decoded POSITION has, are now read straight off the bytes, 4.8x faster. An
-  unquantized cloud of 200,000 points compresses in 2.4 ms instead of 3.0;
-  a quantized one gains 0.5-7%, as its encode dominates.
-- **A unique ID stays on a replaced accessor an unknown extension may
-  hold.** Rewriting a primitive moved an ID to the replacement accessor
-  whenever no core reference or registered extension still used the old
-  one, so an extension with no handler holding it left the ID naming the
-  replacement while the element it had named lived on. While the document
-  uses such an extension, IDs now stay where they were.
-- **`materialize_meshopt_in_place` moves unique IDs in the extension
-  lists.** It drops the meshopt entries of `extensionsUsed` and
-  `extensionsRequired`, which shifted the entries after them under any ID
-  naming one, so the ID silently named a neighbour. An ID now follows its
-  entry, and one naming a dropped meshopt entry is refused with the import
-  unchanged.
-- **A rewritten primitive's accessors keep their `name`, `extras` and
-  bounds.** `write_primitive`, Fallback compression and
-  `decompress_in_place` built each replacement accessor from the geometry
-  alone, dropping what described the attribute and writing `min`/`max` for
-  `POSITION` only, so a unique ID naming one of those was refused. The
-  replacement now takes the old accessor's `name` and `extras`, and bounds
-  recomputed from the new values where the old one had them; its
-  `extensions`, which may describe the old bytes, still go.
-- **Output stores no meshopt fallback buffer a reader decodes into.** With
-  the meshopt extension required, a fallback buffer holds what its
-  compressed views decode to, and GLB and `.gltf` output wrote those decoded
-  bytes beside the compressed ones -- a merged GLB v2 BIN chunk, a GLB v3
-  chunk or a `buffer-N.bin` file. Such a buffer now keeps its own object,
-  `fallback` tag included, with no bytes, as in the source: three.js's
-  `coffeemat.glb` writes back at its own 4.8 MB rather than 12.1 MB. A
-  buffer stored for readers without the extension is written as before.
-- **GLB v2 output starts the BIN payload on eight bytes.** The JSON chunk is
-  padded with up to four more spaces, so a reader that maps the BIN chunk in
-  place finds 8-byte components aligned, as in GLB v3.
-- **A glTF 2.0 document in GLB v3 whose JSON was not chunk 0 is written
-  back.** Its JSON and buffer must be chunks 0 and 1, and an extra chunk of
-  the source in either place made the write refuse. That chunk now moves
-  behind them, as GLB v2 output moves its extra chunks, and
-  `ExportOutput::moved_glb_chunks` says where it went.
-- **GLB v2 output keeps the type of a glTF 2.1 buffer's chunk.** The merged
-  chunk was always written as BIN, so a buffer that named a chunk of
-  another type lost it. The chunk now keeps the type the buffers named
-  where they agree; buffers naming chunks of two types, which version 2 has
-  no room to keep apart, are refused with a pointer to GLB v3.
-- **JSON after a byte order mark or before NUL padding is read.** glTF lets
-  a reader ignore a byte order mark, which RFC 8259 also allows, and some
-  writers pad a GLB JSON chunk with NULs rather than spaces; both were
-  refused as malformed JSON. Neither reaches output.
-- **glTF 2.1's objects are its own only in a 2.1 document.** In a 2.0
-  document `files`, `externalAssets`, `shapes`, `uniqueIds` and a node's
-  `externalAsset` and `boundingVolume` are unknown properties: the 2.0
-  profile refused the root ones and the draft profile validated them all.
-  Both now accept them as they accept any unknown name, and
-  `Document::files`, `external_assets`, `shapes` and `unique_ids` list none.
-- **`buffer.chunk` is read in every version from 2.1 on.** Import and GLB
-  output compared `asset.version` with the literal `"2.1"` while validation
-  took 2.1 and later, so a `"2.2"` document's chunk buffers were refused.
-- **A `uri`, a meshopt `fallback` tag and sparse index types are checked in
-  every build.** A `uri` of a buffer, image or file that is not a string,
-  and a `fallback` that is not a boolean, read as absent; `uint64` sparse
-  indices in a glTF 2.0 document were read. Each is refused. Under
-  `strict-validation`, `aliases` belong to a file of a glTF media type unless
-  the document declares an extension, which may allow others.
-- **Merged and compacted buffers keep every offset modulo eight.** GLB
-  output started each merged buffer on four bytes, and Draco compaction kept
-  offsets modulo four, unless an accessor had 8-byte components; a view only
-  an extension reads names none, so its 8-byte data could lose alignment.
-  Both now use eight, at a cost of at most four more bytes per buffer.
-- **`strict-validation` holds the formats core data is read in.** Primitive
-  indices are a `SCALAR` of unsigned bytes, shorts or ints; inverse bind
-  matrices a `MAT4` of floats; an animation input a `SCALAR` of floats with
-  `min` and `max`, and the output of a `translation`, `rotation`, `scale`,
-  `weights` or `visible` channel the type and component types the
-  specification lists for it. A node's `rotation`, `scale`, `translation` and
-  `matrix` are arrays of their length of finite numbers, and a rotation, a
-  node's or a bounding volume's, a unit quaternion within 1e-3 of its squared
-  norm. An accessor and a sparse part have a `count` of at least one, sparse
-  indices an unsigned integer `componentType` whatever the accessor's own, a
-  morph target `POSITION` its `min` and `max`, and a bounding volume a box or
-  sphere shape. A custom component type stays the extension's to define, as
-  does another shape. `visible` is checked only where the asset's minimum
-  version is 2.1, the one place the specification recognizes it, and a
-  `KHR_animation_pointer` channel to `KHR_node_visibility`'s `visible` is held
-  to STEP, as the pointer extension holds every boolean.
-- **`strict-validation` follows the references it had skipped.** A
-  material's texture `index`, a sparse part's `bufferView` and an
-  `extensionsRequired` name missing from `extensionsUsed` were accepted;
-  they are refused, and the docs say which indices the check covers.
-- **Three more lookups are linear in what a document lists.** The accessors
-  a Draco extension exempts from needing a buffer view, the unverified
-  extension names a GLB merge reports, and a nested asset's aliases were
-  each kept in a list searched once per element, so 80,000 of them took
-  seconds; each is now a set or a map.
-- **The `meshopt` decoders refuse a destination of the wrong size.**
-  `decode_vertex_buffer`, `decode_index_buffer`, `decode_index_sequence` and
-  `apply_filter` panicked when called directly with a destination shorter
-  than `count` elements, or a `count` whose size overflows; they now return
-  an error, as `decode_buffer_view` already did.
-- **A meshopt view that decodes over a compressed range is refused.** Import
-  decodes each view in place, and a target over its own compressed range or
-  another view's overwrote the stream the document still names, so the file
-  it wrote back did not load. Two views decoding into overlapping ranges are
-  refused too: only the later one's bytes survived, and many over one region
-  multiplied the decoding a small file asked for. A meshopt `byteOffset` or
-  `filter` present but not of its type -- `"101"`, `-1`, `null`, `1` -- is
-  refused: read as absent, it decoded other bytes, or unfiltered ones, and a
-  GLB written back kept them.
-- **Draco extension validation is linear in a primitive's attributes.** Each
-  attribute the extension maps was looked up by a scan of the primitive's
-  attributes, so 40,000 of them took seconds; the lookup now goes through the
-  same index as any large object.
-- **Nested external assets load as the specification draws them.** A file
-  embedded in a buffer view that itself embeds one was refused as a cycle,
-  since each level named its file by the same view index. A URI an alias
-  redirects now reaches the resolver with the resource quota, so an oversized
-  aliased file is refused before it is read, as an unaliased one is.
-- **A primitive `mode` outside the seven topology types is refused.** Strict
-  validation accepted one, and the reader took a value too large for `u32`,
-  a string or a negative as TRIANGLES -- or, in another path, truncated it to a
-  different mode. A document that declares an extension may use another
-  integer, the custom topology type the schema admits, as it may an
-  extension's component or accessor type.
-- **Extension accessor types are accepted.** Strict validation refused an
-  accessor `componentType` or `type` outside the specification's tables,
-  which glTF 2.0 and 2.1 let extensions add. A document that declares an
-  extension may now use one; reading such an accessor still refuses.
-- **Integers may be written as decimals.** An index, count, length or other
-  integer property written with a zero fraction or in exponent notation, as
-  `5126.0` or `3e0`, reads as the integer it is, as glTF 2.0 and 2.1 allow;
-  it was refused as missing. A spelling longer than 64 bytes is decided once
-  per document rather than on every read, so a padded offset many accessors
-  share does not make reading quadratic.
-- **GLB chunks no buffer holds are bounded and kept.** Each counts the record
-  the import keeps for it against `ResourceLimits::max_total_buffer_bytes`
-  with its payload, so the records an import keeps for a file of empty
-  chunks stay within the quota; the chunk table read before any quota
-  applies remains linear in the file. A GLB v3 chunk 1 that buffer 0 does not
-  read, because the JSON is not chunk 0, is kept as an extra chunk instead of
-  being dropped. A GLB v2 file with no buffer and an unread BIN chunk writes
-  back as GLB v2 with that chunk in place.
+- **glTF 2.1 draft updated to `draft-2.1` (`8f63bfc6`).** See
+  `GLTF_2_1_SNAPSHOT.md` for the full diff:
+  - Supports `sint32`, `float16`, `float64`, `sint64`, and `uint64` accessors
+    (never normalized) plus `uint64` sparse indices; keeps 8-byte alignment
+    across GLB v2 BIN start, GLB merging, and Draco compaction.
+  - Enforces component-size alignment on accessor/view offsets and strides (and
+    sparse index/value offsets) under both profiles, the 9-digit attribute index
+    limit, and no duplicate elements in scene nodes, node children, skin joints,
+    or extension lists.
+  - Restricts `files`, `externalAssets`, `shapes`, `uniqueIds`,
+    `node.externalAsset`, and `node.boundingVolume` to 2.1 documents (treated as
+    unknown properties in 2.0); reads `buffer.chunk` for all versions `>= 2.1`
+    and emits `"chunk": 1` on GLB v2 output of 2.1 documents.
+  - With `asset.minVersion == "2.1"`, allows `KHR_mesh_quantization` formats
+    without declaring the extension, allows gaps in `TEXCOORD_n` / `COLOR_n`
+    indices (`PackedGeometry::validate` permits these gaps under the draft
+    profile), and validates `node.visible` booleans and `STEP` `uint8`
+    animations.
+  - Accepts arbitrary animation channel `path` strings and custom sampler
+    `interpolation` modes, plus decimal integer spellings (`5126.0`, `3e0`).
+- **Container & `.gltf` output fixes.**
+  - Reads JSON chunks with a UTF-8 BOM or trailing NUL padding, and accepts
+    padded/unreferenced/bufferless GLB layouts (`parse_glb_json_and_bin` still
+    requires BIN at chunk 1).
+  - Writes bufferless documents to `.gltf` and GLB without synthesizing empty
+    buffers, preserves empty buffers as empty BIN chunks, avoids colliding
+    generated `.gltf` buffer filenames with any `uri` in the document (including
+    Windows trailing dot/space spellings), and deduplicates shared buffer URIs
+    on `.gltf` output.
+  - Supports untagged `meshopt` placeholder buffers, omits redundant decoded
+    `meshopt` fallback buffer bytes on export (e.g. `coffeemat.glb` 12.1 MB →
+    4.8 MB), preserves `name`/`extras`/recomputed bounds on rewritten primitive
+    accessors, and tracks `uniqueIds` pointers across `materialize_meshopt_in_place`,
+    Draco compression, `write_primitive`, `decompress_in_place`, and export
+    (refusing if an ID names a removed or changed buffer/element).
+
+### Performance
+
+- **Linear-time JSON, `uniqueIds`, and Draco validation.** Objects with ≥ 32
+  members build a key-sorted lookup index on first access (fixing quadratic
+  validation/lookup on padded roots: ~3 min → linear for 16 MB); `uniqueIds`
+  pointers, Draco attribute validation (40k attributes), exempt accessors,
+  unverified extension names, and nested aliases all use indexed maps/sets.
+- **Linear-time `decompress_in_place`.** Validates once instead of per
+  primitive and locates root arrays once per pass (4,000 primitives: 18 s →
+  linear; 300 primitives behind 100k unknown root members: 2.6 s → 0.2 s).
+- **One-pass bounds and validation.** Packed `Float32` VEC3 point-cloud
+  `POSITION` bounds read directly off bytes (4.8x faster bounds pass; 200k
+  unquantized cloud 3.0 ms → 2.4 ms, quantized +0.5–7%); shared `POSITION`
+  bounds under `strict-validation` are checked once per accessor (2,000
+  primitives sharing a 200 kB `min` lexeme: 225 ms → 2 ms); long integer lexeme
+  validity is cached per document.
+- **No full-buffer cloning on rollback.** `compress_primitive` no longer clones
+  all buffers per call (shedding ~1.3 ms per call on an 8 MB scene), and
+  `materialize_meshopt_in_place` / `embed_images_in_place` avoid cloning the
+  full scene buffers.
 
 ## [0.11.1](https://github.com/Filyus/draco-rust/compare/draco-gltf-v0.11.0...draco-gltf-v0.11.1) - 2026-11-26
 

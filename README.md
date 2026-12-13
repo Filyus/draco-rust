@@ -96,7 +96,7 @@ holds.
 
 ```toml
 [dependencies]
-draco-gltf = "0.11"
+draco-gltf = "0.12"
 ```
 
 Read a primitive, whether or not it arrived Draco-compressed:
