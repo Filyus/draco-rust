@@ -127,7 +127,9 @@ impl MeshEdgebreakerDecoder {
                     DracoError::general("Failed to read num_new_vertices".to_string())
                 })?;
             } else {
-                _num_new_vertices = in_buffer.decode_varint_u32()?;
+                _num_new_vertices = in_buffer
+                    .decode_varint_u32()
+                    .map_err(|err| err.context("Failed to read num_new_vertices"))?;
             }
         }
 
@@ -136,7 +138,9 @@ impl MeshEdgebreakerDecoder {
                 DracoError::general("Failed to read num_encoded_vertices".to_string())
             })?
         } else {
-            in_buffer.decode_varint_u32()?
+            in_buffer
+                .decode_varint_u32()
+                .map_err(|err| err.context("Failed to read num_encoded_vertices"))?
         };
 
         let num_faces = if bitstream_version < 0x0200 {
@@ -144,7 +148,9 @@ impl MeshEdgebreakerDecoder {
                 .decode_u32()
                 .map_err(|_| DracoError::general("Failed to read num_faces".to_string()))?
         } else {
-            in_buffer.decode_varint_u32()?
+            in_buffer
+                .decode_varint_u32()
+                .map_err(|err| err.context("Failed to read num_faces"))?
         };
 
         let num_attribute_data = in_buffer
@@ -406,16 +412,18 @@ impl MeshEdgebreakerDecoder {
                 // Delta + varint IDs.
                 let mut last_source_symbol_id: i32 = 0;
                 for _ in 0..num_topology_splits {
-                    let delta = in_buffer.decode_varint().map_err(|_| {
-                        DracoError::general("Failed to read source symbol delta".to_string())
-                    })? as i32;
+                    let delta = in_buffer
+                        .decode_varint_u32()
+                        .map_err(|err| err.context("Failed to read source symbol delta"))?
+                        as i32;
                     // Wrapping matches C++ int arithmetic; malformed deltas must
                     // not panic under overflow checks.
                     let source_symbol_id = last_source_symbol_id.wrapping_add(delta);
 
-                    let split_delta = in_buffer.decode_varint().map_err(|_| {
-                        DracoError::general("Failed to read split symbol delta".to_string())
-                    })? as i32;
+                    let split_delta = in_buffer
+                        .decode_varint_u32()
+                        .map_err(|err| err.context("Failed to read split symbol delta"))?
+                        as i32;
                     if split_delta > source_symbol_id {
                         return Err(DracoError::general(
                             "Invalid split symbol delta".to_string(),
@@ -497,9 +505,9 @@ impl MeshEdgebreakerDecoder {
                 // -- and summing attacker-chosen deltas into an `i32` that no
                 // one looks at is an overflow with no upside.
                 for _ in 0..num_hole_events {
-                    in_buffer.decode_varint().map_err(|_| {
-                        DracoError::general("Failed to read hole event delta".to_string())
-                    })?;
+                    in_buffer
+                        .decode_varint_u32()
+                        .map_err(|err| err.context("Failed to read hole event delta"))?;
                 }
             }
         }
@@ -533,16 +541,18 @@ impl MeshEdgebreakerDecoder {
         if num_events > 0 {
             let mut last_source_symbol_id: i32 = 0;
             for _ in 0..num_events {
-                let delta = in_buffer.decode_varint().map_err(|_| {
-                    DracoError::general("Failed to read source symbol delta".to_string())
-                })? as i32;
+                let delta = in_buffer
+                    .decode_varint_u32()
+                    .map_err(|err| err.context("Failed to read source symbol delta"))?
+                    as i32;
                 // Wrapping matches C++ int arithmetic; malformed deltas must not
                 // panic under overflow checks.
                 let source_symbol_id = last_source_symbol_id.wrapping_add(delta);
 
-                let split_delta = in_buffer.decode_varint().map_err(|_| {
-                    DracoError::general("Failed to read split symbol delta".to_string())
-                })? as i32;
+                let split_delta = in_buffer
+                    .decode_varint_u32()
+                    .map_err(|err| err.context("Failed to read split symbol delta"))?
+                    as i32;
                 let split_symbol_id = source_symbol_id.wrapping_sub(split_delta);
 
                 events.push(TopologySplitEventData {

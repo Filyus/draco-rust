@@ -891,7 +891,7 @@ impl MeshDecoder {
                     }
                     buffer.decode_u16()? as u32
                 } else {
-                    buffer.decode_varint()? as u32
+                    buffer.decode_varint_u32()?
                 };
 
                 buffer.admit_attribute(
@@ -1894,8 +1894,7 @@ fn validate_mesh_index_count(num_faces: usize) -> Result<usize, DracoError> {
 /// Refuses a sequential face index that names no point, as upstream does on
 /// every connectivity path. Accepted, it leaves the mesh with faces past its
 /// points, and whatever follows them by point -- an index buffer written out,
-/// an attribute looked up per corner -- reads past the end. Takes the widest
-/// value a path can read, so a varint is checked before it is narrowed.
+/// an attribute looked up per corner -- reads past the end.
 #[inline]
 fn ensure_index_names_a_point(index: u64, num_points: usize) -> Status {
     if index >= num_points as u64 {
@@ -1907,7 +1906,7 @@ fn ensure_index_names_a_point(index: u64, num_points: usize) -> Status {
 /// Reads one varint face index at `data[*pos..]`, advances `pos` past it and
 /// refuses an index that names no point.
 ///
-/// The per-byte checks are `DecoderBuffer::decode_varint`'s. It reads from a
+/// Rejects overflow and continuation at byte five. It reads from a
 /// slice with a local cursor so the raw varint branch, which runs it three
 /// times a face, keeps the whole read inlined in its loop: through
 /// `decode_varint`, each index cost a call that stored the buffer position
@@ -1916,36 +1915,31 @@ fn ensure_index_names_a_point(index: u64, num_points: usize) -> Status {
 /// A Layout Edge Two Calls Deep").
 #[inline(always)]
 fn read_point_index(data: &[u8], pos: &mut usize, num_points: usize) -> Result<u32, DracoError> {
-    let mut val = 0u64;
+    let mut val = 0u32;
     let mut shift = 0u32;
     loop {
         let Some(&b) = data.get(*pos) else {
             return Err(index_read_error());
         };
         *pos += 1;
-        if shift == 63 && (b & 0x7E) != 0 {
+        if shift == 28 && (b & 0xF0) != 0 {
             return Err(index_read_error());
         }
-        val |= u64::from(b & 0x7F) << shift;
+        val |= u32::from(b & 0x7F) << shift;
         if b & 0x80 == 0 {
             break;
         }
         shift += 7;
-        if shift >= 64 {
-            return Err(index_read_error());
-        }
     }
-    // Narrowing is exact: `num_points` is below 2^21 on the one path that
-    // calls this.
-    ensure_index_names_a_point(val, num_points)?;
-    Ok(val as u32)
+    ensure_index_names_a_point(u64::from(val), num_points)?;
+    Ok(val)
 }
 
 // Errors are built out of line so the inlined reader keeps only its branches.
 #[cold]
 #[inline(never)]
 fn index_read_error() -> DracoError {
-    DracoError::buffer("Sequential connectivity index is truncated or exceeds 64 bits")
+    DracoError::buffer("Sequential connectivity index is truncated or exceeds 32 bits")
 }
 
 #[cold]
@@ -1998,12 +1992,15 @@ mod tests {
     }
 
     /// Compare the in-place reader with decoding a varint and checking the
-    /// point range, including the cursor position after a failed read.
+    /// point range, including the cursor position up to the five-byte limit.
     #[test]
-    fn read_point_index_matches_decode_varint() {
+    fn read_point_index_matches_decode_varint_u32() {
         let mut inputs: Vec<Vec<u8>> = (0..=u16::MAX).map(|v| v.to_le_bytes().to_vec()).collect();
         inputs.extend((0..=u8::MAX).map(|b| vec![b]));
         inputs.push(Vec::new());
+        inputs.push(vec![0x80, 0x80, 0x80, 0x80, 0]);
+        inputs.push(vec![0x80, 0x80, 0x80, 0x80, 0x10]);
+        inputs.push(vec![0x80, 0x80, 0x80, 0x80, 0x80, 0]);
         inputs.push(vec![0xff, 0xff, 0x7f]); // 2^21 - 1
         inputs.push(vec![0x80, 0x80, 0x80, 0x00]); // padded zero
         inputs.push([[0xff; 9].as_slice(), &[0x00]].concat()); // ten bytes, 2^63 - 1
@@ -2013,7 +2010,7 @@ mod tests {
         let num_points = (1usize << 21) - 1;
         for input in &inputs {
             let mut buffer = DecoderBuffer::new(input);
-            let expected = match buffer.decode_varint() {
+            let expected = match buffer.decode_varint_u32().map(u64::from) {
                 Ok(index) if index < num_points as u64 => Ok(index),
                 Ok(_) => Err(crate::ErrorKind::General),
                 Err(err) => Err(err.kind()),
@@ -2023,7 +2020,7 @@ mod tests {
                 .map(u64::from)
                 .map_err(|err| err.kind());
             assert_eq!(got, expected, "{input:02x?}");
-            assert_eq!(pos, buffer.position(), "{input:02x?}");
+            assert_eq!(pos, buffer.position().min(5), "{input:02x?}");
         }
     }
 

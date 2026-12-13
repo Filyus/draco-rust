@@ -965,13 +965,6 @@ fn a_sequential_face_index_past_the_points_is_refused() {
             varints([0, 1, 70_000]),
         ),
         (
-            "varint past u32",
-            70_000,
-            1,
-            varints([0, 1, 69_999]),
-            varints([0, 1, (1 << 32) + 1]),
-        ),
-        (
             "u32",
             1 << 21,
             1,
@@ -979,6 +972,10 @@ fn a_sequential_face_index_past_the_points_is_refused() {
             le([0, 1, 1 << 21], 4),
         ),
     ];
+    let overflow = varints([0, 1, (1 << 32) + 1]);
+    let err = decode(70_000, 1, &overflow).unwrap_err();
+    assert!(err.contains("exceeds 32 bits"), "{err}");
+
     let mut failures = Vec::new();
     for (path, num_points, method, within, past) in cases {
         if let Err(e) = decode(num_points, method, &within) {

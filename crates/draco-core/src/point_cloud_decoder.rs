@@ -513,7 +513,7 @@ impl PointCloudDecoder {
                     let unique_id: u32 = if bitstream_version < 0x0103 {
                         buffer.decode_u16()? as u32
                     } else {
-                        buffer.decode_varint()? as u32
+                        buffer.decode_varint_u32()?
                     };
 
                     attribute_specs.push(AttributeSpec {

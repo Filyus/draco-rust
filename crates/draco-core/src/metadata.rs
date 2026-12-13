@@ -225,7 +225,7 @@ impl Metadata {
         let mut metadata = Metadata::new();
         for _ in 0..num_entries {
             let name = decode_name(buffer)?;
-            let data_size = usize::try_from(buffer.decode_varint()?).map_err(|_| {
+            let data_size = usize::try_from(buffer.decode_varint_u32()?).map_err(|_| {
                 DracoError::general("Metadata entry data size too large".to_string())
             })?;
             if data_size == 0 {
@@ -411,9 +411,7 @@ impl GeometryMetadata {
             .map_err(|_| DracoError::general("Failed to allocate metadata".to_string()))?;
 
         for _ in 0..num_attribute_metadata {
-            let attribute_unique_id = u32::try_from(buffer.decode_varint()?).map_err(|_| {
-                DracoError::general("Attribute metadata unique id too large".to_string())
-            })?;
+            let attribute_unique_id = buffer.decode_varint_u32()?;
             let metadata = Metadata::decode(buffer)?;
             geometry_metadata
                 .attribute_metadata
@@ -426,12 +424,17 @@ impl GeometryMetadata {
     #[cfg(feature = "encoder")]
     /// Encodes geometry metadata to a Draco bitstream buffer.
     pub fn encode(&self, buffer: &mut EncoderBuffer) -> Result<(), DracoError> {
+        self.metadata.validate_nesting_depth(0)?;
+        for attribute in &self.attribute_metadata {
+            attribute.metadata.validate_nesting_depth(0)?;
+        }
+
         buffer.encode_varint(self.attribute_metadata.len() as u64);
         for attribute_metadata in &self.attribute_metadata {
             buffer.encode_varint(attribute_metadata.attribute_unique_id as u64);
-            attribute_metadata.metadata.encode(buffer)?;
+            attribute_metadata.metadata.encode_validated(buffer)?;
         }
-        self.metadata.encode(buffer)
+        self.metadata.encode_validated(buffer)
     }
 }
 
@@ -490,7 +493,7 @@ fn decode_bounded_count(
     buffer: &mut DecoderBuffer<'_>,
     label: &'static str,
 ) -> Result<usize, DracoError> {
-    let count = usize::try_from(buffer.decode_varint()?)
+    let count = usize::try_from(buffer.decode_varint_u32()?)
         .map_err(|_| DracoError::general(format!("{label} too large")))?;
     if count > buffer.remaining_size() {
         return Err(DracoError::general(format!("Invalid {label}")));
@@ -501,6 +504,39 @@ fn decode_bounded_count(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "encoder")]
+    #[test]
+    fn geometry_depth_error_preserves_buffer() {
+        let mut deep = Metadata::new();
+        for _ in 0..=MAX_METADATA_NESTING_DEPTH {
+            let mut parent = Metadata::new();
+            parent.insert_sub_metadata("a", deep).unwrap();
+            deep = parent;
+        }
+        let mut geometry = GeometryMetadata::new();
+        geometry.set_attribute_metadata(1, Metadata::new());
+        geometry.metadata = deep;
+        let mut buffer = EncoderBuffer::new();
+        buffer.encode_varint(42u8);
+        assert!(geometry.encode(&mut buffer).is_err());
+        assert_eq!(buffer.data(), &[42]);
+
+        let deep = std::mem::take(&mut geometry.metadata);
+        geometry.set_attribute_metadata(2, deep);
+        assert!(geometry.encode(&mut buffer).is_err());
+        assert_eq!(buffer.data(), &[42]);
+    }
+
+    #[cfg(feature = "decoder")]
+    #[test]
+    fn metadata_rejects_six_byte_zero_counts_and_ids() {
+        let zero = [0x80, 0x80, 0x80, 0x80, 0x80, 0];
+        let count = [zero.as_slice(), &[0]].concat();
+        assert!(Metadata::decode(&mut DecoderBuffer::new(&count)).is_err());
+        let id = [&[1][..], &zero, &[0; 4]].concat();
+        assert!(GeometryMetadata::decode(&mut DecoderBuffer::new(&id)).is_err());
+    }
 
     #[cfg(feature = "encoder")]
     fn encode_metadata(metadata: &Metadata) -> Vec<u8> {

@@ -783,7 +783,7 @@ impl<'a> DecoderBuffer<'a> {
     ///
     /// Uses unsigned varint encoding with ConvertSymbolToSignedInt transformation.
     pub fn decode_varint_signed_i32(&mut self) -> Result<i32, DracoError> {
-        let symbol = self.decode_varint()? as u32;
+        let symbol = self.decode_varint_u32()?;
         let is_positive = (symbol & 1) == 0;
         let v = symbol >> 1;
         if is_positive {

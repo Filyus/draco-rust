@@ -132,11 +132,9 @@ impl KdTreeAttributesDecoder {
                     "Buffer ran out reading attribute {index}'s normalized flag"
                 ))
             })? != 0;
-            let unique_id = in_buffer.decode_varint().map_err(|_| {
-                DracoError::buffer(format!(
-                    "Buffer ran out reading attribute {index}'s unique id"
-                ))
-            })? as u32;
+            let unique_id = in_buffer.decode_varint_u32().map_err(|err| {
+                err.context(format!("Failed to read attribute {index}'s unique id"))
+            })?;
 
             // Uncharged, because untaken: the point count came out of the
             // header and this decoder runs before a single point has been read,

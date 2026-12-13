@@ -84,7 +84,10 @@ counts, rANS symbol-table counts, crease-flag counts, and texture-coordinate
 orientation counts are decoded as `varUI32`. Rust rejects values above
 `u32::MAX` and encodings longer than five bytes before applying limits or
 sizing collections. This keeps count handling the same on 32-bit and 64-bit
-targets. The rABS byte length is also a `varUI32`. The rANS encoded-payload
+targets. The same width checks apply to metadata counts and entry sizes,
+attribute IDs, EdgeBreaker event deltas, sequential varint face indices,
+signed 32-bit varint symbols and the rABS byte length. Padding within
+five bytes is accepted. The rANS encoded-payload
 length is a fixed-width `u64` before bitstream 2.0 and `varUI64` from 2.0
 onward. Values outside the 64-bit range are rejected, and the
 decoder checks whether a valid value fits the host `usize` before advancing
