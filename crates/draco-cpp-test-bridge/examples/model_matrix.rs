@@ -216,6 +216,26 @@ fn main() {
             rust_dec.push(rust_decode_us(&rust_bytes, iters));
         }
 
+        // The profiler returns only a length. Check the actual bytes outside
+        // the timed rounds for the position-only sequential grids.
+        if speed == 10 && path.starts_with("grid:") {
+            let positions: Vec<_> = mesh
+                .attribute(0)
+                .buffer()
+                .data()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&v| f32::from_le_bytes(v))
+                .collect();
+            let faces: Vec<_> = mesh.faces().as_flattened().iter().map(|p| p.0).collect();
+            let cpp = draco_cpp_test_bridge::encode_cpp_mesh_sequential(
+                &positions, &faces, speed, speed, qp, false,
+            )
+            .expect("C++ sequential grid encode");
+            assert!(cpp == rust_bytes, "{name}: sequential grid bytes differ");
+        }
+
         let ce = median(&mut cpp_enc);
         let re = median(&mut rust_enc);
         let cd = median(&mut cpp_dec);
