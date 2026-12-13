@@ -257,7 +257,6 @@ fn a_sequential_mesh_at_1_3_survives_the_varint_index_boundary() {
 /// them once at the end. The faces show the indices were read right; the
 /// attributes that follow show the buffer was left where they start.
 #[test]
-#[cfg(feature = "legacy_bitstream_encode")]
 fn a_sequential_mesh_reads_its_varint_indices_and_the_attributes_after_them() {
     let mesh = grid_mesh_with_texcoords(257);
     assert!(mesh.num_points() > 65536, "the varint branch is the point");
@@ -685,7 +684,6 @@ fn grid_mesh_with_uv_seam(n: usize) -> Mesh {
 }
 
 /// [`grid_mesh`] plus a tex coordinate per point.
-#[cfg(feature = "legacy_bitstream_encode")]
 fn grid_mesh_with_texcoords(n: usize) -> Mesh {
     let mut mesh = grid_mesh(n);
     let num_points = n * n;
@@ -775,7 +773,6 @@ fn annulus_mesh(n: usize) -> Mesh {
 }
 
 /// A square grid of `n` by `n` points with two triangles per cell.
-#[cfg(feature = "legacy_bitstream_encode")]
 fn grid_mesh(n: usize) -> Mesh {
     use draco_core::draco_types::DataType;
     use draco_core::geometry_attribute::{GeometryAttributeType, PointAttribute};
