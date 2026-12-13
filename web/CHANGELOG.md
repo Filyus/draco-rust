@@ -8,6 +8,29 @@ has changed in them; each package version has a section of its own.
 
 ## Unreleased
 
+## [0.5.0] - 2026-12-13
+
+- **Breaking behavior change (`@draco-rust/gltf`):** `GltfAsset.glb(version)`
+  now refuses merging multiple buffers into one GLB BIN chunk when the document
+  carries unregistered extensions, and `.gltf` output refuses while extra source
+  GLB chunks remain.
+  - `GltfAsset.glbExport(version, allowUnverifiedExtensions)` returns a
+    `GlbExport` whose `bytes()` is the container, `unverifiedExtensions()` names
+    extensions a multi-buffer merge carried on trust, and `movedGlbChunks()`
+    lists chunks GLB v2 wrote at another index (`[from, to, ...]`). The
+    converter's glTF document route uses it to export multi-buffer `.gltf` files
+    with vendor extensions as GLB with a warning naming each extension.
+  - `GltfAsset.glb(version)` and `glbExport` preserve extra source GLB chunks;
+    `GltfAsset.dropGlbExtraChunks(all)` drops all of them (or only those GLB v2
+    cannot hold: a second BIN or JSON chunk, a version 3 encoding, or a length
+    not divisible by four) and returns their indices. The converter keeps them
+    in GLB output and warns when dropping or moving chunks.
+- **glTF 2.1 draft (`draft-2.1` / `8f63bfc6`) and hardening (`@draco-rust/gltf`):**
+  updated from `draco-gltf 0.12.0`, enforcing component-size alignment on
+  offsets/strides, always-on rejection of negative/non-integer/out-of-range
+  offsets, strides, and truncated buffer views, `uint64` sparse indices and
+  8-byte alignment in 2.1 documents, and linear-time `decompress()` / JSON
+  validation on padded roots.
 - JSON glTF export of a GLB (`glbToEmbeddedGltf`) refuses JSON that names
   a key twice in the root or in `buffers[0]`, where it patched the first and
   checked the last; leaves a buffer with any `uri`, an empty one or `null`
@@ -26,21 +49,6 @@ has changed in them; each package version has a section of its own.
   `loadAsset` reads under resource quotas -- 1 GiB a buffer, 2 GiB in all --
   so an input declaring a larger buffer is refused with an error rather than
   aborting the module when WASM memory runs out.
-- `GltfAsset.glbExport(version, allowUnverifiedExtensions)` returns a
-  `GlbExport` whose `bytes()` is the container and `unverifiedExtensions()`
-  names the extensions a buffer merge carried without verifying them. The
-  converter's glTF document route uses it, so a multi-buffer `.gltf` with a
-  vendor extension exports as GLB with a warning naming that extension
-  instead of failing. `glb(version)` still refuses such a merge.
-- `GltfAsset.glb(version)` and `glbExport` write back the chunks an extension
-  added to a source GLB instead of dropping them, and
-  `GltfAsset.dropGlbExtraChunks(all)` drops them (all of them, or those GLB v2
-  cannot hold: a second BIN or JSON chunk, a version 3 encoding, or a length
-  that is not a multiple of four) and returns their indices. The converter keeps them in GLB
-  output and warns, naming the chunks, when it drops any for `.gltf` output or
-  because GLB v2 cannot hold them. `GlbExport.movedGlbChunks()` lists the
-  chunks GLB v2 wrote at another index, as `[from, to, ...]`, and the
-  converter warns about them.
 - `@draco-rust/gltf/writer` `compressPrimitive` accepts `compress_splats`, which
   compresses a `POINTS` primitive declaring `KHR_gaussian_splatting` under the
   experimental nested `TEST_gaussian_splatting_compression_draco` extension
@@ -54,6 +62,12 @@ has changed in them; each package version has a section of its own.
 - `ktx2-wasm` ignores the KTX2 supercompression global-data range outside
   Basis LZ, refusing malformed ETC1S files that pair another supercompression
   scheme with an out-of-bounds global-data range instead of panicking.
+- **`@draco-rust/decoder` and `@draco-rust/encoder` (`draco-core 2.6.0`):**
+  capped metadata nesting depth at 64 levels on both decode and encode (bounding
+  WASM stack usage against hostile inputs), rejected over-width `varUI32`
+  counts, enforced `max_points`/`max_faces` ceilings across sequential meshes,
+  and fixed v2.2 non-canonical octahedral transform layout and sequential mesh
+  normal transform fallback.
 
 ## [0.4.3] - 2026-11-26
 

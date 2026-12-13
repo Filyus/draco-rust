@@ -50,11 +50,24 @@ point-cloud decoder; the writer build and converter include it.
 
 For a `.gltf` with external files, pass the files by URI:
 `GltfAsset.withResources(jsonBytes, { "scene.bin": binBytes }, "2.0")`.
+Every opened asset enforces a 1 GiB per-buffer and 2 GiB total container quota
+across resolved buffers and extra GLB chunks so oversized declarations fail as an
+error before hitting WebAssembly memory limits.
 `readPrimitives(pairs)` reads many primitives in one call, and
-`asset.json()` and `asset.glb(2)` write the document back out.
+`asset.json()`, `asset.gltfBundle()`, and `asset.glb(2)` write the document back out.
 `asset.jsonAt("/nodes/0/translation")` reads one value by JSON Pointer, the
 form `KHR_animation_pointer` uses, as JSON bytes, or `undefined` when nothing
 is there.
+
+When merging multiple buffers into a single GLB BIN chunk, `asset.glb(version)`
+refuses unregistered extensions by name instead of merging blindly; use
+`asset.glbExport(version, true)` to force the merge and inspect
+`exported.bytes()`, `exported.unverifiedExtensions()`, and
+`exported.movedGlbChunks()` (`[from, to, ...]`). Non-buffer chunks from a source
+GLB are preserved by `glb` and `glbExport`, while `.gltf` output (`json()` /
+`gltfBundle()`) refuses while any remain; call `asset.dropGlbExtraChunks(all)`
+to drop either every extra chunk (`true`) or only those GLB v2 cannot hold
+(`false`) and return their chunk indices.
 
 ## On workers
 
