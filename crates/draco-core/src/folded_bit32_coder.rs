@@ -16,7 +16,7 @@ use crate::rans_bit_encoder::RAnsBitEncoder;
 
 #[cfg(feature = "encoder")]
 pub struct FoldedBit32Encoder {
-    folded_number_encoders: Vec<RAnsBitEncoder>,
+    folded_number_encoders: Box<[RAnsBitEncoder; 32]>,
     bit_encoder: RAnsBitEncoder,
 }
 
@@ -24,7 +24,7 @@ pub struct FoldedBit32Encoder {
 impl Default for FoldedBit32Encoder {
     fn default() -> Self {
         Self {
-            folded_number_encoders: (0..32).map(|_| RAnsBitEncoder::new()).collect(),
+            folded_number_encoders: Box::new(std::array::from_fn(|_| RAnsBitEncoder::new())),
             bit_encoder: RAnsBitEncoder::new(),
         }
     }
@@ -37,28 +37,29 @@ impl FoldedBit32Encoder {
     }
 
     pub fn start_encoding(&mut self) {
-        for enc in &mut self.folded_number_encoders {
+        for enc in self.folded_number_encoders.iter_mut() {
             enc.start_encoding();
         }
         self.bit_encoder.start_encoding();
     }
 
+    #[inline]
     pub fn encode_bit(&mut self, bit: bool) {
         self.bit_encoder.encode_bit(bit);
     }
 
+    #[inline]
     pub fn encode_least_significant_bits32(&mut self, nbits: u32, value: u32) {
         assert!(nbits > 0 && nbits <= 32);
-        let mut selector = 1u32 << (nbits - 1);
-        for i in 0..nbits {
-            let bit = (value & selector) != 0;
-            self.folded_number_encoders[i as usize].encode_bit(bit);
-            selector >>= 1;
+        let mut shifted = value << (32 - nbits);
+        for enc in &mut self.folded_number_encoders[..nbits as usize] {
+            enc.encode_bit((shifted >> 31) != 0);
+            shifted <<= 1;
         }
     }
 
     pub fn end_encoding(&mut self, target_buffer: &mut EncoderBuffer) {
-        for enc in &mut self.folded_number_encoders {
+        for enc in self.folded_number_encoders.iter_mut() {
             enc.end_encoding(target_buffer);
         }
         self.bit_encoder.end_encoding(target_buffer);

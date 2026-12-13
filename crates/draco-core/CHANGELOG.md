@@ -28,6 +28,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `DirectBitEncoder` in `u64`, decode `DirectBitDecoder` from a 64-bit
   two-word window, and avoid redundant `point_ids` allocations and per-point
   checked indexing on identity-mapped KD-tree attributes.
+- **Division-free binary rABS encoding.** `RAnsBitEncoder::end_encoding`
+  replaces per-bit hardware division with a precomputed two-entry Alverson
+  reciprocal multiply and `FoldedBit32Encoder` uses a fixed 32-element array.
 
 ## [2.6.0](https://github.com/Filyus/draco-rust/compare/draco-core-v2.5.1...draco-core-v2.6.0) - 2026-12-13
 
