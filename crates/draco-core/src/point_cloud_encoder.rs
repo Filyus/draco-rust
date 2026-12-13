@@ -602,7 +602,7 @@ impl PointCloudEncoder {
             // Encode Attributes (Portable Data)
             let joint_portable_start = out_buffer.data().len();
             att_encoder
-                .encode_attributes(pc, &self.options, out_buffer)
+                .encode_attributes(&self.options, out_buffer)
                 .map_err(|err| err.context("Failed to encode attributes"))?;
             encode_stats.joint_portable_attributes_bytes +=
                 out_buffer.data().len() - joint_portable_start;
