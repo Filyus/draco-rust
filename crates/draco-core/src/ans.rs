@@ -130,6 +130,20 @@ impl<'a> AnsDecoder<'a> {
         }
     }
 
+    /// A decoder over no data whose reads with `p1 == 0` in
+    /// [`AnsDecoder::rabs_desc_read_p1`] all return `false` without changing
+    /// it: with `state == 0` and `l_base == 0` normalization reads nothing,
+    /// and `0 < 0` decodes a zero that keeps the state at zero.
+    #[cfg(feature = "decoder")]
+    pub(crate) const fn inactive() -> AnsDecoder<'static> {
+        AnsDecoder {
+            buf: &[],
+            buf_offset: 0,
+            state: 0,
+            l_base: 0,
+        }
+    }
+
     #[inline(always)]
     pub fn read_normalize(&mut self) {
         if self.state < self.l_base {
@@ -203,8 +217,17 @@ impl<'a> AnsDecoder<'a> {
         self.state < self.l_base * ANS_IO_BASE
     }
 
+    #[inline]
     pub fn rabs_desc_read(&mut self, p0: u8) -> bool {
-        let p = ANS_P8_PRECISION - p0 as u32;
+        self.rabs_desc_read_p1(ANS_P8_PRECISION - u32::from(p0))
+    }
+
+    /// Reads one binary rABS symbol using precomputed `p1 = ANS_P8_PRECISION - p0`.
+    ///
+    /// With an inactive decoder and `p1 == 0` this reads nothing, leaves
+    /// the decoder as it was and returns `false`.
+    #[inline]
+    pub(crate) fn rabs_desc_read_p1(&mut self, p: u32) -> bool {
         self.read_normalize();
 
         let x = self.state;

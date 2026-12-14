@@ -70,7 +70,10 @@ impl RabsStep {
 
 #[derive(Default)]
 pub struct RAnsBitEncoder {
-    bit_counts: [u64; 2],
+    /// Number of `true` bits recorded; zero count is derived from total length
+    /// (`bits.len() * 32 + num_local_bits`) in `end_encoding`, keeping
+    /// `encode_bit` branch-free on the bit value.
+    one_count: u64,
     bits: Vec<u32>,
     local_bits: u32,
     num_local_bits: u32,
@@ -86,19 +89,16 @@ impl RAnsBitEncoder {
     }
 
     pub fn clear(&mut self) {
-        self.bit_counts = [0; 2];
+        self.one_count = 0;
         self.bits.clear();
         self.local_bits = 0;
         self.num_local_bits = 0;
     }
 
     pub fn encode_bit(&mut self, bit: bool) {
-        if bit {
-            self.bit_counts[1] += 1;
-            self.local_bits |= 1 << self.num_local_bits;
-        } else {
-            self.bit_counts[0] += 1;
-        }
+        let b = u32::from(bit);
+        self.one_count += u64::from(b);
+        self.local_bits |= b << self.num_local_bits;
         self.num_local_bits += 1;
 
         if self.num_local_bits == 32 {
@@ -114,8 +114,7 @@ impl RAnsBitEncoder {
 
         let reversed = reverse_bits32(value) >> (32 - nbits);
         let ones = count_one_bits32(reversed);
-        self.bit_counts[0] += (nbits - ones) as u64;
-        self.bit_counts[1] += ones as u64;
+        self.one_count += u64::from(ones);
 
         let remaining = 32 - self.num_local_bits;
 
@@ -136,18 +135,19 @@ impl RAnsBitEncoder {
     }
 
     pub fn end_encoding(&mut self, target_buffer: &mut EncoderBuffer) {
+        let total = (self.bits.len() as u64) * 32 + u64::from(self.num_local_bits);
+        let zero_count = total - self.one_count;
         #[cfg(feature = "debug_logs")]
         {
             debug_log!(
                 "DEBUG: RAnsBitEncoder bit_counts: [{}, {}]",
-                self.bit_counts[0],
-                self.bit_counts[1]
+                zero_count,
+                self.one_count
             );
         }
-        let total = self.bit_counts[1] + self.bit_counts[0];
         let total = if total == 0 { 1 } else { total };
 
-        let zero_prob_raw = ((self.bit_counts[0] as f64 / total as f64) * 256.0 + 0.5) as u32;
+        let zero_prob_raw = ((zero_count as f64 / total as f64) * 256.0 + 0.5) as u32;
         let mut zero_prob = if zero_prob_raw < 255 {
             zero_prob_raw as u8
         } else {
