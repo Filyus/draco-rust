@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-126 rounds: 83 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
+127 rounds: 84 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -166,6 +166,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Fewer Per-Bit Branches In Binary rANS Bit Coders](#fewer-per-bit-branches-in-binary-rans-bit-coders) | landed | `decode -7.01M Ir (-5.6%), enc -0.17–0.24M simulated mispredicts; speed 5 enc -1.7–5.6% & dec -1.5–5.1%, speed 8 enc -2.1..+1.5%` |
 | [Inline cl=6 Axis Selection In Fixed KD-Tree Decode](#inline-cl6-axis-selection-in-fixed-kd-tree-decode) | landed | `cl=6 dec -3.2–9.0% ms (-2.06M Ir), cl=5 dec -1.79M Ir (-1.5%)` |
 | [Fuse CornerTable Vertex Corners Into Non-Manifold Pass](#fuse-cornertable-vertex-corners-into-non-manifold-pass) | landed | `Bunny enc -5.4–17.8% (-12.1% speed 5), -15.46M Ir (-9.6%)` |
+| [Face-Wise EdgeBreaker Seam Detection And Encoding](#face-wise-edgebreaker-seam-detection-and-encoding) | landed | `cg-bunny-enc 5 -8.92M Ir (-6.1%), Bunny speed 5 enc -3.1%` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -7065,5 +7066,45 @@ the standard-library helpers it inlines, `iter/range.rs` `-2.19M`,
 plus `geometry_indices.rs` `-1.11M`. The second `visited_corners` array it
 no longer clears is `-0.24M` of `memset`, and the last `-0.1M` is spread
 thinner than the profile lists.
+
+Verdict: **landed**.
+
+## Face-Wise EdgeBreaker Seam Detection And Encoding
+
+2026-12-14, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
+codegen unit, pinned to logical CPU 0, paired `B N N B` runs) and Ubuntu WSL
+Callgrind (`Ir`). Safe Rust (`unsafe_code = "forbid"` in `draco-core`).
+Measured over `d3ed4130`.
+
+Two changes in `crates/draco-core/src/mesh_edgebreaker_encoder.rs`:
+
+1. **Face-wise `EdgebreakerAttributeConnectivity::build`.** Walks
+   `corner_table.opposite_corners.as_chunks::<3>()` face by face, reading point
+   IDs directly from `mesh.faces().as_flattened()` via local-corner tables
+   (`NEXT_LOCAL` / `PREV_LOCAL`) instead of calling `corner_table.face`,
+   `next`/`previous`, and `mesh.face(c / 3)[c % 3]` on every corner, skipping
+   `is_degenerated` when `num_degenerated_faces == 0` and comparing point IDs
+   directly when `att.is_mapping_identity()`.
+2. **Direct corner indexing and reused `visited_faces` in
+   `encode_attribute_seams`.** Computes the three face corners from
+   `face_idx * 3` without `corner_table.next`/`previous`, indexes
+   `opposite_corners` and `seam_edges` directly (short-circuiting to `false`
+   when `no_interior_seams`), and reuses one `visited_faces` buffer across
+   attributes.
+
+Under Callgrind on Linux (`cg-bunny-enc 5`, toggled around `probe_encode_mesh`),
+total instructions drop `146,198,788 -> 137,278,141` Ir (**`-8.92M` Ir,
+`-6.1%`**), with `corner_table.rs` `22.16M -> 19.22M`, `slice/index.rs`
+`12.65M -> 9.84M`, and `uint_macros.rs` `8.46M -> 5.79M` Ir. On paired
+`B N N B` Windows CPU-0 runs, `bunny speed=5` encode drops `10.67 -> 10.34 ms`
+(`-3.1%`). Encoded bytes are identical to `d3ed4130` (FNV-1a) on all 56
+`testdata` meshes at every speed `0..=10`, 616 encodes.
+
+Those meshes all decode with an explicit point map, so the identity-map branch
+of `build` is never reached by them, and dropping the comparison at an edge's
+second end changes none of their encodes. `attribute_seams_match_per_corner_navigation`
+covers both: it checks `build` against per-corner navigation on grids with
+either map, with and without a degenerate face, and requires each end
+comparison to decide some edge.
 
 Verdict: **landed**.

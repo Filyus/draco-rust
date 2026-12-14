@@ -48,46 +48,60 @@ pub struct EdgebreakerAttributeConnectivity {
     pub no_interior_seams: bool,
 }
 
+const NEXT_LOCAL: [usize; 3] = [1, 2, 0];
+const PREV_LOCAL: [usize; 3] = [2, 0, 1];
+
 impl EdgebreakerAttributeConnectivity {
     pub fn build(mesh: &Mesh, corner_table: &CornerTable, attribute_id: i32) -> Self {
-        let mut seam_edges = vec![false; corner_table.num_corners()];
+        let num_corners = corner_table.num_corners();
+        let mut seam_edges = vec![false; num_corners];
         let mut no_interior_seams = true;
         let att = mesh.attribute(attribute_id);
+        let identity_map = att.is_mapping_identity();
+        let corner_points = mesh.faces().as_flattened();
+        let has_degenerate = corner_table.num_degenerated_faces > 0;
+        let walkable = num_corners.min(corner_points.len());
 
-        for c_idx in 0..corner_table.num_corners() {
-            let c = CornerIndex(c_idx as u32);
-            let face = corner_table.face(c);
-            if face == INVALID_FACE_INDEX || corner_table.is_degenerated(face) {
+        for (face_idx, opp_triple) in corner_table.opposite_corners[..walkable]
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .enumerate()
+        {
+            if has_degenerate && corner_table.is_degenerated(FaceIndex(face_idx as u32)) {
                 continue;
             }
-
-            let opp = corner_table.opposite(c);
-            if opp == INVALID_CORNER_INDEX {
-                seam_edges[c_idx] = true;
-                continue;
-            }
-            if opp.0 < c.0 {
-                continue;
-            }
-
-            let mut is_interior_seam = false;
-            let pairs = [
-                (corner_table.next(c), corner_table.previous(opp)),
-                (corner_table.previous(c), corner_table.next(opp)),
-            ];
-            for (a, b) in pairs {
-                let pa = Self::corner_to_point_id(mesh, a);
-                let pb = Self::corner_to_point_id(mesh, b);
-                if att.mapped_index(pa) != att.mapped_index(pb) {
-                    is_interior_seam = true;
-                    break;
+            let face_base = face_idx * 3;
+            for (local, &opp) in opp_triple.iter().enumerate() {
+                let c_idx = face_base + local;
+                if opp == INVALID_CORNER_INDEX {
+                    seam_edges[c_idx] = true;
+                    continue;
                 }
-            }
+                let opp_idx = opp.0 as usize;
+                if opp_idx < c_idx || opp_idx >= walkable {
+                    continue;
+                }
 
-            if is_interior_seam {
-                no_interior_seams = false;
-                seam_edges[c.0 as usize] = true;
-                seam_edges[opp.0 as usize] = true;
+                let opp_base = (opp_idx / 3) * 3;
+                let opp_local = opp_idx - opp_base;
+                let a0 = corner_points[face_base + NEXT_LOCAL[local]];
+                let b0 = corner_points[opp_base + PREV_LOCAL[opp_local]];
+                let a1 = corner_points[face_base + PREV_LOCAL[local]];
+                let b1 = corner_points[opp_base + NEXT_LOCAL[opp_local]];
+
+                let is_interior_seam = if identity_map {
+                    a0 != b0 || a1 != b1
+                } else {
+                    att.mapped_index(a0) != att.mapped_index(b0)
+                        || att.mapped_index(a1) != att.mapped_index(b1)
+                };
+
+                if is_interior_seam {
+                    no_interior_seams = false;
+                    seam_edges[c_idx] = true;
+                    seam_edges[opp_idx] = true;
+                }
             }
         }
 
@@ -106,11 +120,6 @@ impl EdgebreakerAttributeConnectivity {
             .get(corner.0 as usize)
             .copied()
             .unwrap_or(false)
-    }
-
-    fn corner_to_point_id(mesh: &Mesh, corner: CornerIndex) -> PointIndex {
-        let face = mesh.face(FaceIndex(corner.0 / 3));
-        face[(corner.0 % 3) as usize]
     }
 }
 
@@ -1772,43 +1781,49 @@ impl MeshEdgebreakerEncoder {
             let v = out_buffer.bitstream_version();
             v != 0 && v < 0x0201
         };
+        let opp_corners = corner_table.opposite_corners.as_slice();
+        let num_faces = corner_table.num_faces();
+        let mut visited_faces = vec![false; num_faces];
+
         for attr_conn in attribute_connectivity {
             let mut seam_encoder = RAnsBitEncoder::new();
             seam_encoder.start_encoding();
-            let mut visited_faces = vec![false; corner_table.num_faces()];
+            visited_faces.fill(false);
+            let seam_edges = attr_conn.seam_edges.as_slice();
+            let no_interior = attr_conn.no_interior_seams;
+
             for corner in self.connectivity_corner_order() {
-                let face = corner_table.face(corner);
-                if face == INVALID_FACE_INDEX {
+                if corner == INVALID_CORNER_INDEX {
                     continue;
                 }
-                let face_idx = face.0 as usize;
-                if face_idx >= visited_faces.len() || visited_faces[face_idx] {
+                let c_u = corner.0 as usize;
+                let face_idx = c_u / 3;
+                if face_idx >= num_faces || visited_faces[face_idx] {
                     continue;
                 }
                 visited_faces[face_idx] = true;
 
+                let face_base = face_idx * 3;
+                let local = c_u - face_base;
                 let corners = [
-                    corner,
-                    corner_table.next(corner),
-                    corner_table.previous(corner),
+                    c_u,
+                    face_base + NEXT_LOCAL[local],
+                    face_base + PREV_LOCAL[local],
                 ];
                 for c in corners {
-                    let opp = corner_table.opposite(c);
+                    let opp = opp_corners[c];
                     if opp == INVALID_CORNER_INDEX {
                         continue;
                     }
-                    let opp_face = corner_table.face(opp);
-                    if opp_face == INVALID_FACE_INDEX {
-                        continue;
-                    }
-                    let opp_idx = opp_face.0 as usize;
+                    let opp_idx = (opp.0 / 3) as usize;
                     if !legacy_attribute_connectivity
-                        && opp_idx < visited_faces.len()
+                        && opp_idx < num_faces
                         && visited_faces[opp_idx]
                     {
                         continue;
                     }
-                    seam_encoder.encode_bit(attr_conn.is_corner_opposite_to_seam_edge(c));
+                    let is_seam = if no_interior { false } else { seam_edges[c] };
+                    seam_encoder.encode_bit(is_seam);
                 }
             }
             seam_encoder.end_encoding(out_buffer);
@@ -2350,5 +2365,152 @@ impl MeshEdgebreakerEncoder {
     /// Return a reference to the generated symbol stream (for testing/inspection).
     pub fn symbols(&self) -> &[u32] {
         &self.symbols
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::draco_types::DataType;
+    use crate::geometry_attribute::{GeometryAttributeType, PointAttribute};
+    use crate::geometry_indices::AttributeValueIndex;
+
+    /// The seam marking `build` has to reproduce, read the plain way: per
+    /// corner, through the corner table's own navigation and the attribute's
+    /// own map.
+    fn seams_by_navigation(mesh: &Mesh, table: &CornerTable, attribute_id: i32) -> Vec<bool> {
+        let att = mesh.attribute(attribute_id);
+        let value = |c: CornerIndex| {
+            let point = mesh.faces().as_flattened()[c.0 as usize];
+            att.mapped_index(point)
+        };
+        let mut seams = vec![false; table.num_corners()];
+        for c in 0..table.num_corners() {
+            let corner = CornerIndex(c as u32);
+            if table.is_degenerated(FaceIndex(c as u32 / 3)) {
+                continue;
+            }
+            let opp = table.opposite(corner);
+            if opp == INVALID_CORNER_INDEX {
+                seams[c] = true;
+                continue;
+            }
+            if opp.0 < corner.0 {
+                continue;
+            }
+            if value(table.next(corner)) != value(table.previous(opp))
+                || value(table.previous(corner)) != value(table.next(opp))
+            {
+                seams[c] = true;
+                seams[opp.0 as usize] = true;
+            }
+        }
+        seams
+    }
+
+    /// Builds a triangulated grid whose corners land on one of two points per
+    /// vertex, so an edge can differ in its attribute at either end alone, at
+    /// both, or at neither, plus an optional degenerate face.
+    fn seam_grid(seed: u32, with_degenerate: bool) -> (Mesh, CornerTable, [i32; 2]) {
+        const SIDE: u32 = 6;
+        let mut rng = seed;
+        let mut next_random = move || {
+            rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            rng >> 16
+        };
+        let vertex = |x: u32, y: u32| y * SIDE + x;
+        let mut vertex_faces = Vec::new();
+        for y in 0..SIDE - 1 {
+            for x in 0..SIDE - 1 {
+                let (a, b, c, d) = (
+                    vertex(x, y),
+                    vertex(x + 1, y),
+                    vertex(x + 1, y + 1),
+                    vertex(x, y + 1),
+                );
+                vertex_faces.push([a, b, c]);
+                vertex_faces.push([a, c, d]);
+            }
+        }
+        if with_degenerate {
+            vertex_faces.push([0, 0, 1]);
+        }
+
+        let num_points = (SIDE * SIDE * 2) as usize;
+        let mut mesh = Mesh::new();
+        mesh.set_num_points(num_points);
+        for face in &vertex_faces {
+            mesh.add_face(face.map(|v| PointIndex(v * 2 + u32::from(next_random() % 4 == 0))));
+        }
+
+        let mut identity = PointAttribute::new();
+        identity.init(
+            GeometryAttributeType::TexCoord,
+            2,
+            DataType::Float32,
+            false,
+            num_points,
+        );
+        identity.set_identity_mapping();
+        let mut explicit = PointAttribute::new();
+        explicit.init(
+            GeometryAttributeType::Normal,
+            3,
+            DataType::Float32,
+            false,
+            num_points,
+        );
+        let map: Vec<_> = (0..num_points as u32)
+            .map(|p| AttributeValueIndex(if next_random() % 3 == 0 { p & !1 } else { p }))
+            .collect();
+        explicit.set_explicit_mapping_from(&map);
+        let ids = [mesh.add_attribute(identity), mesh.add_attribute(explicit)];
+
+        let faces: Vec<_> = vertex_faces.iter().map(|f| f.map(VertexIndex)).collect();
+        let mut table = CornerTable::new(0);
+        assert!(table.init(&faces));
+        (mesh, table, ids)
+    }
+
+    #[test]
+    fn attribute_seams_match_per_corner_navigation() {
+        // Interior edges told apart by one end alone, per end, over every
+        // case: each comparison in `build` has to be the one that decides
+        // some edge, or dropping it would go unseen.
+        let mut decided_by = [[0_usize; 2]; 2];
+        for seed in 0..8 {
+            for with_degenerate in [false, true] {
+                let (mesh, table, ids) = seam_grid(seed, with_degenerate);
+                assert_eq!(table.num_degenerated_faces > 0, with_degenerate);
+                for (kind, &id) in ids.iter().enumerate() {
+                    let built = EdgebreakerAttributeConnectivity::build(&mesh, &table, id);
+                    let expected = seams_by_navigation(&mesh, &table, id);
+                    assert_eq!(built.seam_edges, expected, "seed {seed}, attribute {kind}");
+
+                    let att = mesh.attribute(id);
+                    let value = |c: CornerIndex| {
+                        att.mapped_index(mesh.faces().as_flattened()[c.0 as usize])
+                    };
+                    for c in (0..table.num_corners()).map(|c| CornerIndex(c as u32)) {
+                        let opp = table.opposite(c);
+                        if opp == INVALID_CORNER_INDEX || opp.0 < c.0 {
+                            continue;
+                        }
+                        let ends = [
+                            value(table.next(c)) != value(table.previous(opp)),
+                            value(table.previous(c)) != value(table.next(opp)),
+                        ];
+                        match ends {
+                            [true, false] => decided_by[kind][0] += 1,
+                            [false, true] => decided_by[kind][1] += 1,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        for (kind, ends) in decided_by.iter().enumerate() {
+            assert!(ends.iter().all(|&n| n > 0), "attribute {kind}: {ends:?}");
+        }
     }
 }
