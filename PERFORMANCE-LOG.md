@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-128 rounds: 85 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
+129 rounds: 86 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -168,6 +168,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Fuse CornerTable Vertex Corners Into Non-Manifold Pass](#fuse-cornertable-vertex-corners-into-non-manifold-pass) | landed | `Bunny enc -5.4–17.8% (-12.1% speed 5), -15.46M Ir (-9.6%)` |
 | [Face-Wise EdgeBreaker Seam Detection And Encoding](#face-wise-edgebreaker-seam-detection-and-encoding) | landed | `cg-bunny-enc 5 -8.92M Ir (-6.1%), Bunny speed 5 enc -3.1%` |
 | [Local 64-Bit Window In Tagged Symbol Decoding](#local-64-bit-window-in-tagged-symbol-decoding) | landed | `cg-bunny-dec -0.72M Ir (-3.4%); 32b-refill bitbuf rejected (+45.4k Bcm)` |
+| [Adaptive Block Partition For KD-Tree Encoding](#adaptive-block-partition-for-kd-tree-encoding) | landed | `raw KD-tree -21.8–28.3%, RGBD -5.3–5.6%, xyz/pos+rgb neutral (+0.0–0.3%), lidar dim=4 speed 5/8 +0–0.7% (the `+1.3–1.5%` of the full matrix does not reproduce in isolation)` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -7145,3 +7146,154 @@ Ir (`-3.4%`), `-0.49M` branches (`-11.3%`) and `-34,794` mispredictions
 `-0.6%`, `-0.8%`, `+0.4%`, `-0.9%`), so the instruction reduction decides.
 
 Verdict: **landed**.
+
+## Adaptive Block Partition For KD-Tree Encoding
+
+2026-12-15, AMD Ryzen AI 7 350 (Zen 5, Family `0x1a` Model `0x60`), Windows
+(`rustc 1.100.0`, release LTO, one codegen unit, pinned to logical CPU 0,
+alternating 6+6 paired `BCCBBCCBBCCB` runs), WSL Callgrind (`--branch-sim=yes`,
+`--toggle-collect=*probe_encode_cloud*`), and AMD uProf 5.3.521
+(`collect --config assess` Core PMCs + `timechart --event power -t 50`). Safe
+Rust (`unsafe_code = "forbid"` in `draco-core`). Measured over `8f6eec60`.
+
+Initial AMD uProf hardware profiling of `samply-rgbd` (80 encodes of a
+200k-point RGBD cloud) showed **function-level** `PointDVector::partition()`
+consuming **41.1% of CPU cycles** at `1.64` IPC with **12.90 branch
+mispredictions per 1000 instructions** (`6.39%` of function branches
+mispredicted) on `front_item[AXIS] >= value` / `back_item[AXIS] < value`.
+Across the **whole `samply-rgbd` process**, baseline `8f6eec60` ran at `1.873`
+IPC with `8.475` mispredicts PTI (`4.83%` of all process branches).
+
+### Rejected variants (`probe/r129-rejected-partition-variants`)
+
+1. **Unconditional inline block partition (`cb62aaa9` on probe branch):**
+   `BLOCK = 32` gated only by `pts.len() >= 128` inside `partition_fixed_axis`.
+   Added `+13.3–16.7M Ir` (`+7.0–8.5%`) across every cloud. Paid off on
+   high-entropy `rgbd` (`-4.4–4.8%` speed 5/8) and `raw kdtree`
+   (`-22.9–30.4%`), but regressed structured clouds where the scalar loop is
+   already well predicted: `xyz dim=3` speed 5/8 `+5.09% / +4.13%` and
+   `pos+rgb dim=6` speed 5/8 `+2.86% / +3.25%`.
+2. **Inline first-block uniformity bailout (`31a16190` on probe branch):**
+   checked `(raw_l <= 4 || raw_l >= 28) && (raw_r <= 4 || raw_r >= 28)` after
+   the first left/right block pair and broke out to the scalar scan. Cut
+   roughly half the instruction overhead on `xyz`/`rgb6` (`183.17M -> 176.82M`
+   and `224.95M -> 218.82M`), but still added `+7.97M / +9.36M Ir` over
+   `8f6eec60` because (a) nodes of size `128..512` still paid for the first
+   64-point block pass, and (b) keeping the `[u8; 32]` stack buffers and
+   `pts[lo..hi]` slice indexing inline inside `partition_fixed_axis` added
+   `~4.2M Ir` across the `273k` small-node calls.
+
+### Final adaptive design
+
+Split `partition_fixed_axis<const DIM, const AXIS>` in
+`crates/draco-core/src/dynamic_integer_points_kd_tree.rs` into:
+- `partition_fixed_axis_scalar` (`#[inline(always)]`): the original
+  `pts.iter_mut()` two-ended scan with zero block-buffer stack frame and no
+  `pts[lo..hi]` re-slicing for `pts.len() < 128` (>95% of calls).
+- `partition_fixed_axis_large` (`#[inline(never)]`, entered for
+  `pts.len() >= 128`): branchlessly counts predicate transitions across the
+  first and last 8 points (7 adjacent pairs per end, `14` transitions max; structured runs average
+  `0..2`, random 50/50 data averages `7`). If `transitions < 4`, it dispatches
+  directly to `partition_fixed_axis_scalar`; otherwise it runs the exact-order
+  `BLOCK = 32` Edelkamp-Weiss block partition and finishes the `< 64` tail with
+  `partition_fixed_axis_scalar`.
+
+Byte-identical output verified on `66/66` cloud encodes (6 cloud types × all
+speeds `0..=10`) against `8f6eec60`, `18/18` 200k-point FNV-1a hashes, and
+`partition_fixed_dims_match_generic_two_ended_scan` (up to `len = 512`, red-
+checked by reversing right-block swap order and observing immediate
+`permutation mismatch` failure).
+
+### Callgrind (`--branch-sim=yes`, 200k points, `probe_encode_cloud`)
+
+| Case | `8f6eec60` (`Ir / Bc / Bcm`) | Rejected uncond (`cb62aaa9`) | Rejected bailout (`31a16190`) | Final adaptive (`Ir / Bc / Bcm`) | Final vs base (`Ir / Bcm`) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `cg-xyz 5` | `168.85M / 26.29M / 2,376,852` | `183.17M / 27.57M / 2,468,672` | `176.82M / 27.31M / 2,407,297` | `169.72M / 26.56M / 2,354,844` | `+0.52% / -0.93%` |
+| `cg-xyz 8` | `172.59M / 25.79M / 2,145,315` | `186.91M / 27.07M / 2,244,192` | `180.56M / 26.82M / 2,175,989` | `173.46M / 26.07M / 2,123,506` | `+0.51% / -1.02%` |
+| `cg-rgb6 5` | `209.45M / 32.72M / 2,595,742` | `224.95M / 34.13M / 2,671,026` | `218.82M / 33.88M / 2,656,373` | `210.77M / 33.04M / 2,638,061` | `+0.63% / +1.63%` |
+| `cg-rgb6 8` | `214.32M / 32.03M / 2,363,898` | `229.82M / 33.44M / 2,440,753` | `223.68M / 33.19M / 2,426,237` | `215.64M / 32.35M / 2,406,200` | `+0.62% / +1.79%` |
+| `cg-rgbd 5` | `236.60M / 38.04M / 3,761,828` | `253.28M / 38.89M / 3,159,008` | `252.65M / 39.92M / 3,212,806` | `244.02M / 38.79M / 3,222,362` | `+3.14% / -14.34%` |
+| `cg-rgbd 8` | `241.83M / 36.88M / 3,325,392` | `258.51M / 37.73M / 2,722,646` | `257.87M / 38.76M / 2,776,076` | `249.25M / 37.63M / 2,791,378` | `+3.07% / -16.06%` |
+| `cg-lidar 5` (dim=5) | `161.99M / 26.14M / 2,421,770` | `175.28M / 27.16M / 2,392,116` | `173.62M / 27.13M / 2,392,793` | `163.18M / 26.34M / 2,441,923` | `+0.73% / +0.83%` |
+| `cg-lidar 8` (dim=5) | `164.19M / 25.60M / 2,236,466` | `177.47M / 26.63M / 2,216,290` | `175.81M / 26.59M / 2,217,766` | `165.37M / 25.80M / 2,266,457` | `+0.72% / +1.34%` |
+
+### AMD uProf Core PMCs And Power (`samply-rgbd`, 80 × 200k encodes, final code)
+
+| Metric (process-wide `samply-rgbd`) | `8f6eec60` | Final adaptive | Change |
+| --- | ---: | ---: | ---: |
+| `CYCLES_NOT_IN_HALT` (samples) | `12,264` | `11,328` | `-7.6%` |
+| `IPC` | `1.873` | `2.002` | `+6.9%` |
+| `RETIRED_BR_INST_MISP (PTI)` | `8.475` | `7.094` | `-16.3%` |
+| `%RETIRED_BR_INST_MISP` | `4.83%` | `4.08%` | `-15.7%` |
+| Package energy (3+3 alternating, 50 ms) | `33.66 J` (`28.91..34.72 J`) | `32.87 J` (`32.69..33.35 J`) | `-2.3%` (within turbo spread) |
+
+### Paired 6+6 Windows CPU-0 Timings (`BCCBBCCBBCCB`, 200k points)
+
+Decode served as the untouched control (`Dec ctrl`); all 18 FNV-1a hashes matched.
+
+| Case (`200k` points) | `8f6eec60` med (`min..max`, ms) | Final adaptive med (`min..max`, ms) | Enc delta | Dec ctrl |
+| --- | ---: | ---: | ---: | ---: |
+| `xyz dim=3` speed 0 / 5 / 8 | `16.61 (16.55..18.68)` / `12.48 (12.40..12.62)` / `12.12 (12.09..12.23)` | `16.01 (15.97..16.06)` / `12.48 (12.39..12.54)` / `12.16 (12.11..12.18)` | `-3.58 / +0.00 / +0.33%` | `+0.31 / -0.08 / +1.62%` |
+| `lidar dim=4` speed 0 / 5 / 8 | `16.28 (16.22..16.29)` / `12.21 (12.15..12.30)` / `12.01 (11.94..12.05)` | `15.93 (15.90..15.95)` / `12.36 (12.26..12.48)` / `12.18 (12.10..12.23)` | `-2.15 / +1.27 / +1.46%` | `-0.32 / +0.09 / +1.86%` |
+| `rgbd dim=4` (`a=0`) speed 0 / 5 / 8 | `21.32 (21.28..21.41)` / `21.34 (21.28..21.42)` / `20.36 (20.31..20.43)` | `21.22 (21.18..21.31)` / `20.20 (20.13..20.24)` / `19.22 (19.15..19.32)` | `-0.47 / -5.34 / -5.58%` | `-1.24 / +0.17 / +0.65%` |
+| `rgbd dim=4` (`a=ff`) speed 0 / 5 / 8 | `22.81 (22.74..22.84)` / `21.32 (21.29..21.41)` / `20.32 (20.28..20.36)` | `22.67 (22.61..22.83)` / `20.16 (20.13..20.21)` / `19.21 (19.10..19.28)` | `-0.61 / -5.44 / -5.46%` | `-1.01 / -0.52 / +0.12%` |
+| `lidar dim=5` speed 0 / 5 / 8 | `17.80 (17.78..17.86)` / `14.27 (14.19..14.29)` / `13.98 (13.88..14.02)` | `17.49 (17.40..17.53)` / `14.24 (14.12..14.30)` / `13.94 (13.93..14.07)` | `-1.71 / -0.25 / -0.32%` | `+0.07 / -1.01 / -0.15%` |
+| `pos+rgb dim=6` speed 0 / 5 / 8 | `22.40 (22.33..22.57)` / `16.52 (16.44..16.62)` / `15.88 (15.82..16.03)` | `21.91 (21.85..22.01)` / `16.57 (16.49..16.62)` / `15.89 (15.85..15.97)` | `-2.19 / +0.30 / +0.09%` | `-0.77 / -0.39 / -0.46%` |
+| `raw kdtree dim=3..6` (`14b`) `cl=6` | `16.86 / 18.37 / 19.17 / 19.94` | `12.18 / 13.69 / 14.50 / 15.59` | `-27.8 / -25.5 / -24.4 / -21.8%` | `+0.50 / +0.21 / -0.45 / -0.08%` |
+| `raw kdtree dim=3..6` (`14b`) `cl=5` | `15.32 / 16.55 / 17.21 / 17.81` | `11.37 / 11.86 / 12.55 / 13.24` | `-25.8 / -28.3 / -27.1 / -25.7%` | `-3.36 / -0.45 / -0.37 / +0.35%` |
+| `raw kdtree dim=3..6` (`14b`) `cl=2` | `15.20 / 16.54 / 17.13 / 17.78` | `11.33 / 11.86 / 12.56 / 13.23` | `-25.4 / -28.3 / -26.7 / -25.6%` | `-0.77 / +1.04 / +0.00 / +0.09%` |
+| `raw kdtree dim=4` (`32b`) `cl=6 / 5 / 2` | `19.43 / 17.59 / 17.57` | `14.68 / 12.93 / 12.88` | `-24.5 / -26.5 / -26.7%` | `-0.31 / +0.97 / -0.11%` |
+
+### The `lidar dim=4` Speed-5/8 Slowdown
+
+The full matrix above showed `lidar dim=4` at `+1.27% / +1.46%`. The
+Callgrind `cg-lidar` rows are the `dim=5` cloud, so the case was re-measured on
+its own (`cg-lidar4`, `time-lidar4`), against `8f6eec60` (A), the final code
+(B) and the final code with the block path disabled (`transitions < 100`, C):
+the dispatch and the 8+8 probe stay, every large node takes the scalar scan.
+C and the path counters below are on `probe/r129-lidar4-no-block-path` and
+`probe/r129-lidar4-path-counters`.
+
+| `lidar dim=4` speed 5 | A | C | B |
+| --- | ---: | ---: | ---: |
+| Callgrind `Ir` | `136.43M` | `137.18M` (`+0.55%`) | `137.91M` (`+1.09%`) |
+| Callgrind model `Bcm` | `2,033,155` | `2,032,035` | `2,018,049` (`-0.74%`) |
+
+Half of the extra instructions is the dispatch itself (the `len >= 128` test
+on all `166k` partition calls, the probe and the out-of-line call on the
+`2,320` large ones); the other half is the block loop, about 6 instructions per
+point on the points it takes. Path counters on the final code show how few
+those are: `437` of `2,320` large nodes pass the probe, carrying `124k` of the
+`2.3M` points large nodes hold, spread over all four axes (intensity `145`
+nodes, the three position axes `40–144` each). Their predicate flips on
+`15–50%` of adjacent pairs (`15–30%` for `316` of them), i.e. runs of 2–7
+points, which the scalar scan already predicts in large part, so the
+mispredicts the block loop removes (`14k` in the model) about pay for its
+instructions and no more. The probe sorts correctly — the large nodes it keeps
+on the scalar scan are sparser, `<30%` for all but `34` — the denser nodes are
+simply few on this cloud.
+
+Isolated clock (pinned to CPU 0, 40 encodes per process, order rotated,
+decode of the same bitstream as the control):
+
+| Run | Speed 5 B vs A | Speed 8 B vs A | Decode control |
+| --- | ---: | ---: | ---: |
+| A/B/C, 12 rounds | `-0.27%` (C `-0.22%`) | `-0.45%` (C `-0.16%`) | `+0.06..+0.27%` |
+| A/B, 10 rounds | `+0.72%` (ranges disjoint) | `+0.17%` | `-0.05 / -0.22%` |
+
+The same binaries in the full matrix (4+4) gave `+0.2% / +0.5%` for this case,
+with per-case spreads of `2–3%` there (`xyz dim=3` came out `+1.8% / +2.8%` in
+that run and `+0.42% / +0.07%` isolated). The effect on `lidar dim=4` is
+therefore between zero and `+0.7%`, in line with the `+1.1%` instruction count
+less the small mispredict saving; the `+1.3–1.5%` was the full matrix's
+per-case noise. AMD uProf sampling (3 runs each) could not
+resolve it: identical binaries varied `6%` in retired instructions.
+
+Verdict: **landed**. Moving the block path out-of-line and gating it on an 8+8
+transition probe eliminates the `+2.9–5.1%` speed-5/8 regressions on
+`xyz dim=3` (`+0.00% / +0.33%`) and `pos+rgb dim=6` (`+0.30% / +0.09%`) while
+strengthening `rgbd` (`-5.34%..-5.58%`) and preserving `-21.8%..-28.3%` on
+`raw kdtree`. `lidar dim=4` at speed 5/8 costs `0..+0.7%`: half dispatch
+overhead every large-node cloud pays, half a block loop applied to runs short
+enough that the scalar scan predicts them. `lidar dim=4` speed 0 (`-2.15%`)
+and `lidar dim=5` (`-1.71% / -0.25% / -0.32%`) improve.
