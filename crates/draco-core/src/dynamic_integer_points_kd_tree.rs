@@ -1240,23 +1240,28 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
 
         loop {
             let num_remaining_points = cur.num_remaining_points;
-            if num_remaining_points > num_points {
-                return false;
-            }
+            // A split's two halves sum to its points, whatever the stream
+            // says, so no node holds more than the root.
+            debug_assert!(num_remaining_points <= num_points);
 
+            // Only the 4-bit bitstream axis read (`cl == 6 && size >= 64`) can
+            // yield an out-of-range axis; the other two paths return `< DIM`.
             let axis = if self.compression_level != 6 {
                 increment_mod(cur.last_axis, DIM as u32)
+            } else if num_remaining_points < 64 {
+                shallowest_axis(&cur.levels)
             } else {
-                let Some(axis) = self.get_axis(num_remaining_points, &cur.levels, cur.last_axis)
-                else {
+                let mut best_axis = 0u32;
+                if !self
+                    .axis_decoder
+                    .decode_least_significant_bits32(4, &mut best_axis)
+                    || (best_axis as usize) >= DIM
+                {
                     return false;
-                };
-                axis
+                }
+                best_axis
             };
             let axis_idx = axis as usize;
-            if axis_idx >= DIM {
-                return false;
-            }
 
             let level = cur.levels[axis_idx];
             if (self.bit_length - level) == 0 {
@@ -1293,9 +1298,9 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
                 continue;
             }
 
-            if self.num_decoded_points > self.num_points {
-                return false;
-            }
+            // Points are written only by leaves, the leaves split the points
+            // without overlap, and the count starts at zero for this walk.
+            debug_assert!(self.num_decoded_points <= self.num_points);
 
             let num_remaining_bits = self.bit_length - level;
             let modifier = 1u32 << (num_remaining_bits - 1);
@@ -1322,8 +1327,8 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
                 }
             }
 
-            let mut child_levels = cur.levels;
-            child_levels[axis_idx] += 1;
+            cur.levels[axis_idx] += 1;
+            cur.last_axis = axis;
 
             if first_half != 0 {
                 if second_half != 0 {
@@ -1331,21 +1336,15 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
                         num_remaining_points: first_half,
                         last_axis: axis,
                         base: cur.base,
-                        levels: child_levels,
+                        levels: cur.levels,
                     });
                     cur.num_remaining_points = second_half;
-                    cur.last_axis = axis;
-                    cur.levels = child_levels;
                     cur.base[axis_idx] += modifier;
                 } else {
                     cur.num_remaining_points = first_half;
-                    cur.last_axis = axis;
-                    cur.levels = child_levels;
                 }
             } else if second_half != 0 {
                 cur.num_remaining_points = second_half;
-                cur.last_axis = axis;
-                cur.levels = child_levels;
                 cur.base[axis_idx] += modifier;
             } else {
                 let Some(next) = stack.pop() else {
@@ -1811,6 +1810,26 @@ mod tests {
         let levels = [0, 0, 0];
 
         assert_eq!(decoder.get_axis(64, &levels, 0), None);
+    }
+
+    /// The fixed walks read a large `cl = 6` node's axis from the stream
+    /// themselves, and four bits can name an axis past the last.
+    #[cfg(feature = "decoder")]
+    #[test]
+    fn fixed_walk_rejects_an_axis_past_the_dimension() {
+        // One word of ones: the first axis read is 15.
+        let axis_stream = [4u8, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF];
+        for dim in 3..=6 {
+            let mut decoder = DynamicIntegerPointsKdTreeDecoder::new(6, dim);
+            decoder.bit_length = 12;
+            decoder.num_points = 64;
+            assert!(decoder
+                .axis_decoder
+                .start_decoding(&mut DecoderBuffer::new(&axis_stream)));
+            let mut out = Vec::new();
+            assert!(!decoder.decode_internal(64, &mut out), "dim {dim}");
+            assert!(out.is_empty(), "dim {dim}");
+        }
     }
 
     #[cfg(all(feature = "encoder", feature = "decoder"))]
