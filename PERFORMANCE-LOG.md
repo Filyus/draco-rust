@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-124 rounds: 81 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
+125 rounds: 82 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -164,6 +164,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Hybrid cl=6 Single-Row Encode Dispatch](#hybrid-cl6-single-row-encode-dispatch) | rejected | `hybrid cl=6 loses inlining (+24.5M Ir vs 7e19d86f, +33.6M Ir vs d36613cf)` |
 | [Inline cl=6 Axis Selection In Fixed KD-Tree Walk](#inline-cl6-axis-selection-in-fixed-kd-tree-walk) | landed | `cg-rgbd 0 -41.38M Ir (-11.2%, -13.4% vs 7e19d86f), raw cl=6 -2.8–5.1% ms` |
 | [Fewer Per-Bit Branches In Binary rANS Bit Coders](#fewer-per-bit-branches-in-binary-rans-bit-coders) | landed | `decode -7.01M Ir (-5.6%), enc -0.17–0.24M simulated mispredicts; speed 5 enc -1.7–5.6% & dec -1.5–5.1%, speed 8 enc -2.1..+1.5%` |
+| [Inline cl=6 Axis Selection In Fixed KD-Tree Decode](#inline-cl6-axis-selection-in-fixed-kd-tree-decode) | landed | `cl=6 dec -3.2–9.0% ms (-2.06M Ir), cl=5 dec -1.79M Ir (-1.5%)` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6963,5 +6964,61 @@ branch it drops was a poorly predicted one: in `encode_number`, where
 `encode_bit` is inlined, mispredictions fall `269,785 -> 33,768` on
 `cg-rgbd` and `224,733 -> 18,146` on `cg-xyz`. The decoder's `Option` check
 was predicted almost perfectly; its gain is the `7.01M` instructions.
+
+Verdict: **landed**.
+
+## Inline cl=6 Axis Selection In Fixed KD-Tree Decode
+
+2026-12-14, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
+codegen unit, pinned to logical CPU 0, paired `B N N B` runs) and Ubuntu WSL
+Callgrind (`Ir`). Safe Rust (`unsafe_code = "forbid"` in `draco-core`).
+Measured over `6f6fc39f`.
+
+In `DynamicIntegerPointsKdTreeDecoder::decode_walk_fixed<const DIM: usize>`:
+
+1. **Inline `cl == 6` axis selection via `shallowest_axis`.** Mirrors the
+   encoder's Round 123 fix: uses `shallowest_axis(&cur.levels)` directly when
+   `num_remaining_points < 64` and reads the 4-bit axis stream directly (with
+   `(best_axis as usize) >= DIM` bounds check) when `>= 64`, avoiding the
+   out-of-line `get_axis` call and `&cur.levels` spill on every node.
+2. **No `child_levels` copy.** `cur.levels[axis_idx] += 1` updates the node
+   in place instead of copying `[u32; DIM]` before the single-child branches.
+
+The two per-node checks `num_remaining_points <= num_points` and
+`num_decoded_points <= self.num_points`, runtime checks in C++, are
+`debug_assert!` here. Both hold by construction (a split's halves sum to its
+points; leaves split the points without overlap), and as runtime checks they
+cost instructions. Callgrind on Linux, `probe_decode_cloud`, runtime checks
+against `debug_assert!`:
+
+| Run | `Ir` | `Bc` | `Bcm` |
+| --- | ---: | ---: | ---: |
+| `xyz dim=3` speed 0 / 5 | `+0.07M` (`+0.1%`), `+0.35M` (`+0.4%`) | `+0.66M`, `+0.67M` | `+3.9k`, `-7.6k` |
+| `rgbd dim=4` speed 0 / 5 | `+1.36M` (`+1.2%`), `+2.01M` (`+1.7%`) | `+0.91M`, `+1.03M` | `+76.0k`, `+25.0k` |
+| `lidar dim=5` speed 0 / 5 | `+1.37M` (`+1.4%`), `+0.85M` (`+0.9%`) | `+0.56M`, `+0.53M` | `+84.7k`, `+134.9k` |
+| `pos+rgb dim=6` speed 0 / 5 | `+1.96M` (`+1.5%`), `+2.00M` (`+1.7%`) | `+0.75M`, `+0.77M` | `-32.3k`, `-58.9k` |
+
+On the clock the difference stays inside the runs' own spread (`B A A B B A`
+CPU-0 runs: point-cloud decode `-4.1..+0.3%`, raw KD-tree `-3.8..+4.2%`,
+the untouched mesh decode `-1.0..+1.8%`), so the instruction count decides.
+
+Paired `B N N B` Windows CPU-0 medians (`200k`-point synthetic clouds, mean of
+two medians per binary; output identical to `6f6fc39f`):
+
+| Case (`200k` points) | `6f6fc39f` (`dec ms`) | This commit (`dec ms`) | Change |
+| --- | ---: | ---: | ---: |
+| `xyz dim=3` speed 0 | `6.79` | `6.55` | `-3.4%` |
+| `lidar dim=4` speed 0 | `6.53` | `6.31` | `-3.3%` |
+| `rgbd dim=4` (`a=0 / a=ff`) speed 0 | `9.25 / 9.05` | `8.68 / 8.53` | `-6.1 / -5.9%` |
+| `lidar dim=5` speed 0 | `8.01` | `7.39` | `-7.7%` |
+| `pos+rgb dim=6` speed 0 | `10.92` | `10.13` | `-7.2%` |
+| `raw kdtree dim=3..6` (`14b`) `cl=6` | `4.40 / 5.00 / 5.97 / 6.74` | `4.25 / 4.70 / 5.56 / 6.13` | `-3.3 / -6.0 / -6.9 / -9.0%` |
+| `raw kdtree dim=4` (`32b`) `cl=6` | `5.13` | `4.96` | `-3.2%` |
+
+Under Callgrind on Linux (toggled around `probe_decode_cloud` / `probe_*`),
+`cg-rgbd-dec 0` (`cl=6` decode) drops `119,354,293 -> 117,290,448` Ir
+(`-2.06M` Ir, `-1.7%`; `decode_internal` self `33.85M -> 31.34M`, `-7.4%`), and
+`cg-rgbd-dec 5` (`cl=5` `decode_attributes`) drops `118,081,459 -> 116,288,239`
+Ir (`-1.79M` Ir, `-1.5%`).
 
 Verdict: **landed**.

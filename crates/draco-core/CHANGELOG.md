@@ -52,8 +52,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Const-dimension KD-tree stack walk (`dim = 3..=6`).** Specialize
   `DynamicIntegerPointsKdTreeEncoder` and `DynamicIntegerPointsKdTreeDecoder`
   with fixed-size `[u32; DIM]` stack frames, in-place right-child continuation,
-  and inline small-node `cl=6` axis selection, avoiding undo-log unwinding and
-  dynamic row slicing for 3-to-6-dimensional clouds.
+  and inline small-node `cl=6` axis selection on both encode and decode,
+  avoiding undo-log unwinding and dynamic row slicing for 3-to-6-dimensional
+  clouds.
 - **Fewer per-bit branches in binary rANS bit coders.** Store `AnsDecoder`
   inline with precomputed `prob_one` in `RAnsBitDecoder` (removing the
   per-bit `Option` branch and probability subtraction) and make
