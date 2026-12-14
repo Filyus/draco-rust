@@ -65,6 +65,10 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   manifold meshes without degenerate faces, falling back to
   `compute_vertex_corners` only when non-manifold topology or degenerate faces
   are present.
+- **Faster EdgeBreaker attribute seam detection and encoding.** Walk
+  `EdgebreakerAttributeConnectivity::build` face by face against flattened
+  face indices with an identity-mapping fast path, and index face corners
+  directly in `encode_attribute_seams` while reusing `visited_faces`.
 
 ### Changed
 
