@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-127 rounds: 84 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
+128 rounds: 85 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -167,6 +167,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Inline cl=6 Axis Selection In Fixed KD-Tree Decode](#inline-cl6-axis-selection-in-fixed-kd-tree-decode) | landed | `cl=6 dec -3.2–9.0% ms (-2.06M Ir), cl=5 dec -1.79M Ir (-1.5%)` |
 | [Fuse CornerTable Vertex Corners Into Non-Manifold Pass](#fuse-cornertable-vertex-corners-into-non-manifold-pass) | landed | `Bunny enc -5.4–17.8% (-12.1% speed 5), -15.46M Ir (-9.6%)` |
 | [Face-Wise EdgeBreaker Seam Detection And Encoding](#face-wise-edgebreaker-seam-detection-and-encoding) | landed | `cg-bunny-enc 5 -8.92M Ir (-6.1%), Bunny speed 5 enc -3.1%` |
+| [Local 64-Bit Window In Tagged Symbol Decoding](#local-64-bit-window-in-tagged-symbol-decoding) | landed | `cg-bunny-dec -0.72M Ir (-3.4%); 32b-refill bitbuf rejected (+45.4k Bcm)` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -7106,5 +7107,41 @@ second end changes none of their encodes. `attribute_seams_match_per_corner_navi
 covers both: it checks `build` against per-corner navigation on grids with
 either map, with and without a degenerate face, and requires each end
 comparison to decide some edge.
+
+Verdict: **landed**.
+
+## Local 64-Bit Window In Tagged Symbol Decoding
+
+2026-12-14, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
+codegen unit, pinned to logical CPU 0, paired `B N N B` runs) and Ubuntu WSL
+Callgrind (`Ir` / `--branch-sim=yes`). Safe Rust (`unsafe_code = "forbid"` in
+`draco-core`). Measured over `e8bbf0f2`.
+
+In `symbol_encoding::decode_tagged_symbols`
+(`crates/draco-core/src/symbol_encoding.rs`), replaced per-symbol
+`DecoderBuffer::decode_least_significant_bits32_fast` calls (which repeated
+`nbits == 0` / `nbits > 32`, `bit_start_pos`, `bit_stream_end_pos.min(len)`,
+and `(1u64 << len) - 1` mask calculation for every component) with a local
+64-bit unaligned window over `in_buffer.remaining_data()` (`first_chunk::<8>()`
+with tail fallback) and a per-chunk hoisted mask, advancing `in_buffer` once
+at the end by `bit_offset.div_ceil(8)`.
+
+Two local reader designs were compared under Callgrind `--branch-sim=yes` on
+`cg-bunny-dec` (`bunny_cpp_standard.drc`, tagged symbols):
+
+| Variant | `Ir` | `Bc` | `Bcm` |
+| --- | ---: | ---: | ---: |
+| `e8bbf0f2` (`DecoderBuffer::decode_least_significant_bits32_fast`) | `21,533,423` | `4,332,743` | `116,026` |
+| 32-bit-refill `bit_buf` (`if bit_count < len`) | `20,363,031` (`-5.4%`) | `3,869,580` | `126,661` |
+| **8-byte unaligned window (`first_chunk::<8>()`)** | `20,811,466` (`-3.4%`) | `3,845,067` | `81,232` |
+
+The 32-bit-refill `bit_buf` cut more instructions (`-1.17M` Ir) but its
+data-dependent `if bit_count < len` refill test mispredicts more than the code
+it replaces (`+10,635` `Bcm` over `e8bbf0f2`, `+45,429` over the window). The
+8-byte unaligned window has no such test: against `e8bbf0f2` it cuts `-0.72M`
+Ir (`-3.4%`), `-0.49M` branches (`-11.3%`) and `-34,794` mispredictions
+(`-30.0%`). On paired `B N N B` Windows CPU-0 runs across Bunny speeds
+`0 / 4 / 5 / 8 / 10`, decode clock movement stays within `±1%` (`-0.5%`,
+`-0.6%`, `-0.8%`, `+0.4%`, `-0.9%`), so the instruction reduction decides.
 
 Verdict: **landed**.

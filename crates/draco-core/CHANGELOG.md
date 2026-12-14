@@ -69,6 +69,10 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `EdgebreakerAttributeConnectivity::build` face by face against flattened
   face indices with an identity-mapping fast path, and index face corners
   directly in `encode_attribute_seams` while reusing `visited_faces`.
+- **Direct 64-bit bit window in tagged symbol decoding.** Read tagged symbol
+  values in `symbol_encoding::decode_tagged_symbols` from a local 8-byte
+  window with a per-chunk hoisted mask instead of per-component
+  `DecoderBuffer` bit-reader calls.
 
 ### Changed
 
