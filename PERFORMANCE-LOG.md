@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-123 rounds: 80 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
+124 rounds: 81 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -163,6 +163,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Const-Dimension KD-Tree Stack Walk](#const-dimension-kd-tree-stack-walk) | landed | `-3.5–12.1% KD-tree decode, -12.7% Ir (speed-0 enc +2.5–6.2% ms despite -2.4% Ir)` |
 | [Hybrid cl=6 Single-Row Encode Dispatch](#hybrid-cl6-single-row-encode-dispatch) | rejected | `hybrid cl=6 loses inlining (+24.5M Ir vs 7e19d86f, +33.6M Ir vs d36613cf)` |
 | [Inline cl=6 Axis Selection In Fixed KD-Tree Walk](#inline-cl6-axis-selection-in-fixed-kd-tree-walk) | landed | `cg-rgbd 0 -41.38M Ir (-11.2%, -13.4% vs 7e19d86f), raw cl=6 -2.8–5.1% ms` |
+| [Fewer Per-Bit Branches In Binary rANS Bit Coders](#fewer-per-bit-branches-in-binary-rans-bit-coders) | landed | `decode -7.01M Ir (-5.6%), enc -0.17–0.24M simulated mispredicts; speed 5 enc -1.7–5.6% & dec -1.5–5.1%, speed 8 enc -2.1..+1.5%` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6898,5 +6899,69 @@ with axis selection dropping `89.61M -> 55.82M` Ir and `encode_points` self
 dropping `44.23M -> 40.70M` Ir. On `cg-rgbd-dec 5`, `encode_points` also drops
 `210,784,617 -> 209,107,887` Ir (`-1.68M` Ir) while `decode_attributes` stays
 unchanged at `136,597,032` Ir.
+
+Verdict: **landed**.
+
+## Fewer Per-Bit Branches In Binary rANS Bit Coders
+
+2026-12-14, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
+codegen unit, pinned to logical CPU 0, paired `B N N B` runs) and Ubuntu WSL
+Callgrind (`Ir`, and `--branch-sim=yes` for mispredictions). Safe Rust (`unsafe_code = "forbid"` in `draco-core`).
+Measured over `5ed5578b`.
+
+Two symmetric changes across `crates/draco-core/src/ans.rs`,
+`crates/draco-core/src/rans_bit_decoder.rs`, and
+`crates/draco-core/src/rans_bit_encoder.rs`:
+
+1. **No `Option` check and precomputed `prob_one` in `RAnsBitDecoder`.**
+   Stores `ans_decoder: AnsDecoder<'a>` directly alongside `prob_one: u32`
+   (`ANS_P8_PRECISION - prob_zero`, always in `1..=256` when started, `0` when
+   inactive) and adds `AnsDecoder::rabs_desc_read_p1`. An inactive decoder has
+   `state = 0`, `l_base = 0`, `prob_one = 0`, so `decode_next_bit` reads
+   `false` there without checking an `Option` tag, and nothing subtracts `256 - prob_zero` on every bit (`decode_attributes`
+   `125.09M -> 118.08M` Ir, `-7.01M` Ir, `-5.6%`).
+2. **No branch on the bit value in `RAnsBitEncoder::encode_bit`.** Tracks only `one_count: u64`
+   and derives `zero_count = total - one_count` in `end_encoding`, replacing
+   the data-dependent `if bit { ... } else { ... }` branch with
+   `let b = u32::from(bit); self.one_count += u64::from(b); self.local_bits |= b << self.num_local_bits;`
+   (`-1.03M` basic blocks in `cg-rgbd-dec 5`, shrinking `RAnsBitEncoder` by 8
+   bytes across all 33 encoders in `FoldedBit32Encoder`).
+
+Paired `B N N B` Windows CPU-0 medians (`200k`-point synthetic clouds, mean of
+two medians per binary; FNV-1a hashes identical to `5ed5578b` on every cloud):
+
+| Case (`200k` points) | `5ed5578b` (`enc / dec ms`) | This commit (`enc / dec ms`) | Change (`enc / dec`) |
+| --- | ---: | ---: | ---: |
+| `xyz dim=3` speed 0 / 5 / 8 | `17.12 / 6.97`, `13.21 / 6.71`, `12.35 / 6.57` | `16.98 / 6.82`, `12.46 / 6.53`, `12.09 / 6.28` | `-0.8 / -2.1%`, `-5.6 / -2.6%`, `-2.1 / -4.5%` |
+| `lidar dim=4` speed 0 / 5 / 8 | `17.05 / 6.68`, `12.60 / 5.52`, `12.27 / 5.44` | `16.56 / 6.38`, `12.31 / 5.23`, `12.18 / 5.15` | `-2.9 / -4.4%`, `-2.3 / -5.1%`, `-0.8 / -5.3%` |
+| `rgbd dim=4` (`a=0`) speed 0 / 5 / 8 | `21.99 / 8.87`, `22.52 / 9.29`, `20.86 / 9.04` | `21.60 / 8.66`, `21.45 / 9.14`, `20.96 / 8.76` | `-1.8 / -2.3%`, `-4.8 / -1.5%`, `+0.5 / -3.1%` |
+| `rgbd dim=4` (`a=ff`) speed 0 / 5 / 8 | `23.34 / 8.86`, `22.57 / 9.45`, `20.75 / 8.75` | `23.15 / 8.71`, `22.19 / 9.22`, `21.07 / 8.77` | `-0.8 / -1.7%`, `-1.7 / -2.4%`, `+1.5 / +0.2%` |
+| `lidar dim=5` speed 0 / 5 / 8 | `18.54 / 7.68`, `15.21 / 7.33`, `14.04 / 7.12` | `18.10 / 7.58`, `14.77 / 7.08`, `14.16 / 6.89` | `-2.4 / -1.3%`, `-2.9 / -3.5%`, `+0.9 / -3.2%` |
+| `pos+rgb dim=6` speed 0 / 5 / 8 | `23.30 / 10.15`, `17.48 / 9.55`, `16.12 / 9.23` | `22.75 / 10.07`, `16.67 / 9.39`, `15.86 / 9.21` | `-2.3 / -0.8%`, `-4.7 / -1.7%`, `-1.6 / -0.3%` |
+| `raw kdtree dim=3..6` (`14b`) `cl=6` (`enc`) | `17.25 / 19.00 / 19.88 / 20.72` | `16.99 / 18.89 / 19.62 / 20.37` | `-1.5 / -0.6 / -1.3 / -1.7%` |
+| `raw kdtree dim=3..6` (`14b`) `cl=5` (`enc`) | `15.89 / 17.14 / 17.65 / 18.30` | `15.70 / 16.92 / 17.35 / 17.94` | `-1.2 / -1.3 / -1.7 / -2.0%` |
+| `raw kdtree dim=3..5` (`14b`) `cl=5` (`dec`) | `4.09 / 4.62 / 5.53` | `3.94 / 4.44 / 5.42` | `-3.7 / -4.0 / -1.9%` |
+
+Under Callgrind on Linux (`cg-rgbd-dec 5`, toggled around `probe_*`), total
+instructions drop `360,751,696 -> 354,685,890` Ir (`-6.07M` Ir, `-1.7%`):
+`decode_attributes` drops `125,093,510 -> 118,081,459` Ir (`-7.01M` Ir,
+`-5.6%`), while `encode_bit` removes `1.03M` basic blocks (`+0.95M` Ir from
+unconditional shift).
+
+The two halves gain for different reasons, by Callgrind's branch simulator at
+speed 5 (a model predictor, not this CPU's; conditional branches `Bc`,
+mispredicted `Bcm`):
+
+| Run | `Bc` | `Bcm` | `Ir` |
+| --- | ---: | ---: | ---: |
+| `cg-rgbd 5` encode | `39.06M -> 38.04M` | `3,953,525 -> 3,761,887` (`-4.8%`) | `+0.95M` |
+| `cg-xyz 5` encode | `26.87M -> 26.29M` | `2,542,724 -> 2,376,942` (`-6.5%`) | `+0.64M` |
+| `cg-rgbd-dec 5` decode | `14.98M -> 13.96M` | `973,390 -> 970,935` (`-0.3%`) | `-7.01M` |
+
+The encoder executes more instructions and is faster because the bit-value
+branch it drops was a poorly predicted one: in `encode_number`, where
+`encode_bit` is inlined, mispredictions fall `269,785 -> 33,768` on
+`cg-rgbd` and `224,733 -> 18,146` on `cg-xyz`. The decoder's `Option` check
+was predicted almost perfectly; its gain is the `7.01M` instructions.
 
 Verdict: **landed**.
