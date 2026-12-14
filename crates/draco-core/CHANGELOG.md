@@ -73,6 +73,12 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   values in `symbol_encoding::decode_tagged_symbols` from a local 8-byte
   window with a per-chunk hoisted mask instead of per-component
   `DecoderBuffer` bit-reader calls.
+- **Adaptive block partition for KD-tree encoding (`dim = 3..=6`).** On
+  partitions of at least 128 points in `PointDVector::partition`, sample
+  endpoint predicate transitions and switch to an out-of-line exact-permutation
+  two-ended block partition (`BLOCK = 32`) on high-entropy axes while keeping
+  the scalar scan for structured clouds with long monotone runs, preserving
+  byte-identical bitstreams.
 
 ### Changed
 

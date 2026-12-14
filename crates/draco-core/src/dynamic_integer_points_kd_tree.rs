@@ -143,7 +143,22 @@ fn partition_fixed_axis<const DIM: usize, const AXIS: usize>(
     pts: &mut [[u32; DIM]],
     value: u32,
 ) -> usize {
-    let mut left = 0;
+    // Keep the small-node fast path free of block-buffer stack frames and
+    // slice-reindexing overhead: >95% of KD-tree partition calls have < 128
+    // points, so dispatching large nodes into an out-of-line helper avoids
+    // inflating the hot scalar path.
+    if pts.len() >= 128 {
+        return partition_fixed_axis_large::<DIM, AXIS>(pts, value);
+    }
+    partition_fixed_axis_scalar::<DIM, AXIS>(pts, value)
+}
+
+#[inline(always)]
+fn partition_fixed_axis_scalar<const DIM: usize, const AXIS: usize>(
+    pts: &mut [[u32; DIM]],
+    value: u32,
+) -> usize {
+    let mut left = 0usize;
     let mut it = pts.iter_mut();
     while let Some(front_item) = it.next() {
         if front_item[AXIS] >= value {
@@ -162,6 +177,104 @@ fn partition_fixed_axis<const DIM: usize, const AXIS: usize>(
         }
     }
     left
+}
+
+#[inline(never)]
+fn partition_fixed_axis_large<const DIM: usize, const AXIS: usize>(
+    pts: &mut [[u32; DIM]],
+    value: u32,
+) -> usize {
+    // Adaptive two-ended partition (Edelkamp-Weiss / BlockQuicksort) for large
+    // nodes (>= 128 points). It preserves the exact left-to-right / right-to-left
+    // swap pairing of the scalar two-ended scan (required for byte-identical
+    // KD-tree leaves).
+    //
+    // Structured clouds with long monotone runs are already well predicted in
+    // the scalar loop, where block offset buffers only add instructions. Sample
+    // 8 points at each end (7 adjacent pairs per end, 14 transitions max):
+    // structured runs have ~0..2 transitions, whereas unpredictable ~50/50
+    // axes average 7.
+    const BLOCK: usize = 32;
+
+    let mut lo = 0usize;
+    let mut hi = pts.len();
+
+    let mut transitions = 0u32;
+    let mut prev_l = pts[0][AXIS] >= value;
+    for p in &pts[1..8] {
+        let cur = p[AXIS] >= value;
+        transitions += u32::from(cur != prev_l);
+        prev_l = cur;
+    }
+    let tail = &pts[hi - 8..hi];
+    let mut prev_r = tail[0][AXIS] >= value;
+    for p in &tail[1..] {
+        let cur = p[AXIS] >= value;
+        transitions += u32::from(cur != prev_r);
+        prev_r = cur;
+    }
+    if transitions < 4 {
+        return partition_fixed_axis_scalar::<DIM, AXIS>(pts, value);
+    }
+
+    let mut off_l = [0u8; BLOCK];
+    let mut off_r = [0u8; BLOCK];
+    let mut start_l = 0usize;
+    let mut num_l = 0usize;
+    let mut start_r = 0usize;
+    let mut num_r = 0usize;
+
+    while hi - lo >= 2 * BLOCK {
+        if num_l == 0 {
+            start_l = 0;
+            let mut n = 0usize;
+            for (i, p) in pts[lo..lo + BLOCK].iter().enumerate() {
+                off_l[n] = i as u8;
+                n += usize::from(p[AXIS] >= value);
+            }
+            num_l = n;
+        }
+        if num_r == 0 {
+            start_r = 0;
+            let mut n = 0usize;
+            for (i, p) in pts[hi - BLOCK..hi].iter().rev().enumerate() {
+                off_r[n] = i as u8;
+                n += usize::from(p[AXIS] < value);
+            }
+            num_r = n;
+        }
+
+        let num = num_l.min(num_r);
+        if num > 0 {
+            let (left_block, rest) = pts[lo..hi].split_at_mut(BLOCK);
+            let right_start = rest.len() - BLOCK;
+            let right_block = &mut rest[right_start..];
+            for k in 0..num {
+                let li = off_l[start_l + k] as usize;
+                let ri = BLOCK - 1 - off_r[start_r + k] as usize;
+                std::mem::swap(&mut left_block[li], &mut right_block[ri]);
+            }
+            num_l -= num;
+            num_r -= num;
+            start_l += num;
+            start_r += num;
+        }
+
+        if num_l == 0 {
+            lo += BLOCK;
+        }
+        if num_r == 0 {
+            hi -= BLOCK;
+        }
+    }
+
+    if num_l > 0 {
+        lo += off_l[start_l] as usize;
+    } else if num_r > 0 {
+        hi -= off_r[start_r] as usize;
+    }
+
+    lo + partition_fixed_axis_scalar::<DIM, AXIS>(&mut pts[lo..hi], value)
 }
 
 #[cfg(feature = "encoder")]
@@ -1615,7 +1728,9 @@ mod tests {
         };
 
         for dim in [3usize, 4, 5, 6] {
-            for len in [0usize, 1, 2, 3, 7, 16, 65] {
+            for len in [
+                0usize, 1, 2, 3, 7, 16, 65, 127, 128, 129, 191, 192, 257, 512,
+            ] {
                 let mut base = PointDVector::new(len, dim);
                 for v in base.as_mut_slice() {
                     *v = next();
@@ -1643,6 +1758,45 @@ mod tests {
                                 actual.as_slice(),
                                 expected.as_slice(),
                                 "permutation mismatch dim={dim} len={len} axis={axis} value={value} range={begin}..{end}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Coordinates and split values at the top of the `u32` range: the
+        // random grid above stays below 16, so a signed comparison would pass
+        // it unnoticed. Alternating extremes cross the transition threshold
+        // and take the block path.
+        let extremes = [0u32, 1, 0x7fff_ffff, 0x8000_0000, u32::MAX - 1, u32::MAX];
+        for dim in [3usize, 4, 5, 6] {
+            for len in [128usize, 129, 257] {
+                for pattern in 0..3 {
+                    let mut base = PointDVector::new(len, dim);
+                    for (i, v) in base.as_mut_slice().iter_mut().enumerate() {
+                        let point = i / dim;
+                        *v = match pattern {
+                            0 => [0, u32::MAX][point % 2],
+                            1 => [0x7fff_ffff, 0x8000_0000][point % 2],
+                            _ => 0x8000_0000,
+                        };
+                    }
+                    for axis in 0..dim {
+                        for value in extremes {
+                            let mut actual = base.clone();
+                            let mut expected = base.as_slice().to_vec();
+                            let actual_split = actual.partition(0, len, axis, value);
+                            let expected_split =
+                                reference_partition(&mut expected, dim, 0, len, axis, value);
+                            assert_eq!(
+                                actual_split, expected_split,
+                                "split mismatch dim={dim} len={len} pattern={pattern} axis={axis} value={value:#x}"
+                            );
+                            assert_eq!(
+                                actual.as_slice(),
+                                expected.as_slice(),
+                                "permutation mismatch dim={dim} len={len} pattern={pattern} axis={axis} value={value:#x}"
                             );
                         }
                     }
