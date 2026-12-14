@@ -1014,18 +1014,13 @@ fn decode_tagged_symbols(
         ));
     }
 
-    // Start bit-decoding for raw values (value_buffer)
-    in_buffer
-        .start_bit_decoding(false)
-        .map_err(|_| DracoError::buffer("Buffer ran out starting the tagged value bit stream"))?;
-
+    // Read raw values directly from the remaining bytes with a local 64-bit
+    // unaligned window (one predictable bounds check per symbol, zero
+    // data-dependent refill branches, and `mask` hoisted per chunk).
+    let data = in_buffer.remaining_data();
+    let mut bit_offset = 0usize;
     let num_chunks = num_values / num_components;
 
-    // Pre-validate that the bit stream has enough data for the worst case:
-    // each chunk reads at most 32 bits × num_components.
-    // The bit stream is already bounded by start_bit_decoding.
-
-    // Process each chunk
     for chunk in 0..num_chunks {
         let Some(len) = tag_decoder.try_decode_symbol() else {
             return Err(DracoError::general(format!(
@@ -1037,19 +1032,36 @@ fn decode_tagged_symbols(
                 "Tagged value width {len} outside the supported range 1..=32"
             )));
         }
+        let mask = (1u64 << len) - 1;
+        let len_usize = len as usize;
         for _ in 0..num_components {
-            let val = in_buffer
-                .decode_least_significant_bits32_fast(len)
-                .map_err(|_| {
-                    DracoError::buffer(format!(
+            let byte_offset = bit_offset >> 3;
+            let bit_shift = (bit_offset & 7) as u32;
+            let raw = if let Some(chunk8) = data
+                .get(byte_offset..)
+                .and_then(|rest| rest.first_chunk::<8>())
+            {
+                u64::from_le_bytes(*chunk8)
+            } else {
+                let remaining = data.len().saturating_sub(byte_offset);
+                let needed_bytes = (bit_shift + len).div_ceil(8) as usize;
+                if remaining < needed_bytes {
+                    return Err(DracoError::buffer(format!(
                         "Value bit stream ran out reading {len} bits in chunk {chunk} of {num_chunks}"
-                    ))
-                })?;
-            symbols.push(val);
+                    )));
+                }
+                let mut v = 0u64;
+                for i in 0..needed_bytes {
+                    v |= u64::from(data[byte_offset + i]) << (i * 8);
+                }
+                v
+            };
+            symbols.push(((raw >> bit_shift) & mask) as u32);
+            bit_offset += len_usize;
         }
     }
 
-    in_buffer.end_bit_decoding();
+    in_buffer.advance(bit_offset.div_ceil(8));
 
     Ok(())
 }
