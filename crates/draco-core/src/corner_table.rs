@@ -532,12 +532,10 @@ impl CornerTable {
         }
         mark(&mut stages, InitStage::OppositeCorners);
 
-        if !self.break_non_manifold_edges(num_vertices) {
-            return false;
-        }
+        let vertex_corners_ready = self.break_non_manifold_edges(num_vertices);
         mark(&mut stages, InitStage::BreakNonManifoldEdges);
 
-        if !self.compute_vertex_corners(num_vertices) {
+        if !vertex_corners_ready && !self.compute_vertex_corners(num_vertices) {
             return false;
         }
         mark(&mut stages, InitStage::VertexCorners);
@@ -924,6 +922,13 @@ impl CornerTable {
         corner == INVALID_CORNER_INDEX || self.swing_left(corner) == INVALID_CORNER_INDEX
     }
 
+    /// Breaks non-manifold edges caused by 1-ring folds around a vertex.
+    ///
+    /// Returns `true` if `self.vertex_corners` was populated in the same pass
+    /// (clean manifold meshes without degenerate faces), allowing `init_inner`
+    /// to skip `compute_vertex_corners`. Returns `false` (leaving
+    /// `self.vertex_corners` cleared) whenever `compute_vertex_corners` must
+    /// still run.
     fn break_non_manifold_edges(&mut self, num_vertices: usize) -> bool {
         // This function detects and breaks non-manifold edges that are caused by
         // folds in 1-ring neighborhood around a vertex. Non-manifold edges can occur
@@ -969,6 +974,14 @@ impl CornerTable {
             }
         };
 
+        let mut populate_vertex_corners = self.num_degenerated_faces == 0;
+        if populate_vertex_corners {
+            self.num_original_vertices = num_vertices;
+            self.vertex_corners.clear();
+            self.vertex_corners
+                .resize(num_vertices, INVALID_CORNER_INDEX);
+        }
+
         loop {
             let mut mesh_connectivity_updated = false;
             for c in 0..self.num_corners() {
@@ -1012,6 +1025,21 @@ impl CornerTable {
                 }
 
                 first_c = current_c;
+                if populate_vertex_corners {
+                    let v = self.corner_to_vertex_map[c];
+                    if let Some(slot) = self.vertex_corners.get_mut(v.0 as usize) {
+                        if *slot == INVALID_CORNER_INDEX {
+                            *slot = first_c;
+                        } else {
+                            // Non-manifold vertex (a second 1-ring fan on the
+                            // same vertex): fall back to `compute_vertex_corners`
+                            // to split it.
+                            populate_vertex_corners = false;
+                        }
+                    } else {
+                        populate_vertex_corners = false;
+                    }
+                }
                 // Consumed from the end: `left_walk` holds the ring from the
                 // pivot corner outwards to `first_c`, which is the order the
                 // right-swinging pass visits it in, reversed.
@@ -1087,6 +1115,7 @@ impl CornerTable {
                         // bool array, which is below what a table build can
                         // measure.
                         mesh_connectivity_updated = true;
+                        populate_vertex_corners = false;
                         break;
                     }
 
@@ -1124,7 +1153,10 @@ impl CornerTable {
             }
         }
 
-        true
+        if !populate_vertex_corners {
+            self.vertex_corners.clear();
+        }
+        populate_vertex_corners
     }
 
     fn compute_opposite_corners(&mut self, num_vertices: &mut usize) -> bool {
@@ -1570,10 +1602,15 @@ mod tests {
                 let mut by_list = indexed.clone();
                 let before = indexed.opposite_corners.clone();
 
-                assert!(indexed.break_non_manifold_edges(num_vertices_seen));
+                let vertex_corners_ready = indexed.break_non_manifold_edges(num_vertices_seen);
                 by_list.break_non_manifold_edges_by_list();
 
                 assert_eq!(indexed.opposite_corners, by_list.opposite_corners);
+                if vertex_corners_ready {
+                    assert!(by_list.compute_vertex_corners(num_vertices_seen));
+                    assert_eq!(indexed.vertex_corners, by_list.vertex_corners);
+                    assert_eq!(indexed.corner_to_vertex_map, by_list.corner_to_vertex_map);
+                }
                 if indexed.opposite_corners != before {
                     cases_that_broke_an_edge += 1;
                 }
@@ -1779,5 +1816,103 @@ mod tests {
         assert!(edge.is_index_consistent());
         edge.corner_to_vertex_map[0] = VertexIndex(3);
         assert!(!edge.is_index_consistent());
+    }
+
+    #[test]
+    fn init_fused_vertex_corners_matches_unfused_build() {
+        let f = |a, b, c| [VertexIndex(a), VertexIndex(b), VertexIndex(c)];
+        // Each case says whether the fused pass fills `vertex_corners` itself
+        // (`true`) or leaves it to `compute_vertex_corners`, so the comparison
+        // below covers both routes rather than only the fallback.
+        let cases: &[(&str, bool, Vec<[VertexIndex; 3]>)] = &[
+            // Closed manifold tetrahedron.
+            (
+                "closed_tetrahedron",
+                true,
+                vec![f(0, 1, 2), f(0, 2, 3), f(0, 3, 1), f(1, 3, 2)],
+            ),
+            // Open-boundary grid with an isolated vertex gap (vertex 2 unused).
+            (
+                "open_boundary_with_isolated",
+                true,
+                vec![f(0, 1, 3), f(1, 4, 3), f(3, 4, 5), f(4, 6, 5)],
+            ),
+            // Folded 1-ring (non-manifold edge <0, 1> traversed twice).
+            (
+                "non_manifold_edge",
+                false,
+                vec![f(0, 1, 2), f(0, 2, 3), f(0, 3, 1), f(0, 1, 4)],
+            ),
+            // Non-manifold vertex (two disjoint fans sharing vertex 0).
+            (
+                "non_manifold_vertex",
+                false,
+                vec![f(0, 1, 2), f(0, 2, 3), f(0, 4, 5), f(0, 5, 6)],
+            ),
+            // Degenerate face mixed with manifold triangles.
+            (
+                "degenerate_face",
+                false,
+                vec![f(0, 1, 2), f(1, 1, 2), f(2, 1, 3)],
+            ),
+        ];
+
+        for (name, fused_fills_vertex_corners, faces) in cases {
+            let mut probe = CornerTable::new(faces.len());
+            probe.corner_to_vertex_map.clear();
+            probe
+                .corner_to_vertex_map
+                .extend_from_slice(faces.as_flattened());
+            let mut num_probe_vertices = 0;
+            assert!(probe.compute_opposite_corners(&mut num_probe_vertices));
+            assert_eq!(
+                probe.break_non_manifold_edges(num_probe_vertices),
+                *fused_fills_vertex_corners,
+                "{name}: fused vertex_corners route"
+            );
+
+            let mut fused = CornerTable::new(faces.len());
+            assert!(fused.init(faces), "{name}: fused init failed");
+
+            let mut unfused = CornerTable::new(faces.len());
+            unfused.corner_to_vertex_map.clear();
+            unfused
+                .corner_to_vertex_map
+                .extend_from_slice(faces.as_flattened());
+            let mut num_vertices = 0;
+            assert!(unfused.compute_opposite_corners(&mut num_vertices));
+            unfused.break_non_manifold_edges_by_list();
+            assert!(unfused.compute_vertex_corners(num_vertices));
+            unfused.num_isolated_vertices = unfused
+                .vertex_corners
+                .iter()
+                .filter(|&&c| c == INVALID_CORNER_INDEX)
+                .count();
+
+            assert_eq!(
+                fused.corner_to_vertex_map, unfused.corner_to_vertex_map,
+                "{name}: corner_to_vertex_map mismatch"
+            );
+            assert_eq!(
+                fused.opposite_corners, unfused.opposite_corners,
+                "{name}: opposite_corners mismatch"
+            );
+            assert_eq!(
+                fused.vertex_corners, unfused.vertex_corners,
+                "{name}: vertex_corners mismatch"
+            );
+            assert_eq!(
+                fused.num_original_vertices, unfused.num_original_vertices,
+                "{name}: num_original_vertices mismatch"
+            );
+            assert_eq!(
+                fused.num_degenerated_faces, unfused.num_degenerated_faces,
+                "{name}: num_degenerated_faces mismatch"
+            );
+            assert_eq!(
+                fused.num_isolated_vertices, unfused.num_isolated_vertices,
+                "{name}: num_isolated_vertices mismatch"
+            );
+        }
     }
 }

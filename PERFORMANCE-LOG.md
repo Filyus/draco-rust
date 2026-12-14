@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-125 rounds: 82 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
+126 rounds: 83 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -165,6 +165,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Inline cl=6 Axis Selection In Fixed KD-Tree Walk](#inline-cl6-axis-selection-in-fixed-kd-tree-walk) | landed | `cg-rgbd 0 -41.38M Ir (-11.2%, -13.4% vs 7e19d86f), raw cl=6 -2.8–5.1% ms` |
 | [Fewer Per-Bit Branches In Binary rANS Bit Coders](#fewer-per-bit-branches-in-binary-rans-bit-coders) | landed | `decode -7.01M Ir (-5.6%), enc -0.17–0.24M simulated mispredicts; speed 5 enc -1.7–5.6% & dec -1.5–5.1%, speed 8 enc -2.1..+1.5%` |
 | [Inline cl=6 Axis Selection In Fixed KD-Tree Decode](#inline-cl6-axis-selection-in-fixed-kd-tree-decode) | landed | `cl=6 dec -3.2–9.0% ms (-2.06M Ir), cl=5 dec -1.79M Ir (-1.5%)` |
+| [Fuse CornerTable Vertex Corners Into Non-Manifold Pass](#fuse-cornertable-vertex-corners-into-non-manifold-pass) | landed | `Bunny enc -5.4–17.8% (-12.1% speed 5), -15.46M Ir (-9.6%)` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -7020,5 +7021,49 @@ Under Callgrind on Linux (toggled around `probe_decode_cloud` / `probe_*`),
 (`-2.06M` Ir, `-1.7%`; `decode_internal` self `33.85M -> 31.34M`, `-7.4%`), and
 `cg-rgbd-dec 5` (`cl=5` `decode_attributes`) drops `118,081,459 -> 116,288,239`
 Ir (`-1.79M` Ir, `-1.5%`).
+
+Verdict: **landed**.
+
+## Fuse CornerTable Vertex Corners Into Non-Manifold Pass
+
+2026-12-14, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
+codegen unit, pinned to logical CPU 0, paired `B N N B` runs) and Ubuntu WSL
+Callgrind (`Ir`). Safe Rust (`unsafe_code = "forbid"` in `draco-core`).
+Measured over `28bae7bd`.
+
+In `CornerTable::init_inner` (`crates/draco-core/src/corner_table.rs`),
+`break_non_manifold_edges` already swings left to each 1-ring fan's
+`left_most_corner` (`first_c`) and walks the entire fan in corner order
+`0..num_corners`, after which `compute_vertex_corners` allocated a second
+`visited_corners` array and walked every 1-ring fan again. On clean manifold
+meshes (`num_degenerated_faces == 0`, no broken non-manifold edges, no
+non-manifold vertex fans), `break_non_manifold_edges` now populates
+`self.vertex_corners[v] = first_c` during its pass and skips
+`compute_vertex_corners`; if a degenerate face, non-manifold edge, or second
+fan on any vertex is encountered, it clears `self.vertex_corners` and falls
+back to `compute_vertex_corners`.
+
+Paired `B N N B` Windows CPU-0 medians on the 69k-face Bunny mesh (mean of two
+medians per binary). Encoded bytes are identical to `28bae7bd` (FNV-1a) on all
+56 `testdata` meshes at every speed `0..=10`, 616 encodes:
+
+| Case | `28bae7bd` (`enc ms`) | This commit (`enc ms`) | Change |
+| --- | ---: | ---: | ---: |
+| `bunny speed=0` | `29.90` | `28.30` | `-5.4%` |
+| `bunny speed=4` | `13.70` | `12.55` | `-8.4%` |
+| `bunny speed=5` | `12.10` | `10.64` | `-12.1%` |
+| `bunny speed=8` | `9.09` | `7.47` | `-17.8%` |
+| `bunny speed=10` (control, no `CornerTable`) | `2.05` | `2.06` | `+0.5%` |
+
+Under Callgrind on Linux (`cg-bunny-enc 5`, toggled around `probe_encode_mesh`),
+total instructions drop `161,663,363 -> 146,198,788` Ir (**`-15.46M` Ir,
+`-9.6%`**). All of it is the second 1-ring traversal, inlined with
+`CornerTable::init` into `MeshEncoder::encode_geometry_data`, where Callgrind
+splits it by source file: `corner_table.rs` `28.93M -> 22.16M` (`-6.77M`), and
+the standard-library helpers it inlines, `iter/range.rs` `-2.19M`,
+`slice/index.rs` `-1.65M`, `num/uint_macros.rs` `-1.60M`, `cmp.rs` `-1.57M`,
+plus `geometry_indices.rs` `-1.11M`. The second `visited_corners` array it
+no longer clears is `-0.24M` of `memset`, and the last `-0.1M` is spread
+thinner than the profile lists.
 
 Verdict: **landed**.
