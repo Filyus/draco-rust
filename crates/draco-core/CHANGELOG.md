@@ -60,6 +60,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   per-bit `Option` branch and probability subtraction) and make
   `RAnsBitEncoder::encode_bit` branch-free on the bit value by tracking only
   `one_count`.
+- **Single-pass `CornerTable` vertex-corner population on manifold meshes.**
+  Populate `vertex_corners` during `CornerTable::break_non_manifold_edges` on
+  manifold meshes without degenerate faces, falling back to
+  `compute_vertex_corners` only when non-manifold topology or degenerate faces
+  are present.
 
 ### Changed
 
