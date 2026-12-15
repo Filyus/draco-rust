@@ -152,7 +152,12 @@ impl DirectBitDecoder {
         true
     }
 
-    pub fn end_decoding(&mut self) {}
+    pub fn end_decoding(&mut self) {
+        self.bits.clear();
+        self.bits.shrink_to_fit();
+        self.pos = 0;
+        self.num_used_bits = 0;
+    }
 }
 
 #[cfg(test)]
