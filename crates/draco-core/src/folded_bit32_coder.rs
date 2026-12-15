@@ -59,10 +59,12 @@ impl FoldedBit32Encoder {
     }
 
     pub fn end_encoding(&mut self, target_buffer: &mut EncoderBuffer) {
+        let mut scratch = Vec::new();
         for enc in self.folded_number_encoders.iter_mut() {
-            enc.end_encoding(target_buffer);
+            enc.end_encoding_with_scratch(target_buffer, &mut scratch);
         }
-        self.bit_encoder.end_encoding(target_buffer);
+        self.bit_encoder
+            .end_encoding_with_scratch(target_buffer, &mut scratch);
     }
 }
 

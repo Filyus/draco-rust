@@ -48,9 +48,6 @@ pub struct RAnsBitEncoder {
     bits: Vec<u32>,
     local_bits: u32,
     num_local_bits: u32,
-    /// Reused across `end_encoding` calls so multi-stream callers such as
-    /// `FoldedBit32Encoder` avoid a fresh heap allocation per stream.
-    ans_scratch: Vec<u8>,
 }
 
 impl RAnsBitEncoder {
@@ -109,6 +106,18 @@ impl RAnsBitEncoder {
     }
 
     pub fn end_encoding(&mut self, target_buffer: &mut EncoderBuffer) {
+        let mut scratch = Vec::new();
+        self.end_encoding_with_scratch(target_buffer, &mut scratch);
+    }
+
+    /// Same as [`Self::end_encoding`], reusing `scratch` as the rANS byte
+    /// buffer so multi-stream callers (`FoldedBit32Encoder`) share one buffer
+    /// across all 33 streams and release it immediately afterward.
+    pub(crate) fn end_encoding_with_scratch(
+        &mut self,
+        target_buffer: &mut EncoderBuffer,
+        scratch: &mut Vec<u8>,
+    ) {
         let total = (self.bits.len() as u64) * 32 + u64::from(self.num_local_bits);
         let zero_count = total - self.one_count;
         #[cfg(feature = "debug_logs")]
@@ -132,16 +141,18 @@ impl RAnsBitEncoder {
         }
 
         // Size the rANS scratch buffer from the binary entropy of `zero_prob`
-        // rather than the raw uncompressed bit count: a heavily skewed stream
-        // reserves tens of KiB instead of megabytes. It is an estimate, not a
-        // bound -- a stream that codes larger grows the buffer as it goes.
+        // (with 5% + 32 B headroom to avoid mid-stream reallocs on typical
+        // streams) rather than the raw uncompressed bit count: a heavily
+        // skewed stream reserves tens of KiB instead of megabytes. It is an
+        // estimate, not a bound -- a stream that codes larger grows the
+        // buffer as it goes.
         let p0 = f64::from(zero_prob) / 256.0;
         let entropy_bits = -(p0 * p0.log2() + (1.0 - p0) * (1.0 - p0).log2());
         let estimated_bytes =
-            ((total as f64 * entropy_bits / 8.0).ceil() as usize).saturating_add(16);
+            ((total as f64 * entropy_bits / 8.0 * 1.05).ceil() as usize).saturating_add(32);
 
         let mut ans_coder = AnsCoder::new();
-        ans_coder.buf = std::mem::take(&mut self.ans_scratch);
+        ans_coder.buf = std::mem::take(scratch);
         ans_coder.buf.clear();
         ans_coder.buf.reserve(estimated_bytes);
         ans_coder.state = ANS_L_BASE;
@@ -198,7 +209,7 @@ impl RAnsBitEncoder {
             debug_log!("DEBUG: RAnsBitEncoder data: {:?}", data);
         }
         target_buffer.encode_data(data);
-        self.ans_scratch = ans_coder.buf;
+        *scratch = ans_coder.buf;
     }
 }
 
