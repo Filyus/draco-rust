@@ -49,6 +49,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unpack 1..=32-bit KD-tree leaf remainders for `dim = 3..=6` in a single
   bit-stream window per point, and flush `DirectBitEncoder` words to the
   output in one copy.
+- **Const-dimension KD-tree stack walk (`dim = 3..=6`).** Specialize
+  `DynamicIntegerPointsKdTreeEncoder` and `DynamicIntegerPointsKdTreeDecoder`
+  with inline `[u32; DIM]` frames and register-resident right-child
+  continuation, removing `SplitUndo` unwinding and dynamic row slicing for
+  3-to-6-dimensional clouds.
 
 ### Changed
 
