@@ -170,7 +170,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Local 64-Bit Window In Tagged Symbol Decoding](#local-64-bit-window-in-tagged-symbol-decoding) | landed | `cg-bunny-dec -0.72M Ir (-3.4%); 32b-refill bitbuf rejected (+45.4k Bcm)` |
 | [Adaptive Block Partition For KD-Tree Encoding](#adaptive-block-partition-for-kd-tree-encoding) | landed | `raw KD-tree -21.8–28.3%, RGBD -5.3–5.6%, xyz/pos+rgb neutral (+0.0–0.3%), lidar dim=4 speed 5/8 +0–0.7% (the `+1.3–1.5%` of the full matrix does not reproduce in isolation)` |
 | [Hot-Path Rule Deduplication And 3-Component Dequantization](#hot-path-rule-deduplication-and-3-component-dequantization) | landed | `cg-rgbd-dec 5 -7.00M Ir (-6.07%); paired 4+4 dec -3.1–8.1% on xyz/lidar/rgbd, pos+rgb -0.4–2.7% (raw ctrl -1.3..+1.0%)` |
-| [Bit-Coder Reserve Sizing And Seam Order Hoist](#bit-coder-reserve-sizing-and-seam-order-hoist) | landed | `RAnsBitEncoder entropy-sized scratch reuse (1.19 MiB -> 45.0 KiB reserved for 10M bits at zero_prob 255), DirectBitDecoder::end_decoding frees buffer, connectivity_corner_order hoisted out of attribute loop; Ir neutral (+0.00–0.06%)` |
+| [Bit-Coder Reserve Sizing And Seam Order Hoist](#bit-coder-reserve-sizing-and-seam-order-hoist) | landed | `RAnsBitEncoder entropy-sized scratch (System alloc, 10M zeros: 1.20 MiB -> 54.2 KiB) shared across FoldedBit32 streams (rgbd 200k enc -32 allocs / -76 KiB, peak unchanged), DirectBitDecoder::end_decoding frees buffer, seam corner order hoisted; Ir neutral (+0.00–0.06%)` |
 | [Bitmask Block Partition, Direct Fixed Partition Call, And Branchless Half Delta](#bitmask-block-partition-direct-fixed-partition-call-and-branchless-half-delta) | landed | `cg-rgbd/xyz/rgb6 5 -6.9–7.9% Ir; paired 4+4 enc -2.0–4.4% on xyz/lidar5/pos+rgb and rgbd speed 8, rgbd speed 0/5 and lidar4 within ±0.8%; raw kdtree -1.2–5.0% (dec ctrl -0.8..+0.9%)` |
 | [Branchless DirectBitEncoder::encode_bit And 64-Bit EdgeBreaker Symbol Window](#branchless-directbitencoderencode_bit-and-64-bit-edgebreaker-symbol-window) | landed | `branchless encode_bit: paired 4+4 enc -1.5–3.9% at speed 5 on every cloud, xyz -1.54% and pos+rgb -2.36% despite +0.35%/+0.83% Ir; 64b decode_symbol_stream -0.29–0.36% Ir; symmetric seam rejected (+3.96M Ir)` |
 
@@ -7393,6 +7393,22 @@ Callgrind across all 6 probes stayed neutral (`+0.00%..+0.06% Ir`):
 `cg-rgbd 5` `243.18M -> 243.33M`, `cg-rgbd-dec 5` `108.32M -> 108.39M`,
 `cg-xyz 5` `169.85M -> 169.92M`, `cg-rgb6 5` `210.82M -> 210.86M`,
 `cg-bunny-enc 5` `136.66M -> 136.67M`, `cg-bunny-dec 5` `20.81M -> 20.81M`.
+
+Follow-up allocation audit under `std::alloc::System` (counting `GlobalAlloc`)
+caught that keeping `ans_scratch` inside each `RAnsBitEncoder` instance did not
+reuse buffers across `FoldedBit32Encoder`'s 32 separate plane encoders and
+raised `rgbd 200k enc` peak live bytes by `+143 KiB` (`5,890,264 -> 6,036,406 B`).
+Passing a single shared `scratch: &mut Vec<u8>` via
+`end_encoding_with_scratch` in `FoldedBit32Encoder::end_encoding` (with
+`1.05x + 32 B` entropy headroom) fixed the peak and dropped 32 allocations per
+encode:
+
+| Scenario (`std::alloc::System`) | `ff7a88d8` (before) | `a0142c72` (per-instance scratch) | Shared `FoldedBit32` scratch |
+| --- | ---: | ---: | ---: |
+| `rans 10M zeros end_encoding` | `3 calls / 1,257,118 B alloc / 7,102 B live` | `3 calls / 53,220 B / 53,212 B live` | **`3 calls / 55,540 B (-95.6%) / 7,102 B live`** |
+| `direct_bit_dec after end_dec` | `1 call / 1,000,004 B live` | `0 B live` | **`0 B live`** |
+| `rgbd 200k enc (speed 5)` | `189 calls / 8,346,503 B / 5,890,264 B peak` | `190 calls / 8,399,100 B / 6,036,406 B peak` | **`157 calls (-32) / 8,268,434 B (-76 KiB) / 5,890,264 B peak`** |
+| `grid 100x100 (3 attrs) enc` | `142 calls / 4,369,160 B` | `141 calls / 4,283,751 B` | **`141 calls / 4,283,813 B (-83.3 KiB)`** |
 
 Verdict: **landed**.
 
