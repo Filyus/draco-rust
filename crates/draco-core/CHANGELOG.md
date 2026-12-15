@@ -8,6 +8,14 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Safety and Hardening
+
+- A KD-tree run that repeats one point without reading the stream now
+  reserves the rest of the declared output once, exactly and fallibly: a
+  stream declaring a large constant run no longer grows the working buffer
+  to twice its declared size, and a refused allocation is a decode error
+  instead of an abort.
+
 ## [2.6.0](https://github.com/Filyus/draco-rust/compare/draco-core-v2.5.1...draco-core-v2.6.0) - 2026-12-13
 
 ### Added

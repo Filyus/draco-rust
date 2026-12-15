@@ -43,6 +43,25 @@ struct SplitUndo {
     old_base: u32,
 }
 
+/// Makes room for a constant run: a node whose remaining bit length is zero,
+/// emitted as `run_len` copies of one point without reading the stream.
+///
+/// Nothing in the stream backs such a run -- it is the alphabet-of-one case
+/// `decode_budget` describes, bounded by the attribute admission the caller's
+/// limits already made, and the declared count is all there is. Growing into
+/// it value by value would double the buffer past the declared size and abort
+/// on a refused allocation, so the first run that does not fit reserves the
+/// rest of the declared output (`total_len` values) at once, exactly and
+/// fallibly. Returns `false` when the allocator refuses.
+#[cfg(feature = "decoder")]
+fn reserve_constant_run(out: &mut Vec<u32>, total_len: usize, run_len: usize) -> bool {
+    if out.capacity() - out.len() >= run_len {
+        return true;
+    }
+    out.try_reserve_exact(total_len.saturating_sub(out.len()))
+        .is_ok()
+}
+
 fn increment_mod(v: u32, m: u32) -> u32 {
     let next = v + 1;
     if next >= m {
@@ -718,7 +737,9 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
         let mut out: Vec<u32> = Vec::new();
         // Reserved against the input, not against the count the stream declares:
         // `decode_internal` appends, so everything past this arrives on points
-        // that were actually decoded. Eight values per remaining byte is the
+        // that were actually decoded -- except a constant run, which reads
+        // nothing and reserves the rest of the declared output itself (see
+        // `reserve_constant_run`). Eight values per remaining byte is the
         // same allowance the symbol decoders take, and it leaves a header
         // naming millions of points in a few kilobytes reserving kilobytes.
         let reserve = out_len.min(buffer.remaining_size().saturating_mul(8));
@@ -890,6 +911,11 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
             let level = levels[axis];
 
             if (self.bit_length - level) == 0 {
+                let run_len = num_remaining_points as usize * self.dimension as usize;
+                let total_len = self.num_points as usize * self.dimension as usize;
+                if !reserve_constant_run(out, total_len, run_len) {
+                    return false;
+                }
                 for _ in 0..num_remaining_points {
                     out.extend_from_slice(base);
                     self.num_decoded_points += 1;
@@ -1180,6 +1206,30 @@ mod tests {
             let mut decoded: Vec<Vec<u32>> = out.chunks_exact(dim).map(|c| c.to_vec()).collect();
             decoded.sort();
             assert_eq!(decoded, expected, "roundtrip mismatch for dim={dim}");
+        }
+    }
+
+    #[cfg(all(feature = "encoder", feature = "decoder"))]
+    #[test]
+    fn constant_run_reserves_the_declared_output_exactly() {
+        // Zero-valued points at bit length zero code to a single run that
+        // reads nothing; the decoder must hold exactly the declared output,
+        // not a doubled buffer grown into it.
+        let num_points = 100_000;
+        for dim in [1usize, 3, 4, 6] {
+            let mut pts = PointDVector::new(num_points, dim);
+            let mut enc = DynamicIntegerPointsKdTreeEncoder::new(6, dim as u32);
+            let mut enc_buf = EncoderBuffer::new();
+            enc.encode_points(&mut pts, 0, &mut enc_buf);
+
+            let mut dec_buf = DecoderBuffer::new(enc_buf.data());
+            let mut dec = DynamicIntegerPointsKdTreeDecoder::new(6, dim as u32);
+            let out = dec
+                .decode_points(&mut dec_buf, num_points as u32)
+                .unwrap_or_else(|err| panic!("decode failed for dim={dim}: {err}"));
+            assert_eq!(out.len(), num_points * dim, "dim={dim}");
+            assert_eq!(out.capacity(), out.len(), "dim={dim}");
+            assert!(out.iter().all(|&v| v == 0), "dim={dim}");
         }
     }
 
