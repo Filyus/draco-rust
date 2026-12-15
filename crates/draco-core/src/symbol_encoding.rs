@@ -1399,6 +1399,57 @@ mod roundtrip_tests {
         assert_eq!(out, symbols);
     }
 
+    #[test]
+    fn tagged_scheme_round_trips_64_mixed_width_symbols_and_rejects_truncation() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next_u32 = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 32) as u32
+        };
+
+        // 64 symbols with bit widths spanning 1..=32 so reads cross both 64-bit
+        // window boundaries and the <8-byte tail path.
+        let mut symbols = Vec::with_capacity(64);
+        for i in 0..64u32 {
+            let width = (i % 32) + 1;
+            let mask = if width == 32 {
+                u32::MAX
+            } else {
+                (1u32 << width) - 1
+            };
+            symbols.push((next_u32() & mask) | (1u32 << (width - 1)));
+        }
+
+        for num_components in [1usize, 2, 4] {
+            let plan = plan_symbols(&symbols, num_components);
+            let mut target = EncoderBuffer::new();
+            encode_tagged_symbols(&symbols, num_components, &plan.tag_frequencies, &mut target)
+                .unwrap();
+            let data = target.data().to_vec();
+
+            let mut source = DecoderBuffer::new(&data);
+            let mut out = Vec::new();
+            decode_tagged_symbols(symbols.len(), num_components, &mut source, &mut out).unwrap();
+            assert_eq!(out, symbols, "num_components={num_components}");
+
+            // Dropping the final byte must be rejected rather than silently zero-padded.
+            let mut truncated = DecoderBuffer::new(&data[..data.len() - 1]);
+            let mut trunc_out = Vec::new();
+            assert!(
+                decode_tagged_symbols(
+                    symbols.len(),
+                    num_components,
+                    &mut truncated,
+                    &mut trunc_out
+                )
+                .is_err(),
+                "expected Err on 1-byte truncated tagged stream (num_components={num_components})"
+            );
+        }
+    }
+
     /// Planning is sized by the scheme the coder can use, not by the largest
     /// symbol: RAW's histogram has an entry per value, so pricing it for a
     /// symbol past its limit would allocate in proportion to that symbol --

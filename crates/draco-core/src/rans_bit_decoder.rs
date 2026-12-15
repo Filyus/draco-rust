@@ -165,7 +165,9 @@ mod tests {
         use crate::encoder_buffer::EncoderBuffer;
         use crate::rans_bit_encoder::RAnsBitEncoder;
 
-        const MIXED_WORDS: &[(i32, u32)] = &[(13, 0x1A5B), (32, 0xDEAD_BEEF)];
+        // Include a word with set bits above `width` so masking of the low
+        // `width` bits is exercised in both the encoder and the probability check.
+        const MIXED_WORDS: &[(i32, u32)] = &[(13, 0xFFFF_1A5B), (32, 0xDEAD_BEEF)];
         for (pattern, words) in [
             (vec![], &[][..]),
             (vec![false; 100], &[][..]),
@@ -191,7 +193,12 @@ mod tests {
             // leading probability byte against zeros counted from the input.
             let (mut zeros, mut total) = (pattern.iter().filter(|&&b| !b).count(), pattern.len());
             for &(width, word) in words {
-                zeros += width as usize - word.count_ones() as usize;
+                let mask = if width == 32 {
+                    u32::MAX
+                } else {
+                    (1u32 << width) - 1
+                };
+                zeros += width as usize - (word & mask).count_ones() as usize;
                 total += width as usize;
             }
             let expected = (zeros as f64 / total.max(1) as f64 * 256.0 + 0.5) as u32;
@@ -203,10 +210,15 @@ mod tests {
             for &expected in &pattern {
                 assert_eq!(dec.decode_next_bit(), expected);
             }
-            for &(width, expected) in words {
+            for &(width, expected_raw) in words {
+                let mask = if width == 32 {
+                    u32::MAX
+                } else {
+                    (1u32 << width) - 1
+                };
                 let mut word = 0;
                 assert!(dec.decode_least_significant_bits32(width, &mut word));
-                assert_eq!(word, expected);
+                assert_eq!(word, expected_raw & mask);
             }
             dec.end_decoding();
             assert!(!dec.decode_next_bit());

@@ -1621,6 +1621,56 @@ mod tests {
             cases_that_broke_an_edge > 100,
             "the soups exercised the breaking path only {cases_that_broke_an_edge} times"
         );
+
+        // Clean manifold grids (open grids + closed torus grids) have zero
+        // degenerate faces and zero non-manifold edges, so they reliably
+        // exercise the fast path where `break_non_manifold_edges` populates
+        // `vertex_corners` itself.
+        let mut cases_with_ready_vertex_corners = 0;
+        for (rows, cols, closed) in [
+            (2u32, 2u32, false),
+            (3, 4, false),
+            (5, 5, false),
+            (4, 4, true),
+            (6, 5, true),
+        ] {
+            let mut faces: Vec<[VertexIndex; 3]> = Vec::new();
+            let v_rows = if closed { rows } else { rows + 1 };
+            let v_cols = if closed { cols } else { cols + 1 };
+            for r in 0..rows {
+                for c in 0..cols {
+                    let r1 = (r + 1) % v_rows;
+                    let c1 = (c + 1) % v_cols;
+                    let v00 = VertexIndex(r * v_cols + c);
+                    let v10 = VertexIndex(r1 * v_cols + c);
+                    let v01 = VertexIndex(r * v_cols + c1);
+                    let v11 = VertexIndex(r1 * v_cols + c1);
+                    faces.push([v00, v10, v11]);
+                    faces.push([v00, v11, v01]);
+                }
+            }
+            let mut indexed = CornerTable::new(0);
+            indexed
+                .corner_to_vertex_map
+                .extend_from_slice(faces.as_flattened());
+            let mut num_vertices_seen = 0;
+            assert!(indexed.compute_opposite_corners(&mut num_vertices_seen));
+
+            let mut by_list = indexed.clone();
+            let vertex_corners_ready = indexed.break_non_manifold_edges(num_vertices_seen);
+            assert!(
+                vertex_corners_ready,
+                "clean manifold grid ({rows}x{cols}, closed={closed}) should populate vertex_corners"
+            );
+            cases_with_ready_vertex_corners += 1;
+
+            by_list.break_non_manifold_edges_by_list();
+            assert!(by_list.compute_vertex_corners(num_vertices_seen));
+            assert_eq!(indexed.opposite_corners, by_list.opposite_corners);
+            assert_eq!(indexed.vertex_corners, by_list.vertex_corners);
+            assert_eq!(indexed.corner_to_vertex_map, by_list.corner_to_vertex_map);
+        }
+        assert_eq!(cases_with_ready_vertex_corners, 5);
     }
 
     use super::*;

@@ -2117,6 +2117,62 @@ mod tests {
             .unwrap();
         assert_eq!(tight, expected_u32);
 
+        // 1b. Identity-mapped 1-, 2-, and 4-component Float32 attributes (both
+        // tight and strided), exercising the generic non-XYZ identity branch.
+        for num_components in [1usize, 2, 4] {
+            let mut comp_src = PointAttribute::new();
+            comp_src.init(
+                GeometryAttributeType::Generic,
+                num_components as u8,
+                DataType::Float32,
+                false,
+                4,
+            );
+            for p in 0..4 {
+                for c in 0..num_components {
+                    let v = (p as f32) * 1.75 - (c as f32) * 0.625;
+                    comp_src
+                        .buffer_mut()
+                        .write((p * num_components + c) * 4, &v.to_le_bytes());
+                }
+            }
+            let mut comp_xform = AttributeQuantizationTransform::new();
+            comp_xform.compute_parameters(&comp_src, 11).unwrap();
+
+            let mut comp_expected = PointAttribute::default();
+            comp_xform
+                .transform_attribute(
+                    &comp_src,
+                    EntryToPointIdMap::identity(4),
+                    &mut comp_expected,
+                )
+                .unwrap();
+            let comp_expected_u32: Vec<u32> = comp_expected
+                .buffer()
+                .data()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&b| u32::from_le_bytes(b))
+                .collect();
+
+            let total_dim = num_components + 2;
+            let offset = 1;
+            let mut comp_out = vec![0xA5A5u32; 4 * total_dim];
+            comp_xform
+                .transform_strided_u32(&comp_src, 4, total_dim, offset, &mut comp_out)
+                .unwrap();
+            for p in 0..4 {
+                assert_eq!(
+                    &comp_out[p * total_dim + offset..p * total_dim + offset + num_components],
+                    &comp_expected_u32[p * num_components..(p + 1) * num_components],
+                    "num_components={num_components} point={p}"
+                );
+                assert_eq!(comp_out[p * total_dim], 0xA5A5);
+                assert_eq!(comp_out[p * total_dim + offset + num_components], 0xA5A5);
+            }
+        }
+
         // 2. Strided dim=5 offset=2 with non-identity point map.
         let mut mapped = PointAttribute::new();
         mapped.init(

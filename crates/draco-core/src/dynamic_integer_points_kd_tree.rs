@@ -1865,20 +1865,49 @@ mod tests {
                 vec![8u32; dim],
             ];
             for levels in level_cases {
-                let mut enc = DynamicIntegerPointsKdTreeEncoder::new(6, dim as u32);
-                enc.bit_length = 8;
-                enc.compute_axis_masks(&pts, 8);
-                enc.axis_encoder.start_encoding();
-                let got = enc.get_and_encode_axis(&pts, 8, 88, &base, &levels, 0);
-                let want = reference_best_axis(&pts, 8, 88, &base, &levels, 8);
-                assert_eq!(got, want, "dim={dim} levels={levels:?}");
-                let fixed = with_fixed_dim!(
-                    dim,
-                    |D| Some(enc.best_axis_fixed::<D>(&pts, 8, 88, &base, &levels)),
-                    _ => None,
-                );
-                if let Some(fixed) = fixed {
-                    assert_eq!(fixed, want, "fixed dim={dim} levels={levels:?}");
+                // Exercise both `size >= 64` (8..88) and `size < 64` (8..40) ranges.
+                for (begin, end) in [(8usize, 88usize), (8, 40)] {
+                    let mut enc = DynamicIntegerPointsKdTreeEncoder::new(6, dim as u32);
+                    enc.bit_length = 8;
+                    enc.compute_axis_masks(&pts, 8);
+                    enc.axis_encoder.start_encoding();
+                    let got = enc.get_and_encode_axis(&pts, begin, end, &base, &levels, 0);
+                    let want = if end - begin < 64 {
+                        // Small-node cl=6 rule: first axis with minimal level.
+                        let mut best = 0usize;
+                        let mut min_level = levels[0];
+                        for (a, &lvl) in levels.iter().enumerate().skip(1) {
+                            if lvl < min_level {
+                                min_level = lvl;
+                                best = a;
+                            }
+                        }
+                        best as u32
+                    } else {
+                        reference_best_axis(&pts, begin, end, &base, &levels, 8)
+                    };
+                    assert_eq!(
+                        got, want,
+                        "dim={dim} range={begin}..{end} levels={levels:?}"
+                    );
+                    let fixed = with_fixed_dim!(
+                        dim,
+                        |D| Some(enc.best_axis_fixed::<D>(&pts, begin, end, &base, &levels)),
+                        _ => None,
+                    );
+                    assert_eq!(
+                        fixed.is_some(),
+                        (3..=6).contains(&dim),
+                        "fixed specialization presence mismatch for dim={dim}"
+                    );
+                    if end - begin >= 64 {
+                        if let Some(fixed) = fixed {
+                            assert_eq!(
+                                fixed, want,
+                                "fixed dim={dim} range={begin}..{end} levels={levels:?}"
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -2057,93 +2086,95 @@ mod tests {
     fn fixed_walks_match_generic_walks_byte_and_order_for_dim_3_to_6() {
         for cl in [2u8, 5, 6] {
             for dim in [3usize, 4, 5, 6] {
-                // Mix distinct LCG points with an equal-point cluster and high-bit-constant axis.
-                let num_points = 71;
-                let mut state = (cl as u64) << 24 | (dim as u64);
-                let mut next = || {
-                    state = state
-                        .wrapping_mul(6364136223846793005)
-                        .wrapping_add(1442695040888963407);
-                    ((state >> 32) as u32) & 0x0FFF
-                };
-                let mut pts_fixed = PointDVector::new(num_points, dim);
-                for p in 0..num_points {
-                    let row = pts_fixed.point_mut(p);
-                    if p >= num_points - 4 {
-                        row.fill(0x0ABC_DEF0);
-                    } else {
-                        for (c, v) in row.iter_mut().enumerate() {
-                            *v = if c == dim - 1 {
-                                0x8000_0000 | next()
-                            } else {
-                                next()
-                            };
+                // Exercise both small-root (`size < 64`) and large-root (`size >= 64`) trees.
+                for num_points in [37usize, 71] {
+                    // Mix distinct LCG points with an equal-point cluster and high-bit-constant axis.
+                    let mut state = (cl as u64) << 24 | (dim as u64) << 8 | (num_points as u64);
+                    let mut next = || {
+                        state = state
+                            .wrapping_mul(6364136223846793005)
+                            .wrapping_add(1442695040888963407);
+                        ((state >> 32) as u32) & 0x0FFF
+                    };
+                    let mut pts_fixed = PointDVector::new(num_points, dim);
+                    for p in 0..num_points {
+                        let row = pts_fixed.point_mut(p);
+                        if p >= num_points - 4 {
+                            row.fill(0x0ABC_DEF0);
+                        } else {
+                            for (c, v) in row.iter_mut().enumerate() {
+                                *v = if c == dim - 1 {
+                                    0x8000_0000 | next()
+                                } else {
+                                    next()
+                                };
+                            }
                         }
                     }
+                    let mut pts_generic = pts_fixed.clone();
+
+                    // Encode with `encode_points` (dispatches to `encode_walk_fixed` for dim 3..=6).
+                    let mut fixed_buf = EncoderBuffer::new();
+                    DynamicIntegerPointsKdTreeEncoder::new(cl, dim as u32).encode_points(
+                        &mut pts_fixed,
+                        32,
+                        &mut fixed_buf,
+                    );
+
+                    // Encode the exact same points directly via generic `encode_walk`.
+                    let mut generic_enc = DynamicIntegerPointsKdTreeEncoder::new(cl, dim as u32);
+                    let mut generic_buf = EncoderBuffer::new();
+                    generic_enc.bit_length = 32;
+                    generic_buf.encode_u32(32);
+                    generic_buf.encode_u32(num_points as u32);
+                    generic_enc.compute_axis_masks(&pts_generic, 32);
+                    generic_enc.numbers_encoder.start_encoding();
+                    generic_enc.remaining_bits_encoder.start_encoding();
+                    generic_enc.axis_encoder.start_encoding();
+                    generic_enc.half_encoder.start_encoding();
+                    let (mut row, mut undo) = (Vec::new(), Vec::new());
+                    generic_enc.encode_walk(&mut pts_generic, &mut row, &mut undo);
+                    generic_enc.numbers_encoder.end_encoding(&mut generic_buf);
+                    generic_enc
+                        .remaining_bits_encoder
+                        .end_encoding(&mut generic_buf);
+                    generic_enc.axis_encoder.end_encoding(&mut generic_buf);
+                    generic_enc.half_encoder.end_encoding(&mut generic_buf);
+
+                    assert_eq!(
+                        fixed_buf.data(),
+                        generic_buf.data(),
+                        "encoded byte mismatch for cl={cl} dim={dim}"
+                    );
+
+                    // Compare decoded point vectors in exact traversal order (`decode_walk_fixed` vs `decode_walk`).
+                    let mut dec_fixed = DynamicIntegerPointsKdTreeDecoder::new(cl, dim as u32);
+                    let mut db_fixed = DecoderBuffer::new(fixed_buf.data());
+                    let out_fixed = dec_fixed
+                        .decode_points(&mut db_fixed, num_points as u32)
+                        .unwrap();
+
+                    let mut dec_gen = DynamicIntegerPointsKdTreeDecoder::new(cl, dim as u32);
+                    let mut db_gen = DecoderBuffer::new(fixed_buf.data());
+                    dec_gen.bit_length = db_gen.decode_u32().unwrap();
+                    dec_gen.num_points = db_gen.decode_u32().unwrap();
+                    assert!(dec_gen.numbers_decoder.start_decoding(&mut db_gen));
+                    assert!(dec_gen.remaining_bits_decoder.start_decoding(&mut db_gen));
+                    assert!(dec_gen.axis_decoder.start_decoding(&mut db_gen));
+                    assert!(dec_gen.half_decoder.start_decoding(&mut db_gen));
+                    let mut out_gen = Vec::with_capacity(num_points * dim);
+                    let (mut d_row, mut d_undo) = (Vec::new(), Vec::new());
+                    assert!(dec_gen.decode_walk(
+                        num_points as u32,
+                        &mut out_gen,
+                        &mut d_row,
+                        &mut d_undo
+                    ));
+                    assert_eq!(
+                        out_fixed, out_gen,
+                        "decoded traversal order mismatch for cl={cl} dim={dim} n={num_points}"
+                    );
                 }
-                let mut pts_generic = pts_fixed.clone();
-
-                // Encode with `encode_points` (dispatches to `encode_walk_fixed` for dim 3..=6).
-                let mut fixed_buf = EncoderBuffer::new();
-                DynamicIntegerPointsKdTreeEncoder::new(cl, dim as u32).encode_points(
-                    &mut pts_fixed,
-                    32,
-                    &mut fixed_buf,
-                );
-
-                // Encode the exact same points directly via generic `encode_walk`.
-                let mut generic_enc = DynamicIntegerPointsKdTreeEncoder::new(cl, dim as u32);
-                let mut generic_buf = EncoderBuffer::new();
-                generic_enc.bit_length = 32;
-                generic_buf.encode_u32(32);
-                generic_buf.encode_u32(num_points as u32);
-                generic_enc.compute_axis_masks(&pts_generic, 32);
-                generic_enc.numbers_encoder.start_encoding();
-                generic_enc.remaining_bits_encoder.start_encoding();
-                generic_enc.axis_encoder.start_encoding();
-                generic_enc.half_encoder.start_encoding();
-                let (mut row, mut undo) = (Vec::new(), Vec::new());
-                generic_enc.encode_walk(&mut pts_generic, &mut row, &mut undo);
-                generic_enc.numbers_encoder.end_encoding(&mut generic_buf);
-                generic_enc
-                    .remaining_bits_encoder
-                    .end_encoding(&mut generic_buf);
-                generic_enc.axis_encoder.end_encoding(&mut generic_buf);
-                generic_enc.half_encoder.end_encoding(&mut generic_buf);
-
-                assert_eq!(
-                    fixed_buf.data(),
-                    generic_buf.data(),
-                    "encoded byte mismatch for cl={cl} dim={dim}"
-                );
-
-                // Compare decoded point vectors in exact traversal order (`decode_walk_fixed` vs `decode_walk`).
-                let mut dec_fixed = DynamicIntegerPointsKdTreeDecoder::new(cl, dim as u32);
-                let mut db_fixed = DecoderBuffer::new(fixed_buf.data());
-                let out_fixed = dec_fixed
-                    .decode_points(&mut db_fixed, num_points as u32)
-                    .unwrap();
-
-                let mut dec_gen = DynamicIntegerPointsKdTreeDecoder::new(cl, dim as u32);
-                let mut db_gen = DecoderBuffer::new(fixed_buf.data());
-                dec_gen.bit_length = db_gen.decode_u32().unwrap();
-                dec_gen.num_points = db_gen.decode_u32().unwrap();
-                assert!(dec_gen.numbers_decoder.start_decoding(&mut db_gen));
-                assert!(dec_gen.remaining_bits_decoder.start_decoding(&mut db_gen));
-                assert!(dec_gen.axis_decoder.start_decoding(&mut db_gen));
-                assert!(dec_gen.half_decoder.start_decoding(&mut db_gen));
-                let mut out_gen = Vec::with_capacity(num_points * dim);
-                let (mut d_row, mut d_undo) = (Vec::new(), Vec::new());
-                assert!(dec_gen.decode_walk(
-                    num_points as u32,
-                    &mut out_gen,
-                    &mut d_row,
-                    &mut d_undo
-                ));
-                assert_eq!(
-                    out_fixed, out_gen,
-                    "decoded traversal order mismatch for cl={cl} dim={dim}"
-                );
             }
         }
     }
