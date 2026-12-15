@@ -169,10 +169,10 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Face-Wise EdgeBreaker Seam Detection And Encoding](#face-wise-edgebreaker-seam-detection-and-encoding) | landed | `cg-bunny-enc 5 -8.92M Ir (-6.1%), Bunny speed 5 enc -3.1%` |
 | [Local 64-Bit Window In Tagged Symbol Decoding](#local-64-bit-window-in-tagged-symbol-decoding) | landed | `cg-bunny-dec -0.72M Ir (-3.4%); 32b-refill bitbuf rejected (+45.4k Bcm)` |
 | [Adaptive Block Partition For KD-Tree Encoding](#adaptive-block-partition-for-kd-tree-encoding) | landed | `raw KD-tree -21.8–28.3%, RGBD -5.3–5.6%, xyz/pos+rgb neutral (+0.0–0.3%), lidar dim=4 speed 5/8 +0–0.7% (the `+1.3–1.5%` of the full matrix does not reproduce in isolation)` |
-| [Hot-Path Rule Deduplication And 3-Component Dequantization](#hot-path-rule-deduplication-and-3-component-dequantization) | landed | `cg-rgbd-dec 5 -7.00M Ir (-6.07%, -1.0M Bc); cg-rgbd 5 -0.84M Ir (-0.35%); shared ReciprocalStep, read_le_bits64, peek_window_64, leaf_widths, bit_is_constant` |
+| [Hot-Path Rule Deduplication And 3-Component Dequantization](#hot-path-rule-deduplication-and-3-component-dequantization) | landed | `cg-rgbd-dec 5 -7.00M Ir (-6.07%); paired 4+4 dec -3.1–8.1% on xyz/lidar/rgbd, pos+rgb -0.4–2.7% (raw ctrl -1.3..+1.0%)` |
 | [Bit-Coder Reserve Sizing And Seam Order Hoist](#bit-coder-reserve-sizing-and-seam-order-hoist) | landed | `RAnsBitEncoder entropy-sized scratch reuse (1.19 MiB -> 45.0 KiB reserved for 10M bits at zero_prob 255), DirectBitDecoder::end_decoding frees buffer, connectivity_corner_order hoisted out of attribute loop; Ir neutral (+0.00–0.06%)` |
-| [Bitmask Block Partition, Direct Fixed Partition Call, And Branchless Half Delta](#bitmask-block-partition-direct-fixed-partition-call-and-branchless-half-delta) | landed | `cg-rgbd 5 -17.54M Ir (-7.21%, -87.6k Bcm), cg-xyz 5 -13.50M Ir (-7.94%), cg-rgb6 5 -14.52M Ir (-6.89%); paired wall-clock rgbd/rgb6 -1.3–3.4%, raw kdtree up to -7.0%` |
-| [Branchless DirectBitEncoder::encode_bit And 64-Bit EdgeBreaker Symbol Window](#branchless-directbitencoderencode_bit-and-64-bit-edgebreaker-symbol-window) | landed | `DirectBitEncoder::encode_bit branchless: cg-rgbd 5 -2.08M Ir (-130.7k Bcm), cg-xyz 5 -215.0k Bcm but +0.35% Ir, cg-rgb6 5 -101.0k Bcm but +0.83% Ir; 64-bit window in decode_symbol_stream -0.29–0.36% Ir on standard-traversal EdgeBreaker files; symmetric seam double-check rejected (+3.96M Ir on Bunny)` |
+| [Bitmask Block Partition, Direct Fixed Partition Call, And Branchless Half Delta](#bitmask-block-partition-direct-fixed-partition-call-and-branchless-half-delta) | landed | `cg-rgbd/xyz/rgb6 5 -6.9–7.9% Ir; paired 4+4 enc -2.0–4.4% on xyz/lidar5/pos+rgb and rgbd speed 8, rgbd speed 0/5 and lidar4 within ±0.8%; raw kdtree -1.2–5.0% (dec ctrl -0.8..+0.9%)` |
+| [Branchless DirectBitEncoder::encode_bit And 64-Bit EdgeBreaker Symbol Window](#branchless-directbitencoderencode_bit-and-64-bit-edgebreaker-symbol-window) | landed | `branchless encode_bit: paired 4+4 enc -1.5–3.9% at speed 5 on every cloud, xyz -1.54% and pos+rgb -2.36% despite +0.35%/+0.83% Ir; 64b decode_symbol_stream -0.29–0.36% Ir; symmetric seam rejected (+3.96M Ir)` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -7342,8 +7342,19 @@ in Callgrind: no case rose by more than `+0.08%` Ir (`cg-xyz 5`), table below:
   the three per-point packers in `KdTreeAttributesEncoder`; the hand-written
   `next_axis` step in `DirectBitDecoder::decode_rotated_bits_32`.
 
-Callgrind only: no clock run backs this round, so it claims instruction
-counts, not time.
+Paired 4+4 Windows CPU-0 medians (`e29044e6` vs `ff7a88d8`, alternating
+`BCCBBCCB`, 18/18 FNV-1a hashes identical; `raw kdtree` decode has no float
+attributes and serves as the untouched control at `-1.3%..+1.0%`):
+
+| Case (`200k` points) | `e29044e6` dec med (`min..max`, ms) | `ff7a88d8` dec med (`min..max`, ms) | Dec delta | Enc delta |
+| --- | ---: | ---: | ---: | ---: |
+| `xyz dim=3` speed 0 / 5 / 8 | `6.36 (6.33..6.37)` / `6.33 (6.29..6.43)` / `6.13 (6.06..6.22)` | `6.07 (6.06..6.11)` / `6.13 (6.11..6.16)` / `5.84 (5.78..6.07)` | **`-4.56 / -3.08 / -4.81%`** | `-1.32 / -0.04 / -0.29%` |
+| `lidar dim=4` speed 0 / 5 / 8 | `6.24 (6.22..6.30)` / `5.38 (5.32..5.43)` / `5.18 (5.14..5.28)` | `5.94 (5.89..5.96)` / `5.12 (5.03..5.16)` / `4.95 (4.90..5.05)` | **`-4.89 / -4.65 / -4.54%`** | `-1.53 / -0.85 / -1.40%` |
+| `rgbd dim=4 (a=0)` speed 0 / 5 / 8 | `8.38 (8.33..8.39)` / `8.70 (8.60..8.78)` / `8.48 (8.37..8.49)` | `7.99 (7.92..8.08)` / `8.39 (8.28..8.51)` / `7.92 (7.84..8.00)` | **`-4.65 / -3.45 / -6.55%`** | `-0.98 / -1.08 / -0.78%` |
+| `rgbd dim=4 (a=ff)` speed 0 / 5 / 8 | `8.42 (8.33..8.52)` / `8.78 (8.63..8.79)` / `8.55 (8.36..8.58)` | `8.04 (7.97..8.12)` / `8.39 (8.35..8.50)` / `7.87 (7.73..7.95)` | **`-4.57 / -4.50 / -8.07%`** | `-0.28 / -1.26 / -0.57%` |
+| `lidar dim=5` speed 0 / 5 / 8 | `7.33 (7.31..7.35)` / `6.93 (6.93..6.98)` / `6.78 (6.69..6.82)` | `7.05 (6.99..7.16)` / `6.67 (6.60..6.73)` / `6.47 (6.38..6.54)` | **`-3.82 / -3.82 / -4.43%`** | `-0.43 / +0.04 / +0.25%` |
+| `pos+rgb dim=6` speed 0 / 5 / 8 | `9.67 (9.64..9.70)` / `9.19 (9.06..9.33)` / `8.82 (8.64..8.89)` | `9.63 (9.60..9.73)` / `8.96 (8.90..9.02)` / `8.58 (8.45..8.65)` | `-0.36 / -2.50 / -2.67%` | `-0.94 / -1.18 / -0.79%` |
+| `raw kdtree` dec ctrl (`cl=5 dim=3..6`) | `3.92 / 4.43 / 5.28 / 5.71` | `3.87 / 4.40 / 5.21 / 5.75` | `-1.28 / -0.68 / -1.14 / +0.70%` | — |
 
 | Case | `e29044e6` (`Ir / Bc / Bcm`) | After Round 130 (`Ir / Bc / Bcm`) | Ir delta |
 | --- | ---: | ---: | ---: |
@@ -7416,13 +7427,19 @@ Three targeted changes in `crates/draco-core/src/dynamic_integer_points_kd_tree.
 | `cg-xyz 5` | `169.92M / 26.62M / 2,175,580 / 273k` | `156.42M / 25.98M / 2,312,075 / 458` | **`-7.94%`** (`-13.50M Ir`) |
 | `cg-rgb6 5` | `210.86M / 32.97M / 2,377,073 / 633k` | `196.33M / 32.02M / 2,369,532 / 317k` | **`-6.89%`** (`-14.52M Ir`) |
 
-Paired 3+3 Windows CPU-0 medians (`probe-v4` vs Round 132, 18/18 FNV-1a hashes
-identical): `rgbd dim=4` speed 5 `-2.26% / -1.27%`, speed 8 `-3.44% / -3.02%`;
-`pos+rgb dim=6` speed 5 `-3.42%`, speed 8 `-2.98%`; `xyz dim=3` speed 0
-`-2.76%`, speed 8 `-1.45%`; `raw kdtree` `-0.7% .. -7.0%` (`dim=6 cl=2`).
-These clock figures have no same-source control and `probe-v4` is not pinned
-to a commit, so read them as `±2%`; the Callgrind table above is what the
-round rests on.
+Paired 4+4 Windows CPU-0 medians (`a0142c72` vs `af5c9f2d`, alternating
+`BCCBBCCB`, 18/18 FNV-1a hashes identical; untouched `Dec` control stayed within
+`-0.76%..+0.93%` across all 18 point clouds):
+
+| Case (`200k` points) | `a0142c72` enc med (`min..max`, ms) | `af5c9f2d` enc med (`min..max`, ms) | Enc delta | Dec ctrl |
+| --- | ---: | ---: | ---: | ---: |
+| `xyz dim=3` speed 0 / 5 / 8 | `16.22 (16.17..16.26)` / `12.66 (12.63..12.73)` / `12.33 (12.28..12.37)` | `15.79 (15.77..15.84)` / `12.29 (12.26..12.39)` / `11.93 (11.89..11.97)` | **`-2.62 / -2.88 / -3.24%`** | `+0.08 / +0.89 / +0.69%` |
+| `lidar dim=4` speed 0 / 5 / 8 | `15.93 (15.89..15.95)` / `12.27 (12.20..12.34)` / `12.07 (12.01..12.14)` | `15.89 (15.77..15.95)` / `12.21 (12.17..12.27)` / `12.02 (11.91..12.08)` | `-0.25 / -0.53 / -0.46%` | `+0.93 / -0.29 / +0.40%` |
+| `rgbd dim=4 (a=0)` speed 0 / 5 / 8 | `21.05 (21.04..21.10)` / `19.87 (19.83..19.99)` / `19.06 (18.89..19.08)` | `21.19 (21.14..21.23)` / `19.72 (19.66..19.81)` / `18.66 (18.50..18.67)` | `+0.67 / -0.73 / -2.12%` | `+0.19 / +0.23 / -0.50%` |
+| `rgbd dim=4 (a=ff)` speed 0 / 5 / 8 | `22.63 (22.54..22.73)` / `19.81 (19.72..19.93)` / `19.10 (18.92..19.13)` | `22.70 (22.49..22.75)` / `19.66 (19.64..19.70)` / `18.64 (18.49..18.66)` | `+0.31 / -0.78 / -2.38%` | `+0.44 / -0.53 / +0.06%` |
+| `lidar dim=5` speed 0 / 5 / 8 | `17.40 (17.30..17.50)` / `14.21 (14.19..14.30)` / `13.84 (13.83..13.94)` | `16.98 (16.91..17.06)` / `13.92 (13.87..14.00)` / `13.52 (13.47..13.61)` | **`-2.39 / -2.04 / -2.35%`** | `-0.49 / -0.44 / -0.54%` |
+| `pos+rgb dim=6` speed 0 / 5 / 8 | `21.79 (21.67..21.82)` / `16.31 (16.23..16.36)` / `15.75 (15.69..15.77)` | `21.30 (21.21..21.38)` / `15.77 (15.72..15.81)` / `15.05 (14.98..15.17)` | **`-2.25 / -3.31 / -4.38%`** | `-0.76 / +0.06 / -0.59%` |
+| `raw kdtree` (`14b`) `cl=6 / 5 / 2` | `12.38..15.42` / `11.61..13.06` / `11.43..13.01` | `11.86..14.90` / `11.02..12.55` / `10.94..12.39` | **`-1.2..-4.2%` / `-2.5..-5.0%` / `-3.0..-4.7%`** | `-1.15..+2.77%` |
 
 Verdict: **landed**.
 
@@ -7442,9 +7459,17 @@ Tested three remaining bit-coder / EdgeBreaker speed ideas:
      `Bc` `-255.7k`, but `Ir` `156.42M -> 156.98M` (`+0.55M` / `+0.35%`).
    - `cg-rgb6 5`: `Bcm` `2,369,532 -> 2,268,528` (`-101,004` / `-4.3%`),
      `Bc` `-308.8k`, but `Ir` `196.33M -> 197.96M` (`+1.63M` / `+0.83%`).
-   - So on two of the three clouds it trades instructions for mispredicts.
-     At roughly 15 cycles a mispredict the trade favours it, but no clock
-     run has checked that, so treat `xyz` and `rgb6` as unproven.
+   - Verified on paired 4+4 Windows CPU-0 runs (`af5c9f2d` vs `2573d49b`,
+     alternating `BCCBBCCB`, 18/18 FNV-1a hashes identical, untouched cloud
+     `Dec` control within `-0.75%..+0.32%` on speed 0/5 `xyz`/`rgbd`/`lidar4`):
+     despite the small `+0.35% / +0.83% Ir`, eliminating `101k–215k` branch
+     mispredictions is faster on every cloud at speed 5, `xyz` and `pos+rgb`
+     included. `xyz` speed 0 (`-0.60%`) and `pos+rgb` speed 8 (`-0.86%`) sit
+     inside or at the edge of the control's spread, and the control covers
+     speeds 0 and 5 only:
+     - `xyz dim=3` speed 0 / 5 / 8: `-0.60%` (`15.82 -> 15.73 ms`), **`-1.54%`** (`12.31 [12.29..12.32] -> 12.12 [12.08..12.12] ms`), `-1.05%` (`11.92 -> 11.79 ms`).
+     - `pos+rgb dim=6` speed 0 / 5 / 8: **`-2.52%`** (`21.42 [21.34..21.50] -> 20.88 [20.82..20.93] ms`), **`-2.36%`** (`15.89 [15.88..15.92] -> 15.52 [15.47..15.57] ms`), `-0.86%` (`15.08 -> 14.95 ms`).
+     - `lidar dim=4` speed 0 / 5 / 8: **`-2.95% / -3.94% / -2.63%`**; `rgbd dim=4` (`a=0 / a=ff`) speed 5: **`-2.52% / -2.69%`**, speed 8: **`-1.53% / -1.67%`**; `lidar dim=5` speed 0 / 5: `-1.61% / -1.64%`; `raw kdtree`: `-0.8%..-1.8%`.
 2. **Landed — 64-bit window in `MeshEdgebreakerDecoder::decode_symbol_stream`:**
    added `DecoderBuffer::bit_stream_slice()` and replaced per-symbol
    `decode_least_significant_bits32(1)` / `(2)` calls with a local 64-bit
