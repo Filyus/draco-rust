@@ -22,8 +22,8 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Determine constant-bit partitions in O(1) and short-circuit `cl=6` axis
   scans on early globally constant bits via per-axis bitmasks, specialize
   `PointDVector` and axis counting for `dim = 3..=6` with a single-iterator
-  `partition_fixed_axis`, and keep leaf axis rotation in registers while
-  preserving byte-identical output.
+  `partition_fixed_axis`, and keep leaf bit widths in local stack variables
+  while preserving byte-identical output.
 - **Faster KD-tree bit streams and attribute unpacking.** Buffer
   `DirectBitEncoder` in `u64`, decode `DirectBitDecoder` from a 64-bit
   two-word window, and avoid redundant `point_ids` allocations and per-point
@@ -51,9 +51,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   output in one copy.
 - **Const-dimension KD-tree stack walk (`dim = 3..=6`).** Specialize
   `DynamicIntegerPointsKdTreeEncoder` and `DynamicIntegerPointsKdTreeDecoder`
-  with inline `[u32; DIM]` frames and register-resident right-child
-  continuation, removing `SplitUndo` unwinding and dynamic row slicing for
-  3-to-6-dimensional clouds.
+  with fixed-size `[u32; DIM]` stack frames and in-place right-child
+  continuation, avoiding undo-log unwinding and dynamic row slicing for
+  3-to-6-dimensional clouds (with lower instruction counts and faster decoding,
+  while `speed = 0` encoding stays slightly sensitive to the larger binary
+  layout).
 
 ### Changed
 
