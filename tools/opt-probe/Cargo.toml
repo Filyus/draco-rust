@@ -1,0 +1,15 @@
+[package]
+name = "opt-probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+draco-core = { path = "../../crates/draco-core" }
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+debug = "line-tables-only"
