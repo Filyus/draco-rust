@@ -108,9 +108,11 @@ impl DirectBitDecoder {
     /// `start_axis`, when their total width `total_bits` fits in `1..=32` bits,
     /// from a single 64-bit window lookup.
     ///
-    /// `total_bits` must be the sum of `nbits`, which the caller has already
-    /// computed to choose this path. With that sum at most 32, every field is
-    /// too, so the fields need no check of their own.
+    /// `total_bits` must equal `nbits.iter().sum::<u32>()`. Callers
+    /// (`DynamicIntegerPointsKdTreeDecoder::decode_leaf_fixed`) compute each
+    /// `nbits[j] = bit_length - levels[j]` with `bit_length <= 32` and sum them
+    /// before taking this path only when `total_bits <= 32`, which guarantees
+    /// every `nbits[j] <= 32` without per-field runtime checks.
     #[inline]
     pub(crate) fn decode_rotated_bits_32<const DIM: usize>(
         &mut self,

@@ -147,6 +147,10 @@ impl<'a> AnsDecoder<'a> {
     #[inline(always)]
     pub fn read_normalize(&mut self) {
         if self.state < self.l_base {
+            // `read_init` establishes `buf_offset <= buf.len()` and this loop
+            // only decrements it via `checked_sub(1)`. Clamping with `.min` is
+            // a no-op under that invariant and lets LLVM prove `offset < buf.len()`
+            // to elide the bounds check on `self.buf[offset]`.
             let mut offset = self.buf_offset.min(self.buf.len());
             while self.state < self.l_base {
                 let Some(next) = offset.checked_sub(1) else {

@@ -1015,8 +1015,10 @@ fn decode_tagged_symbols(
     }
 
     // Read raw values directly from the remaining bytes with a local 64-bit
-    // unaligned window (one predictable bounds check per symbol, zero
-    // data-dependent refill branches, and `mask` hoisted per chunk).
+    // little-endian window. `bit_shift` is in `0..=7` and `len` is validated in
+    // `1..=32` above, so `bit_shift + len <= 39 <= 64`: whenever at least 8
+    // bytes remain from `byte_offset`, the entire value fits inside the `u64`
+    // window without overflow.
     let data = in_buffer.remaining_data();
     let mut bit_offset = 0usize;
     let num_chunks = num_values / num_components;
@@ -1365,10 +1367,8 @@ mod roundtrip_tests {
 
     /// A symbol whose top bit is set forces the tagged scheme's per-chunk
     /// bit length to 32 (`max_value_bit_length` past 18 always selects
-    /// TAGGED). `DecoderBuffer::decode_least_significant_bits32_fast` used to
-    /// compute `1u32 << nbits` for that width, which panics in a debug build
-    /// and silently returns 0 in release; this is unrelated to quantization
-    /// bit counts and reproduces the same way with no attribute involved.
+    /// TAGGED). Exercises the full-width `len == 32` shift and mask boundary
+    /// directly without an attribute wrapper.
     #[test]
     fn tagged_scheme_round_trips_a_full_width_symbol() {
         let symbols = [u32::MAX];
