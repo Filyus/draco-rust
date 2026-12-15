@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-134 rounds: 91 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
+135 rounds: 92 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -174,6 +174,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Bitmask Block Partition, Direct Fixed Partition Call, And Branchless Half Delta](#bitmask-block-partition-direct-fixed-partition-call-and-branchless-half-delta) | landed | `cg-rgbd/xyz/rgb6 5 -6.9–7.9% Ir; paired 4+4 enc -2.0–4.4% on xyz/lidar5/pos+rgb and rgbd speed 8, rgbd speed 0/5 and lidar4 within ±0.8%; raw kdtree -1.2–5.0% (dec ctrl -0.8..+0.9%)` |
 | [Branchless DirectBitEncoder::encode_bit And 64-Bit EdgeBreaker Symbol Window](#branchless-directbitencoderencode_bit-and-64-bit-edgebreaker-symbol-window) | landed | `branchless encode_bit: paired 4+4 enc -1.5–3.9% at speed 5 on every cloud, xyz -1.54% and pos+rgb -2.36% despite +0.35%/+0.83% Ir; 64b decode_symbol_stream -0.29–0.36% Ir; symmetric seam rejected (+3.96M Ir)` |
 | [KD-Tree Node-Size Histogram, Single-Pass Mask/Bits Scan, And Rejected Partition Variants](#kd-tree-node-size-histogram-single-pass-maskbits-scan-and-rejected-partition-variants) | landed | `single-pass OR/AND + bit_length: -0.30–0.77M Ir on rgbd/rgb6 but +0.14M on xyz, one fewer 3.2–4.8 MB scan, Callgrind only; dim 7–8 encode ~1.9x dim 6 (generic walk); known_split, LARGE_NODE = 64 and 16..127 branchless partition rejected` |
+| [MSB-First rANS Bit Encoder, 2-Way Lockstep FoldedBit32, And Precomputed KD-Tree Leaf Decode](#msb-first-rans-bit-encoder-2-way-lockstep-foldedbit32-and-precomputed-kd-tree-leaf-decode) | landed | `paired 4+4 enc -0.2–4.4% on every cloud and raw kdtree; dec -4.4–6.3% lidar4, -0.1–7.4% raw kdtree, but rgbd speed 8 +0.7/+1.7% (not investigated); cg-rgbd-dec -5.35M Ir (-4.93%), cg-rgb6 -4.73M Ir (-2.40%)` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -7557,3 +7558,97 @@ nodes) and `cl <= 5` never counts axes.
 
 Verdict: **landed** (single-pass `encode_points_auto_bits` kept; `known_split`,
 `LARGE_NODE = 64`, and 2-pass `16..127` partition rejected).
+
+## MSB-First rANS Bit Encoder, 2-Way Lockstep FoldedBit32, And Precomputed KD-Tree Leaf Decode
+
+2026-12-15, WSL Callgrind (`--branch-sim=yes`, `opt-probe` release LTO, one
+codegen unit) and Windows CPU-0 (`rustc 1.100.0`). Safe Rust
+(`unsafe_code = "forbid"` in `draco-core`). Measured over `4ca59bf7`.
+
+### Changes landed
+
+1. **MSB-first `RAnsBitEncoder` + `u32::reverse_bits()`:** replaced the
+   LSB-first `u32` accumulator and per-bit `one_count` field in
+   `RAnsBitEncoder` (`crates/draco-core/src/rans_bit_encoder.rs`) with an
+   MSB-first `u64` accumulator (`local_bits = (local_bits << 1) | bit`).
+   `encode_least_significant_bits32` no longer reverses bits, `one_count` is
+   summed via `count_ones()` once in `prepare_encoding` instead of on every
+   bit, and `bit_utils::reverse_bits32` delegates to `u32::reverse_bits`.
+   Measured alone (`4B1`): `cg-rgbd 5` `-5.47M Ir` (`-2.45%`), `cg-xyz 5`
+   `-3.16M Ir` (`-2.01%`), `cg-rgb6 5` `-3.50M Ir` (`-1.78%`).
+2. **2-way lockstep `FoldedBit32Encoder::end_encoding`:** added
+   `RAnsBitEncoder::end_encoding_pair_with_scratch` so `FoldedBit32Encoder`
+   encodes consecutive pairs of independent bit-plane streams in lockstep,
+   overlapping two serial `RabsStep::write` dependency chains on out-of-order
+   ALUs before emitting both streams in exact `(a, b)` order. Under
+   `std::alloc::System`, `rgbd 200k enc` increases by `+1` allocation
+   (`157 -> 158`) and `+33 KiB` transient scratch with identical peak
+   (`5,890,264 B`) and live (`1,391,948 B`) bytes.
+3. **Branchless precomputed leaf decode (`DirectBitDecoder::decode_leaf_rotated_32`):**
+   precomputes `(shifts, masks)` once per leaf without `if nb != 0` branches
+   (`top -= nb; shifts[j] = top & 63; masks[j] = ((1u64 << nb) - 1) as u32`)
+   and keeps `(pos, num_used_bits)` in local variables across the leaf's points.
+   On `cg-rgbd-dec 5`, branchless `decode_rotated_bits_32` alone cut `-1.10M Ir`
+   and `-590k Bc` (`108.32M -> 107.22M`), while precomputed shifts/masks +
+   local cursor cut `-5.27M Ir` (`108.32M -> 103.04M`, `-4.87%`) and `-590k Bc`.
+4. **Crate-internal checked-width helper (`DirectBitEncoder::encode_bits_valid_width`):**
+   preserves `assert!(nbits > 0 && nbits <= 32)` on all public
+   `encode_least_significant_bits32` APIs while letting `encode_leaf_fixed`
+   (which already guards `nb != 0` and `bit_length <= 32`) call a
+   `debug_assert!`-guarded internal helper. Cuts `cg-rgb6 5` by `-2.07M Ir` and
+   `-841k Bc` (`194.50M -> 192.43M`).
+
+### Diagnostics and rejected variants
+
+- **`rabs_desc_read_p1` branchless codegen (verified via `objdump -d`):**
+  LLVM already emits branchless `cmp` + `cmovae` + `setb` + `lea` in
+  `DynamicIntegerPointsKdTreeDecoder::decode_number` and elides the slice
+  bounds check in `read_normalize`. No change needed.
+- **4-way lockstep `FoldedBit32Encoder::end_encoding` (rejected):** paired 4+4
+  Windows CPU-0 clocks (`2-way` vs `4-way`) showed 4-way is slower on every
+  `cl=5/6` cloud by `+1.0%` to `+3.1%` (`rgbd speed 5` `+3.13% / +2.82%`,
+  `lidar5` `+2.28%`, `pos+rgb` `+1.89%`) due to register spilling across four
+  concurrent `AnsCoder` states. Reverted to 2-way.
+- **`#[inline]` A/B on bit coders (diagnostic):** removing `#[inline]` from
+  `DirectBitEncoder`, `DirectBitDecoder`, `FoldedBit32*`, and `RAnsBitEncoder`
+  left encode Callgrind Ir identical (intra-crate inlining) but regressed
+  `cg-rgbd-dec 5` by `+4.41M Ir` (`103.04M -> 107.45M`, `+4.28%`) because
+  `decode_leaf_rotated_32` stopped inlining into `decode_leaf_fixed`. Kept
+  `#[inline]`.
+
+### Callgrind (`--branch-sim=yes`, 200k points / Bunny, `4ca59bf7` → final)
+
+| Case | `4ca59bf7` (`Ir / Bc / Bcm`) | Final (`Ir / Bc / Bcm`) | Delta (`Ir`) |
+| --- | ---: | ---: | ---: |
+| `cg-rgbd 5` | `223.26M / 35.84M / 2,812,685` | `219.00M / 34.29M / 2,804,258` | `-4.26M (-1.91%)` |
+| `cg-rgbd-dec 5` | `108.39M / 11.99M / 1,034,369` | `103.04M / 11.33M / 1,070,289` | `-5.35M (-4.93%)` |
+| `cg-xyz 5` | `157.05M / 26.27M / 2,091,224` | `154.56M / 25.25M / 2,086,532` | `-2.49M (-1.59%)` |
+| `cg-rgb6 5` | `197.16M / 32.63M / 2,255,005` | `192.43M / 30.47M / 2,253,866` | `-4.73M (-2.40%)` |
+| `cg-bunny-enc 5` (ctrl) | `135.27M / 30.30M / 874,566` | `135.27M / 30.30M / 874,532` | `0.00%` |
+| `cg-bunny-dec 5` (ctrl) | `20.81M / 3.85M / 81,194` | `20.81M / 3.85M / 81,212` | `0.00%` |
+
+### Paired 4+4 Windows CPU-0 Timings (`BCCBBCCB`, `4ca59bf7` → final)
+
+All 18/18 FNV-1a hashes matched; `bunny speed=10` served as the untouched
+control (`+0.00%` enc / `+0.00%` dec).
+
+| Case (`200k` points) | Enc base → cand (ms) | Enc % | Dec base → cand (ms) | Dec % |
+| --- | ---: | ---: | ---: | ---: |
+| `xyz dim=3` speed 0 / 5 / 8 | `15.57→15.29` / `12.17→11.66` / `11.92→11.39` | `-1.83 / -4.19 / -4.40%` | `6.05→6.03` / `6.06→6.12` / `6.02→5.97` | `-0.41 / +0.99 / -0.75%` |
+| `lidar dim=4` speed 0 / 5 / 8 | `15.30→15.23` / `11.73→11.66` / `11.59→11.45` | `-0.52 / -0.64 / -1.17%` | `5.88→5.62` / `5.17→4.84` / `5.03→4.75` | `-4.59 / -6.29 / -5.47%` |
+| `rgbd dim=4` (`a=0`) speed 0 / 5 / 8 | `20.31→20.23` / `18.97→18.34` / `18.19→17.54` | `-0.44 / -3.32 / -3.57%` | `7.97→7.95` / `8.55→8.52` / `8.29→8.43` | `-0.31 / -0.35 / +1.69%` |
+| `rgbd dim=4` (`a=ff`) speed 0 / 5 / 8 | `21.89→21.74` / `18.94→18.43` / `18.19→17.55` | `-0.69 / -2.67 / -3.52%` | `7.99→7.97` / `8.61→8.50` / `8.31→8.37` | `-0.25 / -1.16 / +0.72%` |
+| `lidar dim=5` speed 0 / 5 / 8 | `16.71→16.69` / `13.65→13.51` / `13.52→13.20` | `-0.18 / -1.03 / -2.33%` | `7.15→6.78` / `6.75→6.62` / `6.50→6.42` | `-5.24 / -1.85 / -1.15%` |
+| `pos+rgb dim=6` speed 0 / 5 / 8 | `20.86→20.34` / `15.64→14.97` / `15.09→14.45` | `-2.52 / -4.22 / -4.21%` | `9.62→9.20` / `8.88→8.82` / `8.59→8.56` | `-4.42 / -0.62 / -0.23%` |
+| `raw kdtree` `cl=6` `dim=3..6` | `11.80..14.83 → 11.64..14.38` | `-0.33..-3.07%` | `4.04..6.12 → 3.93..5.96` | `-0.09..-2.72%` |
+| `raw kdtree` `cl=5` `dim=3..6` | `10.99..12.48 → 10.79..12.02` | `-0.73..-3.65%` | `3.90..5.79 → 3.82..5.76` | `-0.10..-2.14%` |
+| `raw kdtree` `cl=2` `dim=3..6` | `11.04..12.43 → 10.70..12.00` | `-1.28..-3.46%` | `3.94..5.71 → 3.65..5.64` | `-0.29..-7.36%` |
+| `bunny` speed `0 / 4 / 5 / 8 / 10` | `26.93..2.01 → 26.53..2.01` | `-1.49..-2.20% / +0.00%` | `10.24..1.12 → 10.11..1.12` | `-4.31..+0.00%` |
+
+Bunny decode, which this round does not touch, moved by up to `-4.31%`, so the
+run does not establish a single-case delta below about 4% on its own; the
+consistent sign across clouds and speeds is what carries the encode result.
+`rgbd` speed 8 decode went the other way (`+0.72% / +1.69%`) on a path this
+round does change, and was not investigated.
+
+Verdict: **landed**.

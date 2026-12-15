@@ -42,6 +42,15 @@ impl DirectBitEncoder {
     #[inline]
     pub fn encode_least_significant_bits32(&mut self, nbits: u32, value: u32) {
         assert!(nbits > 0 && nbits <= 32);
+        self.encode_bits_valid_width(nbits, value);
+    }
+
+    /// Same as [`Self::encode_least_significant_bits32`] for crate-internal
+    /// callers (`DynamicIntegerPointsKdTreeEncoder::encode_leaf_fixed`) that
+    /// have already validated `1 <= nbits <= bit_length <= 32`.
+    #[inline]
+    pub(crate) fn encode_bits_valid_width(&mut self, nbits: u32, value: u32) {
+        debug_assert!(nbits > 0 && nbits <= 32);
 
         // Shifting left by `64 - nbits` discards bits above `nbits` past bit 63,
         // and shifting right by `num_local_bits` places the payload immediately
