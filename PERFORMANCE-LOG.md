@@ -6474,7 +6474,7 @@ Two changes across `crates/draco-core/src/direct_bit_encoder.rs` and
    `local_bits: u64` eliminates the `nbits <= remaining` word-crossing branch
    in `encode_least_significant_bits32` while preserving MSB-first bit masking.
 2. **Identity mapping in `KdTreeAttributesEncoder`.** Skips allocating
-   `point_ids` (`800 KiB` at 200k points) in
+   `point_ids` (`781.3 KiB` at 200k points) in
    `transform_attributes_to_portable_format` when an attribute is
    identity-mapped (also unlocking `AttributeQuantizationTransform`'s
    3-component fast path), and adds a direct `as_chunks::<4>` copy when one
@@ -6697,7 +6697,7 @@ Changes across `crates/draco-core/src/attribute_quantization_transform.rs`,
    `Quantizer::quantize_float` and specialized `as_chunks::<12>()` paths for
    dense identity 3-component attributes.
 2. **Dense-identity integer packing and branchless `num_bits`.** Packed dense
-   identity `Uint8`, `Uint16`, and strided `Uint32` attributes in
+   identity `Uint8`, `Uint16`, and `Uint32` attributes in
    `transform_attributes_to_portable_format` directly from slice chunks
    without `mapped_index` or `read_as_u32`, and replaced the per-element
    branching `leading_zeros` loop for `num_bits` with an auto-vectorizable
@@ -6720,8 +6720,9 @@ drops `40,752,282 -> 29,220,820` Ir (`-11.53M` Ir) and `encode_attributes` drops
 quantization, packing, and tree encoding from `325,094,905` to `285,863,293` Ir
 (`-39.23M` Ir, `-12.1%`).
 
-Two shapes in this code carry the speed (2026-12-14, same machine and probe,
-byte-identical output). The three-component branch of `transform_strided_u32`
+Follow-up note (2026-12-14, same machine and probe, byte-identical output):
+two shapes in this code carry the speed. The three-component branch of
+`transform_strided_u32`
 slices its destination as `offset..offset + 3`: with a runtime end,
 `copy_from_slice` no longer sees a constant length, and the transform stage
 measured `0.96 -> 1.75 ms` on every cloud carrying positions. The dense packing
@@ -7140,7 +7141,8 @@ Two local reader designs were compared under Callgrind `--branch-sim=yes` on
 | 32-bit-refill `bit_buf` (`if bit_count < len`) | `20,363,031` (`-5.4%`) | `3,869,580` | `126,661` |
 | **8-byte unaligned window (`first_chunk::<8>()`)** | `20,811,466` (`-3.4%`) | `3,845,067` | `81,232` |
 
-The 32-bit-refill `bit_buf` cut more instructions (`-1.17M` Ir) but its
+The 32-bit-refill `bit_buf` (not kept on a branch; rejected on Callgrind `Bcm`
+without a paired wall-clock run) cut more instructions (`-1.17M` Ir) but its
 data-dependent `if bit_count < len` refill test mispredicts more than the code
 it replaces (`+10,635` `Bcm` over `644ca4c7`, `+45,429` over the window). The
 8-byte unaligned window has no such test: against `644ca4c7` it cuts `-0.72M`
@@ -7168,7 +7170,7 @@ mispredicted) on `front_item[AXIS] >= value` / `back_item[AXIS] < value`.
 Across the **whole `samply-rgbd` process**, baseline `4d0ef20f` ran at `1.873`
 IPC with `8.475` mispredicts PTI (`4.83%` of all process branches).
 
-### Rejected variants (`probe/r129-rejected-partition-variants`)
+### Rejected variants (`probe/r129-rejected-partition-variants`, local branch tip `31a16190`)
 
 1. **Unconditional inline block partition (`cb62aaa9` on probe branch):**
    `BLOCK = 32` gated only by `pts.len() >= 128` inside `partition_fixed_axis`.
@@ -7255,8 +7257,9 @@ Callgrind `cg-lidar` rows are the `dim=5` cloud, so the case was re-measured on
 its own (`cg-lidar4`, `time-lidar4`), against `4d0ef20f` (A), the final code
 (B) and the final code with the block path disabled (`transitions < 100`, C):
 the dispatch and the 8+8 probe stay, every large node takes the scalar scan.
-C and the path counters below are on `probe/r129-lidar4-no-block-path` and
-`probe/r129-lidar4-path-counters`.
+C and the path counters below are on local branches
+`probe/r129-lidar4-no-block-path` (`e6532bcf`) and
+`probe/r129-lidar4-path-counters` (`b10b4e52`).
 
 | `lidar dim=4` speed 5 | A | C | B |
 | --- | ---: | ---: | ---: |
