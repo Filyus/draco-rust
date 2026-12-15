@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-132 rounds: 89 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
+133 rounds: 90 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -172,6 +172,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Hot-Path Rule Deduplication And 3-Component Dequantization](#hot-path-rule-deduplication-and-3-component-dequantization) | landed | `cg-rgbd-dec 5 -7.00M Ir (-6.07%, -1.0M Bc); cg-rgbd 5 -0.84M Ir (-0.35%); shared ReciprocalStep, read_le_bits64, peek_window_64, leaf_widths, bit_is_constant` |
 | [Bit-Coder Reserve Sizing And Seam Order Hoist](#bit-coder-reserve-sizing-and-seam-order-hoist) | landed | `RAnsBitEncoder entropy-sized scratch reuse (1.19 MiB -> 45.0 KiB reserved for 10M bits at zero_prob 255), DirectBitDecoder::end_decoding frees buffer, connectivity_corner_order hoisted out of attribute loop; Ir neutral (+0.00–0.06%)` |
 | [Bitmask Block Partition, Direct Fixed Partition Call, And Branchless Half Delta](#bitmask-block-partition-direct-fixed-partition-call-and-branchless-half-delta) | landed | `cg-rgbd 5 -17.54M Ir (-7.21%, -87.6k Bcm), cg-xyz 5 -13.50M Ir (-7.94%), cg-rgb6 5 -14.52M Ir (-6.89%); paired wall-clock rgbd/rgb6 -1.3–3.4%, raw kdtree up to -7.0%` |
+| [Branchless DirectBitEncoder::encode_bit And 64-Bit EdgeBreaker Symbol Window](#branchless-directbitencoderencode_bit-and-64-bit-edgebreaker-symbol-window) | landed | `DirectBitEncoder::encode_bit branchless: cg-rgbd 5 -2.08M Ir (-130.7k Bcm), cg-xyz 5 -215.0k Bcm but +0.35% Ir, cg-rgb6 5 -101.0k Bcm but +0.83% Ir; 64-bit window in decode_symbol_stream -0.29–0.36% Ir on standard-traversal EdgeBreaker files; symmetric seam double-check rejected (+3.96M Ir on Bunny)` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -7421,3 +7422,44 @@ to a commit, so read them as `±2%`; the Callgrind table above is what the
 round rests on.
 
 Verdict: **landed**.
+
+## Branchless DirectBitEncoder::encode_bit And 64-Bit EdgeBreaker Symbol Window
+
+2026-12-15, WSL Callgrind (`--branch-sim=yes`, `opt-probe` release LTO, one
+codegen unit). Safe Rust (`unsafe_code = "forbid"` in `draco-core`). Measured
+over `af5c9f2d`.
+
+Tested three remaining bit-coder / EdgeBreaker speed ideas:
+1. **Landed — branchless `DirectBitEncoder::encode_bit`:** replaced
+   `if bit { self.local_bits |= 1u64 << (63 - self.num_local_bits); }` with
+   `self.local_bits |= u64::from(bit) << (63 - self.num_local_bits);`.
+   - `cg-rgbd 5`: `225.79M -> 223.71M Ir` (`-2.08M Ir` / `-0.92%`),
+     `Bcm` `2,957,207 -> 2,826,458` (`-130,749` / `-4.4%`).
+   - `cg-xyz 5`: `Bcm` `2,312,075 -> 2,097,047` (`-215,028` / `-9.3%`),
+     `Bc` `-255.7k`, but `Ir` `156.42M -> 156.98M` (`+0.55M` / `+0.35%`).
+   - `cg-rgb6 5`: `Bcm` `2,369,532 -> 2,268,528` (`-101,004` / `-4.3%`),
+     `Bc` `-308.8k`, but `Ir` `196.33M -> 197.96M` (`+1.63M` / `+0.83%`).
+   - So on two of the three clouds it trades instructions for mispredicts.
+     At roughly 15 cycles a mispredict the trade favours it, but no clock
+     run has checked that, so treat `xyz` and `rgb6` as unproven.
+2. **Landed — 64-bit window in `MeshEdgebreakerDecoder::decode_symbol_stream`:**
+   added `DecoderBuffer::bit_stream_slice()` and replaced per-symbol
+   `decode_least_significant_bits32(1)` / `(2)` calls with a local 64-bit
+   window reading `raw & 1` / `raw & 7` directly for standard-traversal
+   EdgeBreaker bitstreams. `cg-bunny-dec` cannot see this: its
+   `bunny_cpp_standard.drc` is a sequential mesh (method 0), and its Ir is
+   identical to the instruction with and without the change. Measured
+   instead with a file-decode probe (`probe_decode_mesh` on a whole file,
+   this commit with only `mesh_edgebreaker_decoder.rs` taken from `af5c9f2d`
+   as the base): `lamp_cpp_std.drc` `27.98M -> 27.90M Ir` (`-80.4k`,
+   `-0.29%`), `bunny_gltf.drc` `124.90M -> 124.45M Ir` (`-453k`, `-0.36%`),
+   `Bcm` within `+3`/`+76` of base; `bunny_cpp.drc` (valence traversal, which
+   reads symbols elsewhere) is unchanged. Small, but on the instruction count
+   only, with no clock run.
+3. **Rejected — symmetric per-corner seam marking in
+   `EdgebreakerAttributeConnectivity::build`:** removing `if opp_idx < c_idx`
+   and evaluating both sides of every interior edge saved `-36.8k Bcm` on
+   `cg-bunny-enc 5` (`874.6k -> 837.7k`) at a cost of `+3.96M Ir` (`136.67M ->
+   140.63M`, `+2.9%`) and `+624k Bc`. Reverted.
+
+Verdict: **landed** (items 1–2 kept, item 3 rejected).
