@@ -409,12 +409,19 @@ impl DynamicIntegerPointsKdTreeEncoder {
             .all(|&mask| (mask & high_bits_mask) == 0);
     }
 
+    /// Encodes `points`, whose coordinates fit in `bit_length` bits.
+    ///
+    /// # Panics
+    ///
+    /// If `bit_length` is over 32, which no `u32` coordinate needs and the
+    /// decoder rejects.
     pub fn encode_points(
         &mut self,
         points: &mut PointDVector,
         bit_length: u32,
         buffer: &mut EncoderBuffer,
     ) {
+        assert!(bit_length <= 32, "bit_length {bit_length} is over 32");
         self.bit_length = bit_length;
         buffer.encode_u32(self.bit_length);
         buffer.encode_u32(points.num_points() as u32);
@@ -608,15 +615,18 @@ impl DynamicIntegerPointsKdTreeEncoder {
             .encode_least_significant_bits32(nbits, value);
     }
 
+    /// Kept out of line: inlining it into `encode_walk_fixed`, its only
+    /// caller, grows the walk's per-node path for a body that runs once per
+    /// leaf.
+    #[inline(never)]
     fn encode_leaf_fixed<const DIM: usize>(
         &mut self,
         points: &PointDVector,
         begin: usize,
         end: usize,
         axis_start: usize,
-        levels: &[u32],
+        levels: &[u32; DIM],
     ) {
-        let levels: &[u32; DIM] = levels[..DIM].try_into().unwrap();
         let mut nbits = [0u32; DIM];
         let mut total_bits = 0u32;
         for j in 0..DIM {
@@ -659,14 +669,143 @@ impl DynamicIntegerPointsKdTreeEncoder {
     }
 
     fn encode_internal(&mut self, points: &mut PointDVector) {
-        // The row and the log live on `self` so their allocations outlast one
-        // call, and are taken out for the walk so the coders can borrow
-        // `self` while the row is read.
-        let mut row = std::mem::take(&mut self.row);
-        let mut undo = std::mem::take(&mut self.undo);
-        self.encode_walk(points, &mut row, &mut undo);
-        self.row = row;
-        self.undo = undo;
+        with_fixed_dim!(
+            self.dimension,
+            |D| self.encode_walk_fixed::<D>(points),
+            _ => {
+                // The row and the log live on `self` so their allocations outlast
+                // one call, and are taken out for the walk so the coders can borrow
+                // `self` while the row is read.
+                let mut row = std::mem::take(&mut self.row);
+                let mut undo = std::mem::take(&mut self.undo);
+                self.encode_walk(points, &mut row, &mut undo);
+                self.row = row;
+                self.undo = undo;
+            }
+        );
+    }
+
+    fn encode_walk_fixed<const DIM: usize>(&mut self, points: &mut PointDVector) {
+        #[derive(Clone, Copy)]
+        struct FixedFrame<const DIM: usize> {
+            begin: usize,
+            end: usize,
+            last_axis: u32,
+            base: [u32; DIM],
+            levels: [u32; DIM],
+        }
+
+        // A frame is pushed only for a split with two halves, and the frames on
+        // the stack lie at increasing depths of one path, so there are never
+        // more than the tree is deep, `DIM * bit_length`. Each also holds a
+        // point of its own that no other frame and the current node hold, so
+        // there are never more than `num_points - 1` either.
+        let max_frames =
+            (DIM * self.bit_length as usize).min(points.num_points().saturating_sub(1));
+        let mut stack: Vec<FixedFrame<DIM>> = Vec::with_capacity(max_frames);
+        let mut cur = FixedFrame {
+            begin: 0,
+            end: points.num_points(),
+            last_axis: 0,
+            base: [0; DIM],
+            levels: [0; DIM],
+        };
+
+        loop {
+            let axis = if self.compression_level != 6 {
+                increment_mod(cur.last_axis, DIM as u32)
+            } else {
+                self.get_and_encode_axis(
+                    points,
+                    cur.begin,
+                    cur.end,
+                    &cur.base,
+                    &cur.levels,
+                    cur.last_axis,
+                )
+            };
+            let axis_index = axis as usize;
+            let level = cur.levels[axis_index];
+            let num_remaining_points = (cur.end - cur.begin) as u32;
+
+            if (self.bit_length - level) == 0 {
+                let Some(next) = stack.pop() else {
+                    break;
+                };
+                cur = next;
+                continue;
+            }
+
+            if num_remaining_points <= 2 {
+                self.encode_leaf_fixed::<DIM>(points, cur.begin, cur.end, axis_index, &cur.levels);
+                let Some(next) = stack.pop() else {
+                    break;
+                };
+                cur = next;
+                continue;
+            }
+
+            let num_remaining_bits = self.bit_length - level;
+            let modifier = 1u32 << (num_remaining_bits - 1);
+            let new_base_axis_value = cur.base[axis_index] + modifier;
+
+            let split = if self.all_fit_in_bit_length && (self.axis_or[axis_index] & modifier) == 0
+            {
+                cur.end
+            } else if self.all_fit_in_bit_length && (self.axis_and[axis_index] & modifier) != 0 {
+                cur.begin
+            } else {
+                points.partition(cur.begin, cur.end, axis_index, new_base_axis_value)
+            };
+
+            let required_bits = most_significant_bit(num_remaining_points);
+            let first_half = (split - cur.begin) as u32;
+            let second_half = (cur.end - split) as u32;
+            let left = first_half < second_half;
+
+            if first_half != second_half {
+                self.half_encoder.encode_bit(left);
+            }
+
+            if left {
+                self.encode_number(required_bits, num_remaining_points / 2 - first_half);
+            } else {
+                self.encode_number(required_bits, num_remaining_points / 2 - second_half);
+            }
+
+            let mut child_levels = cur.levels;
+            child_levels[axis_index] += 1;
+
+            if split != cur.begin {
+                if split != cur.end {
+                    stack.push(FixedFrame {
+                        begin: cur.begin,
+                        end: split,
+                        last_axis: axis,
+                        base: cur.base,
+                        levels: child_levels,
+                    });
+                    cur.begin = split;
+                    cur.last_axis = axis;
+                    cur.levels = child_levels;
+                    cur.base[axis_index] = new_base_axis_value;
+                } else {
+                    cur.end = split;
+                    cur.last_axis = axis;
+                    cur.levels = child_levels;
+                }
+            } else if split != cur.end {
+                cur.begin = split;
+                cur.last_axis = axis;
+                cur.levels = child_levels;
+                cur.base[axis_index] = new_base_axis_value;
+            } else {
+                let Some(next) = stack.pop() else {
+                    break;
+                };
+                cur = next;
+            }
+        }
     }
 
     /// Walks the tree depth first on one row, as the decoder's `decode_walk`
@@ -739,21 +878,13 @@ impl DynamicIntegerPointsKdTreeEncoder {
 
             if num_remaining_points <= 2 {
                 let axis_start = axis as usize;
-                match dimension {
-                    3 => self.encode_leaf_fixed::<3>(points, begin, end, axis_start, levels),
-                    4 => self.encode_leaf_fixed::<4>(points, begin, end, axis_start, levels),
-                    5 => self.encode_leaf_fixed::<5>(points, begin, end, axis_start, levels),
-                    6 => self.encode_leaf_fixed::<6>(points, begin, end, axis_start, levels),
-                    _ => {
-                        for p in begin..end {
-                            let point = points.point(p);
-                            for axis_j in (axis_start..dimension).chain(0..axis_start) {
-                                let num_bits = self.bit_length - levels[axis_j];
-                                if num_bits != 0 {
-                                    self.remaining_bits_encoder
-                                        .encode_least_significant_bits32(num_bits, point[axis_j]);
-                                }
-                            }
+                for p in begin..end {
+                    let point = points.point(p);
+                    for axis_j in (axis_start..dimension).chain(0..axis_start) {
+                        let num_bits = self.bit_length - levels[axis_j];
+                        if num_bits != 0 {
+                            self.remaining_bits_encoder
+                                .encode_least_significant_bits32(num_bits, point[axis_j]);
                         }
                     }
                 }
@@ -1022,12 +1153,10 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
         &mut self,
         num_remaining_points: u32,
         axis: usize,
-        base: &[u32],
-        levels: &[u32],
+        base: &[u32; DIM],
+        levels: &[u32; DIM],
         out: &mut Vec<u32>,
     ) -> bool {
-        let base: &[u32; DIM] = base.try_into().unwrap();
-        let levels: &[u32; DIM] = levels.try_into().unwrap();
         let mut nbits = [0u32; DIM];
         let mut total_bits = 0u32;
         for j in 0..DIM {
@@ -1082,15 +1211,164 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
     }
 
     fn decode_internal(&mut self, num_points: u32, out: &mut Vec<u32>) -> bool {
-        // The row and its undo log move out of `self` for the duration of the
-        // walk so the node's base and levels can be read in place while the
-        // decoders take `&mut self`.
-        let mut row = std::mem::take(&mut self.row);
-        let mut undo = std::mem::take(&mut self.undo);
-        let ok = self.decode_walk(num_points, out, &mut row, &mut undo);
-        self.row = row;
-        self.undo = undo;
-        ok
+        with_fixed_dim!(
+            self.dimension,
+            |D| self.decode_walk_fixed::<D>(num_points, out),
+            _ => {
+                // The row and its undo log move out of `self` for the duration of
+                // the walk so the node's base and levels can be read in place while
+                // the decoders take `&mut self`.
+                let mut row = std::mem::take(&mut self.row);
+                let mut undo = std::mem::take(&mut self.undo);
+                let ok = self.decode_walk(num_points, out, &mut row, &mut undo);
+                self.row = row;
+                self.undo = undo;
+                ok
+            }
+        )
+    }
+
+    fn decode_walk_fixed<const DIM: usize>(&mut self, num_points: u32, out: &mut Vec<u32>) -> bool {
+        #[derive(Clone, Copy)]
+        struct DecodeFixedFrame<const DIM: usize> {
+            num_remaining_points: u32,
+            last_axis: u32,
+            base: [u32; DIM],
+            levels: [u32; DIM],
+        }
+
+        // As in `encode_walk_fixed`, the stack never holds more frames than the
+        // tree is deep, `DIM * bit_length` with `bit_length <= 32` checked, nor
+        // more than `num_points - 1`. The second bound only shrinks the first:
+        // `num_points` comes from the stream.
+        let max_frames =
+            (DIM * self.bit_length as usize).min(num_points.saturating_sub(1) as usize);
+        let mut stack: Vec<DecodeFixedFrame<DIM>> = Vec::with_capacity(max_frames);
+        let mut cur = DecodeFixedFrame {
+            num_remaining_points: num_points,
+            last_axis: 0,
+            base: [0; DIM],
+            levels: [0; DIM],
+        };
+
+        loop {
+            let num_remaining_points = cur.num_remaining_points;
+            if num_remaining_points > num_points {
+                return false;
+            }
+
+            let axis = if self.compression_level != 6 {
+                increment_mod(cur.last_axis, DIM as u32)
+            } else {
+                let Some(axis) = self.get_axis(num_remaining_points, &cur.levels, cur.last_axis)
+                else {
+                    return false;
+                };
+                axis
+            };
+            let axis_idx = axis as usize;
+            if axis_idx >= DIM {
+                return false;
+            }
+
+            let level = cur.levels[axis_idx];
+            if (self.bit_length - level) == 0 {
+                let run_len = num_remaining_points as usize * DIM;
+                let total_len = self.num_points as usize * DIM;
+                if !reserve_constant_run(out, total_len, run_len) {
+                    return false;
+                }
+                for _ in 0..num_remaining_points {
+                    out.extend_from_slice(&cur.base);
+                    self.num_decoded_points += 1;
+                }
+                let Some(next) = stack.pop() else {
+                    break;
+                };
+                cur = next;
+                continue;
+            }
+
+            if num_remaining_points <= 2 {
+                if !self.decode_leaf_fixed::<DIM>(
+                    num_remaining_points,
+                    axis_idx,
+                    &cur.base,
+                    &cur.levels,
+                    out,
+                ) {
+                    return false;
+                }
+                let Some(next) = stack.pop() else {
+                    break;
+                };
+                cur = next;
+                continue;
+            }
+
+            if self.num_decoded_points > self.num_points {
+                return false;
+            }
+
+            let num_remaining_bits = self.bit_length - level;
+            let modifier = 1u32 << (num_remaining_bits - 1);
+
+            let incoming_bits = most_significant_bit(num_remaining_points);
+            let mut number = 0u32;
+            if !self.decode_number(incoming_bits, &mut number) {
+                return false;
+            }
+
+            let mut first_half = num_remaining_points / 2;
+            if first_half < number {
+                return false;
+            }
+            first_half -= number;
+            let mut second_half = num_remaining_points - first_half;
+
+            if first_half != second_half {
+                let Some(keep_order) = self.half_decoder.decode_next_bit() else {
+                    return false;
+                };
+                if !keep_order {
+                    std::mem::swap(&mut first_half, &mut second_half);
+                }
+            }
+
+            let mut child_levels = cur.levels;
+            child_levels[axis_idx] += 1;
+
+            if first_half != 0 {
+                if second_half != 0 {
+                    stack.push(DecodeFixedFrame {
+                        num_remaining_points: first_half,
+                        last_axis: axis,
+                        base: cur.base,
+                        levels: child_levels,
+                    });
+                    cur.num_remaining_points = second_half;
+                    cur.last_axis = axis;
+                    cur.levels = child_levels;
+                    cur.base[axis_idx] += modifier;
+                } else {
+                    cur.num_remaining_points = first_half;
+                    cur.last_axis = axis;
+                    cur.levels = child_levels;
+                }
+            } else if second_half != 0 {
+                cur.num_remaining_points = second_half;
+                cur.last_axis = axis;
+                cur.levels = child_levels;
+                cur.base[axis_idx] += modifier;
+            } else {
+                let Some(next) = stack.pop() else {
+                    break;
+                };
+                cur = next;
+            }
+        }
+
+        true
     }
 
     /// Walks the tree depth first, keeping one row for the node being decoded.
@@ -1211,40 +1489,23 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
             }
 
             if num_remaining_points <= 2 {
-                let ok = match dimension {
-                    3 => self.decode_leaf_fixed::<3>(num_remaining_points, axis, base, levels, out),
-                    4 => self.decode_leaf_fixed::<4>(num_remaining_points, axis, base, levels, out),
-                    5 => self.decode_leaf_fixed::<5>(num_remaining_points, axis, base, levels, out),
-                    6 => self.decode_leaf_fixed::<6>(num_remaining_points, axis, base, levels, out),
-                    _ => {
-                        let mut ok = true;
-                        for _ in 0..num_remaining_points {
-                            let start = out.len();
-                            out.resize(start + dimension, 0);
-                            let p = &mut out[start..];
-                            for axis_j in (axis..dimension).chain(0..axis) {
-                                let num_bits = self.bit_length - levels[axis_j];
-                                let mut value = 0u32;
-                                if num_bits != 0
-                                    && !self
-                                        .remaining_bits_decoder
-                                        .decode_least_significant_bits32(num_bits, &mut value)
-                                {
-                                    ok = false;
-                                    break;
-                                }
-                                p[axis_j] = value | base[axis_j];
-                            }
-                            if !ok {
-                                break;
-                            }
-                            self.num_decoded_points += 1;
+                for _ in 0..num_remaining_points {
+                    let start = out.len();
+                    out.resize(start + dimension, 0);
+                    let p = &mut out[start..];
+                    for axis_j in (axis..dimension).chain(0..axis) {
+                        let num_bits = self.bit_length - levels[axis_j];
+                        let mut value = 0u32;
+                        if num_bits != 0
+                            && !self
+                                .remaining_bits_decoder
+                                .decode_least_significant_bits32(num_bits, &mut value)
+                        {
+                            return false;
                         }
-                        ok
+                        p[axis_j] = value | base[axis_j];
                     }
-                };
-                if !ok {
-                    return false;
+                    self.num_decoded_points += 1;
                 }
                 continue;
             }
@@ -1621,5 +1882,101 @@ mod tests {
         pts.point_mut(2)[0] = 0xFF;
         enc.compute_axis_masks(&pts, 8);
         assert!(enc.all_fit_in_bit_length);
+    }
+
+    #[cfg(all(feature = "encoder", feature = "decoder"))]
+    #[test]
+    fn fixed_walks_match_generic_walks_byte_and_order_for_dim_3_to_6() {
+        for cl in [2u8, 5, 6] {
+            for dim in [3usize, 4, 5, 6] {
+                // Mix distinct LCG points with an equal-point cluster and high-bit-constant axis.
+                let num_points = 71;
+                let mut state = (cl as u64) << 24 | (dim as u64);
+                let mut next = || {
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    ((state >> 32) as u32) & 0x0FFF
+                };
+                let mut pts_fixed = PointDVector::new(num_points, dim);
+                for p in 0..num_points {
+                    let row = pts_fixed.point_mut(p);
+                    if p >= num_points - 4 {
+                        row.fill(0x0ABC_DEF0);
+                    } else {
+                        for (c, v) in row.iter_mut().enumerate() {
+                            *v = if c == dim - 1 {
+                                0x8000_0000 | next()
+                            } else {
+                                next()
+                            };
+                        }
+                    }
+                }
+                let mut pts_generic = pts_fixed.clone();
+
+                // Encode with `encode_points` (dispatches to `encode_walk_fixed` for dim 3..=6).
+                let mut fixed_buf = EncoderBuffer::new();
+                DynamicIntegerPointsKdTreeEncoder::new(cl, dim as u32).encode_points(
+                    &mut pts_fixed,
+                    32,
+                    &mut fixed_buf,
+                );
+
+                // Encode the exact same points directly via generic `encode_walk`.
+                let mut generic_enc = DynamicIntegerPointsKdTreeEncoder::new(cl, dim as u32);
+                let mut generic_buf = EncoderBuffer::new();
+                generic_enc.bit_length = 32;
+                generic_buf.encode_u32(32);
+                generic_buf.encode_u32(num_points as u32);
+                generic_enc.compute_axis_masks(&pts_generic, 32);
+                generic_enc.numbers_encoder.start_encoding();
+                generic_enc.remaining_bits_encoder.start_encoding();
+                generic_enc.axis_encoder.start_encoding();
+                generic_enc.half_encoder.start_encoding();
+                let (mut row, mut undo) = (Vec::new(), Vec::new());
+                generic_enc.encode_walk(&mut pts_generic, &mut row, &mut undo);
+                generic_enc.numbers_encoder.end_encoding(&mut generic_buf);
+                generic_enc
+                    .remaining_bits_encoder
+                    .end_encoding(&mut generic_buf);
+                generic_enc.axis_encoder.end_encoding(&mut generic_buf);
+                generic_enc.half_encoder.end_encoding(&mut generic_buf);
+
+                assert_eq!(
+                    fixed_buf.data(),
+                    generic_buf.data(),
+                    "encoded byte mismatch for cl={cl} dim={dim}"
+                );
+
+                // Compare decoded point vectors in exact traversal order (`decode_walk_fixed` vs `decode_walk`).
+                let mut dec_fixed = DynamicIntegerPointsKdTreeDecoder::new(cl, dim as u32);
+                let mut db_fixed = DecoderBuffer::new(fixed_buf.data());
+                let out_fixed = dec_fixed
+                    .decode_points(&mut db_fixed, num_points as u32)
+                    .unwrap();
+
+                let mut dec_gen = DynamicIntegerPointsKdTreeDecoder::new(cl, dim as u32);
+                let mut db_gen = DecoderBuffer::new(fixed_buf.data());
+                dec_gen.bit_length = db_gen.decode_u32().unwrap();
+                dec_gen.num_points = db_gen.decode_u32().unwrap();
+                assert!(dec_gen.numbers_decoder.start_decoding(&mut db_gen));
+                assert!(dec_gen.remaining_bits_decoder.start_decoding(&mut db_gen));
+                assert!(dec_gen.axis_decoder.start_decoding(&mut db_gen));
+                assert!(dec_gen.half_decoder.start_decoding(&mut db_gen));
+                let mut out_gen = Vec::with_capacity(num_points * dim);
+                let (mut d_row, mut d_undo) = (Vec::new(), Vec::new());
+                assert!(dec_gen.decode_walk(
+                    num_points as u32,
+                    &mut out_gen,
+                    &mut d_row,
+                    &mut d_undo
+                ));
+                assert_eq!(
+                    out_fixed, out_gen,
+                    "decoded traversal order mismatch for cl={cl} dim={dim}"
+                );
+            }
+        }
     }
 }

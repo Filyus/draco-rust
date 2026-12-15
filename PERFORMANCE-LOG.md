@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-120 rounds: 78 landed, 18 diagnostic, 14 null, 8 retracted, 2 rejected.
+121 rounds: 79 landed, 18 diagnostic, 14 null, 8 retracted, 2 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -160,6 +160,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Bulk DirectBitDecoder, Fixed FoldedBit32Decoder, And rANS Normalization](#bulk-directbitdecoder-fixed-foldedbit32decoder-and-rans-normalization) | landed | `-0.6–13.1% KD-tree decode, 206.3M -> 185.7M Ir` |
 | [Direct KD-Tree Float32 Quantization And Dense Attribute Packing](#direct-kd-tree-float32-quantization-and-dense-attribute-packing) | landed | `-5.3–13.5% KD-tree encode wall-clock time, -39.23M Ir` |
 | [Batched KD-Tree Leaf Bit Coding And Bulk DirectBitEncoder Write](#batched-kd-tree-leaf-bit-coding-and-bulk-directbitencoder-write) | landed | `-3.4–11.7% KD-tree decode & encode, -35.19M Ir` |
+| [Const-Dimension KD-Tree Stack Walk](#const-dimension-kd-tree-stack-walk) | landed | `-3.5–12.1% KD-tree decode, 466.3M -> 407.2M Ir (-12.7%)` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6760,5 +6761,53 @@ drop `501,475,148 -> 466,280,240` Ir (`-35.19M` Ir, `-7.0%`): `encode_points`
 drops `255,938,753 -> 242,738,937` Ir (`direct_bit_encoder` `17.04M -> 8.38M`,
 `-50.8%`), and `decode_attributes` drops `185,684,696 -> 163,689,495` Ir
 (`-22.00M` Ir, `-11.8%`).
+
+Verdict: **landed**.
+
+## Const-Dimension KD-Tree Stack Walk
+
+2026-12-14, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
+codegen unit, pinned to logical CPU 0) and Ubuntu WSL Callgrind (`Ir`). Safe
+Rust (`unsafe_code = "forbid"` in `draco-core`). Measured over `7e19d86f`.
+
+Added `encode_walk_fixed<const DIM: usize>` and
+`decode_walk_fixed<const DIM: usize>` (`DIM = 3..=6`) in
+`crates/draco-core/src/dynamic_integer_points_kd_tree.rs`, keeping the generic
+`row` / `SplitUndo` walks for other dimensions:
+
+1. **Inline `[u32; DIM]` frame state (`FixedFrame` / `DecodeFixedFrame`).**
+   For `dim = 3..=6`, tree depth is bounded by `DIM * bit_length <= 192`, so
+   each frame stores `base: [u32; DIM]` and `levels: [u32; DIM]` directly
+   without `SplitUndo` log unwinding, `row.split_at_mut(dimension)` slicing,
+   or per-node bounds checks on `levels[axis]`.
+2. **In-place right-child continuation and constant `DIM` axis step.** Preserves
+   the exact DFS bit-for-bit order by pushing only `first_half` when both
+   children are non-empty and continuing directly with `second_half` in local
+   registers (`0` stack pushes/pops on single-child splits), and compiles
+   `increment_mod(last_axis, DIM as u32)` with constant `DIM`.
+
+200,000-point synthetic clouds (CPU 0 medians; FNV-1a hashes match `7e19d86f` on
+every configuration):
+
+| Case | `7e19d86f` (enc / dec ms) | This commit (enc / dec ms) | Change (enc / dec) |
+| --- | ---: | ---: | ---: |
+| `xyz dim=3` speed 0 / 5 / 8 | `16.85 / 7.61`, `13.40 / 7.39`, `12.54 / 7.10` | `17.90 / 7.04`, `12.98 / 6.73`, `12.28 / 6.24` | `+6.2 / -7.5%`, `-3.1 / -8.9%`, `-2.1 / -12.1%` |
+| `lidar dim=4` speed 0 / 5 / 8 | `17.03 / 7.40`, `12.95 / 6.10`, `12.46 / 5.88` | `17.45 / 6.94`, `12.62 / 5.75`, `12.24 / 5.61` | `+2.5 / -6.2%`, `-2.5 / -5.7%`, `-1.8 / -4.6%` |
+| `rgbd dim=4` (`rgba a=ff`) speed 0 / 5 / 8 | `22.94 / 9.83`, `22.27 / 10.53`, `20.68 / 10.03` | `24.00 / 8.98`, `22.09 / 9.39`, `21.19 / 8.90` | `+4.6 / -8.6%`, `-0.8 / -10.8%`, `+2.5 / -11.3%` |
+| `lidar dim=5` speed 0 / 5 / 8 | `18.44 / 8.55`, `14.86 / 7.71`, `13.99 / 7.57` | `19.48 / 8.21`, `14.83 / 7.44`, `14.17 / 7.18` | `+5.6 / -4.0%`, `-0.2 / -3.5%`, `+1.3 / -5.2%` |
+| `pos+rgb dim=6` speed 0 / 5 / 8 | `22.47 / 10.93`, `17.06 / 10.05`, `16.36 / 9.57` | `23.37 / 10.29`, `16.49 / 9.63`, `15.65 / 9.31` | `+4.0 / -5.9%`, `-3.3 / -4.2%`, `-4.3 / -2.7%` |
+| `raw kdtree dim=3..6` (`14b`) `cl=6` (dec) | `4.79 / 5.46 / 6.72 / 7.11` | `4.41 / 5.04 / 5.99 / 6.40` | `-7.9 / -7.7 / -10.9 / -10.0%` |
+| `raw kdtree dim=3..6` (`14b`) `cl=5` (dec) | `4.46 / 5.01 / 5.70 / 6.03` | `4.17 / 4.75 / 5.50 / 6.06` | `-6.5 / -5.2 / -3.5 / +0.5%` |
+
+Under Callgrind on Linux (`cg-rgbd-dec 5` against `7e19d86f`), total instructions
+drop `466,280,240 -> 407,231,132` Ir (`-59.05M` Ir, `-12.7%`): `encode_points`
+drops `242,738,937 -> 210,784,617` Ir (`-31.95M` Ir, `-13.2%`), and
+`decode_attributes` drops `163,689,495 -> 136,597,032` Ir (`-27.09M` Ir,
+`-16.6%`).
+
+`encode_leaf_fixed` is `#[inline(never)]` (2026-12-14, byte-identical
+output): its only caller is `encode_walk_fixed`, LLVM inlines it there, and
+inlined, raw `cl = 5 / 2` encode measured `+4.0 / +5.2%` at dimension 6 and
+`+2.3 / +3.4%` at dimension 3.
 
 Verdict: **landed**.
