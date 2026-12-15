@@ -861,7 +861,18 @@ fn unpack_rows<const W: usize>(
     columns: std::ops::Range<usize>,
     write: impl Fn(u32) -> [u8; W],
 ) {
-    let row_bytes = columns.len() * W;
+    let num_components = columns.len();
+    if num_components == 1 {
+        let offset = columns.start;
+        for (src_entry, d) in src
+            .chunks_exact(total_dimensionality)
+            .zip(dst.as_chunks_mut::<W>().0.iter_mut())
+        {
+            *d = write(src_entry[offset]);
+        }
+        return;
+    }
+    let row_bytes = num_components * W;
     for (src_entry, dst_row) in src
         .chunks_exact(total_dimensionality)
         .zip(dst.chunks_exact_mut(row_bytes))

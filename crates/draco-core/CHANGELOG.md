@@ -26,7 +26,8 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Faster KD-tree point-cloud decoding.** Specialized `dim = 3..=6` tree
   traversal and leaf unpacking, bulk-loaded bit streams from 64-bit windows,
   read each leaf's points through shift and mask tables computed once per
-  leaf, and dequantized `Float32` attributes directly from decoded integer
+  leaf, unpacked single-component integer attributes without a copy call per
+  value, and dequantized `Float32` attributes directly from decoded integer
   columns into deferred output buffers.
 - **Faster and leaner binary rANS and bit-stream coding.** Replaced per-bit
   division in binary rANS encoding with precomputed reciprocal multiplication,
@@ -36,10 +37,10 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `DirectBitDecoder` scratch storage on stream end.
 - **Faster mesh `CornerTable` and EdgeBreaker coding.** Populated
   `vertex_corners` in a single pass during non-manifold edge checks on clean
-  manifold meshes, walked faces directly during EdgeBreaker attribute seam
-  detection and encoding (hoisting corner-order construction out of the
-  attribute loop), and read standard EdgeBreaker traversal symbols from a
-  local 64-bit bit window.
+  manifold meshes, halved the scratch those checks index per vertex, walked
+  faces directly during EdgeBreaker attribute seam detection and encoding
+  (hoisting corner-order construction out of the attribute loop), and read
+  standard EdgeBreaker traversal symbols from a local 64-bit bit window.
 - **Faster tagged symbol decoding.** Entropy-coded values stored with the
   tagged scheme are read from a local 64-bit bit window.
 
