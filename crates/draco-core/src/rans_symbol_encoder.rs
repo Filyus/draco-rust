@@ -5,7 +5,7 @@
 //! Encode-side counterpart of `RAnsSymbolDecoder`. Port of Draco's
 //! `rans_symbol_encoder.h`.
 
-use crate::ans::AnsCoder;
+use crate::ans::{AnsCoder, ReciprocalStep};
 use crate::encoder_buffer::EncoderBuffer;
 use crate::rans_symbol_coding::RAnsSymbol;
 
@@ -32,41 +32,26 @@ pub struct RAnsSymbolEncoder<const RANS_PRECISION_BITS: u32> {
 /// `precision - 1`: `state + cum + precision - 1 + (state - 1)(precision - 1)`
 /// is `state * precision + cum`.
 #[derive(Clone, Copy, Default)]
-struct EncodeStep {
-    renorm_bound: u32,
-    reciprocal: u32,
-    shift: u32,
-    bias: u32,
-    complement: u32,
-}
+struct EncodeStep(ReciprocalStep);
 
 impl EncodeStep {
     fn new(sym: RAnsSymbol, precision: u32, renorm_bound: u32) -> Self {
-        let complement = precision - sym.prob;
-        if sym.prob < 2 {
-            return Self {
-                renorm_bound,
-                reciprocal: u32::MAX,
-                shift: 0,
-                bias: sym.cum_prob + precision - 1,
-                complement,
-            };
-        }
-        let shift = 32 - (sym.prob - 1).leading_zeros();
-        Self {
+        Self(ReciprocalStep::new(
+            sym.prob,
+            precision,
             renorm_bound,
-            reciprocal: ((1u64 << (shift + 31)).div_ceil(u64::from(sym.prob))) as u32,
-            shift: shift - 1,
-            bias: sym.cum_prob,
-            complement,
-        }
+            sym.cum_prob,
+        ))
     }
 
+    #[inline(always)]
+    fn renorm_bound(self) -> u32 {
+        self.0.renorm_bound
+    }
+
+    #[inline(always)]
     fn write(self, state: u32) -> u32 {
-        let quotient = ((u64::from(state) * u64::from(self.reciprocal)) >> 32) as u32 >> self.shift;
-        state
-            .wrapping_add(self.bias)
-            .wrapping_add(quotient.wrapping_mul(self.complement))
+        self.0.advance_state(state)
     }
 }
 
@@ -372,7 +357,7 @@ impl<const RANS_PRECISION_BITS: u32> RAnsSymbolEncoder<RANS_PRECISION_BITS> {
         // Hot path: the renormalization loop's divide and modulo are by
         // ANS_IO_BASE (256), a constant, so they are a shift and a mask.
         let mut state = self.ans.state;
-        while state >= step.renorm_bound {
+        while state >= step.renorm_bound() {
             // ANS_IO_BASE is 256.
             self.ans.buf.push((state & 0xFF) as u8);
             state >>= 8;

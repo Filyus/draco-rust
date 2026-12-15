@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-129 rounds: 86 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
+130 rounds: 87 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -169,6 +169,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Face-Wise EdgeBreaker Seam Detection And Encoding](#face-wise-edgebreaker-seam-detection-and-encoding) | landed | `cg-bunny-enc 5 -8.92M Ir (-6.1%), Bunny speed 5 enc -3.1%` |
 | [Local 64-Bit Window In Tagged Symbol Decoding](#local-64-bit-window-in-tagged-symbol-decoding) | landed | `cg-bunny-dec -0.72M Ir (-3.4%); 32b-refill bitbuf rejected (+45.4k Bcm)` |
 | [Adaptive Block Partition For KD-Tree Encoding](#adaptive-block-partition-for-kd-tree-encoding) | landed | `raw KD-tree -21.8–28.3%, RGBD -5.3–5.6%, xyz/pos+rgb neutral (+0.0–0.3%), lidar dim=4 speed 5/8 +0–0.7% (the `+1.3–1.5%` of the full matrix does not reproduce in isolation)` |
+| [Hot-Path Rule Deduplication And 3-Component Dequantization](#hot-path-rule-deduplication-and-3-component-dequantization) | landed | `cg-rgbd-dec 5 -7.00M Ir (-6.07%, -1.0M Bc); cg-rgbd 5 -0.84M Ir (-0.35%); shared ReciprocalStep, read_le_bits64, peek_window_64, leaf_widths, bit_is_constant` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -7297,3 +7298,54 @@ strengthening `rgbd` (`-5.34%..-5.58%`) and preserving `-21.8%..-28.3%` on
 overhead every large-node cloud pays, half a block loop applied to runs short
 enough that the scalar scan predicts them. `lidar dim=4` speed 0 (`-2.15%`)
 and `lidar dim=5` (`-1.71% / -0.25% / -0.32%`) improve.
+
+## Hot-Path Rule Deduplication And 3-Component Dequantization
+
+2026-12-15, WSL Callgrind (`--branch-sim=yes`, `opt-probe` release LTO, one
+codegen unit). Safe Rust (`unsafe_code = "forbid"` in `draco-core`). Measured
+over `9f3be57b`.
+
+Consolidated duplicated hot-path logic into single-source helpers, checked
+in Callgrind: no case rose by more than `+0.08%` Ir (`cg-xyz 5`), table below:
+- `ans::ReciprocalStep` shared by `RAnsBitEncoder` (`RabsStep`) and
+  `RAnsSymbolEncoder` (`EncodeStep`).
+- `corner_table::{NEXT_LOCAL, PREV_LOCAL}` shared with
+  `mesh_edgebreaker_encoder`.
+- `decoder_buffer::read_le_bits64` shared by
+  `DecoderBuffer::decode_least_significant_bits32_fast` and
+  `symbol_encoding::decode_tagged_symbols`.
+- `DirectBitDecoder::peek_window_64` shared by
+  `decode_least_significant_bits32` and `decode_rotated_bits_32`.
+- `dynamic_integer_points_kd_tree`: named `LARGE_NODE` /
+  `MIN_BLOCK_TRANSITIONS`, shared `leaf_widths` and `bit_is_constant`, and
+  replaced unreachable `total_bits == 0` branches in `encode_leaf_fixed` /
+  `decode_leaf_fixed` with `debug_assert!(total_bits > 0)`.
+- `AttributeQuantizationTransform::inverse_transform_strided_u32`: generalized
+  the 3-component deferred fast path from `num_components == 3 &&
+  total_dimensionality == 3 && offset == 0` to any `num_components == 3` with
+  a single 12-byte `extend_from_slice` per point.
+- Kept separate (deliberately not unified to preserve layout/inlining):
+  `encode_walk_fixed`/`decode_walk_fixed` vs generic walks (Round 122 showed
+  layout sensitivity of ±5%) and the measured 3-component encoder path in
+  `transform_strided_u32`.
+- Not attempted in this round, so still duplicated: `best_axis_fixed` vs the
+  `size >= 64` body of `get_and_encode_axis`; the half/number arithmetic of
+  the fixed walks vs the generic ones; the write strategies of
+  `inverse_transform_strided_u32` vs `inverse_transform_attribute`; the
+  quantization loop of `transform_strided_u32` vs `transform_attribute` and
+  the three per-point packers in `KdTreeAttributesEncoder`; the hand-written
+  `next_axis` step in `DirectBitDecoder::decode_rotated_bits_32`.
+
+Callgrind only: no clock run backs this round, so it claims instruction
+counts, not time.
+
+| Case | `9f3be57b` (`Ir / Bc / Bcm`) | After Round 130 (`Ir / Bc / Bcm`) | Ir delta |
+| --- | ---: | ---: | ---: |
+| `cg-rgbd 5` | `244.02M / 38.79M / 3,022,706` | `243.18M / 38.78M / 3,041,006` | `-0.35%` |
+| `cg-rgbd-dec 5` | `115.31M / 12.93M / 993,995` | `108.32M / 11.92M / 1,034,378` | **`-6.07%`** (`-7.00M Ir`) |
+| `cg-xyz 5` | `169.72M / 26.56M / 2,155,138` | `169.85M / 26.56M / 2,175,468` | `+0.08%` |
+| `cg-rgb6 5` | `210.77M / 33.04M / 2,437,865` | `210.82M / 32.95M / 2,375,099` | `+0.02%` (`-62.8k Bcm`) |
+| `cg-bunny-enc 5` | `136.66M / 30.55M / 874,584` | `136.66M / 30.55M / 874,519` | `+0.00%` |
+| `cg-bunny-dec 5` | `20.81M / 3.85M / 81,210` | `20.81M / 3.85M / 81,209` | `0.00%` |
+
+Verdict: **landed**.

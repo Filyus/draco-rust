@@ -48,8 +48,7 @@ pub struct EdgebreakerAttributeConnectivity {
     pub no_interior_seams: bool,
 }
 
-const NEXT_LOCAL: [usize; 3] = [1, 2, 0];
-const PREV_LOCAL: [usize; 3] = [2, 0, 1];
+use crate::corner_table::{NEXT_LOCAL, PREV_LOCAL};
 
 impl EdgebreakerAttributeConnectivity {
     pub fn build(mesh: &Mesh, corner_table: &CornerTable, attribute_id: i32) -> Self {
