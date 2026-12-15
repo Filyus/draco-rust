@@ -30,9 +30,7 @@ impl DirectBitEncoder {
 
     #[inline]
     pub fn encode_bit(&mut self, bit: bool) {
-        if bit {
-            self.local_bits |= 1u64 << (63 - self.num_local_bits);
-        }
+        self.local_bits |= u64::from(bit) << (63 - self.num_local_bits);
         self.num_local_bits += 1;
         if self.num_local_bits == 32 {
             self.bits.push((self.local_bits >> 32) as u32);
