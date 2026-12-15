@@ -60,9 +60,10 @@ impl EdgebreakerAttributeConnectivity {
         let identity_map = att.is_mapping_identity();
         let corner_points = mesh.faces().as_flattened();
         let has_degenerate = corner_table.num_degenerated_faces() > 0;
-        let walkable = num_corners.min(corner_points.len());
+        debug_assert_eq!(num_corners, corner_points.len());
 
-        for (face_idx, opp_triple) in corner_table.opposite_corners[..walkable]
+        for (face_idx, opp_triple) in corner_table
+            .opposite_corners
             .as_chunks::<3>()
             .0
             .iter()
@@ -79,7 +80,7 @@ impl EdgebreakerAttributeConnectivity {
                     continue;
                 }
                 let opp_idx = opp.0 as usize;
-                if opp_idx < c_idx || opp_idx >= walkable {
+                if opp_idx < c_idx {
                     continue;
                 }
 
@@ -112,6 +113,9 @@ impl EdgebreakerAttributeConnectivity {
         }
     }
 
+    #[deprecated(
+        note = "internal EdgeBreaker seam helper; scheduled for removal in draco-core 3.0"
+    )]
     pub fn is_corner_opposite_to_seam_edge(&self, corner: CornerIndex) -> bool {
         if corner == INVALID_CORNER_INDEX {
             return false;
@@ -2570,6 +2574,7 @@ mod tests {
                             {
                                 continue;
                             }
+                            #[allow(deprecated)]
                             seam_encoder.encode_bit(attr_conn.is_corner_opposite_to_seam_edge(c));
                         }
                     }

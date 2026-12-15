@@ -123,7 +123,7 @@ impl KdTreeAttributesEncoder {
                                 att.buffer(),
                                 base + c * component_size,
                                 att.data_type(),
-                            );
+                            )?;
                             if v < min_vals[c] {
                                 min_vals[c] = v;
                             }
@@ -138,7 +138,7 @@ impl KdTreeAttributesEncoder {
                                 att.buffer(),
                                 base + c * component_size,
                                 att.data_type(),
-                            );
+                            )?;
                             // Wrapping matches C++ `signed_point[c] - min_signed_values_[..]`
                             // cast to `uint32_t` even across full-range `i32` inputs.
                             dst[num_processed_components + c] = signed.wrapping_sub(minv) as u32;
@@ -168,7 +168,7 @@ impl KdTreeAttributesEncoder {
                         num_points,
                         num_processed_components,
                         &mut point_vector,
-                    );
+                    )?;
                 }
                 other => {
                     return Err(DracoError::unsupported_feature(format!(
@@ -422,24 +422,35 @@ fn quantize_pre_2_3(value: f32, range: f32, max_quantized_value: u32) -> i32 {
     }
 }
 
-fn read_as_i32(buffer: &crate::data_buffer::DataBuffer, offset: usize, data_type: DataType) -> i32 {
+fn read_as_i32(
+    buffer: &crate::data_buffer::DataBuffer,
+    offset: usize,
+    data_type: DataType,
+) -> Result<i32, DracoError> {
+    let err = || DracoError::general("KD-tree signed integer attribute buffer is truncated");
     match data_type {
         DataType::Int8 => {
             let mut bytes = [0u8; 1];
-            buffer.read(offset, &mut bytes);
-            bytes[0] as i8 as i32
+            if !buffer.try_read(offset, &mut bytes) {
+                return Err(err());
+            }
+            Ok(bytes[0] as i8 as i32)
         }
         DataType::Int16 => {
             let mut bytes = [0u8; 2];
-            buffer.read(offset, &mut bytes);
-            i16::from_le_bytes(bytes) as i32
+            if !buffer.try_read(offset, &mut bytes) {
+                return Err(err());
+            }
+            Ok(i16::from_le_bytes(bytes) as i32)
         }
         DataType::Int32 => {
             let mut bytes = [0u8; 4];
-            buffer.read(offset, &mut bytes);
-            i32::from_le_bytes(bytes)
+            if !buffer.try_read(offset, &mut bytes) {
+                return Err(err());
+            }
+            Ok(i32::from_le_bytes(bytes))
         }
-        _ => 0,
+        _ => Ok(0),
     }
 }
 
@@ -483,42 +494,58 @@ fn pack_integer_attribute_fallback(
     num_points: usize,
     offset: usize,
     point_vector: &mut PointDVector,
-) {
+) -> Status {
     let num_att_components = att.num_components() as usize;
     if num_att_components == 0 || num_points == 0 {
-        return;
+        return Ok(());
     }
-    let stride = att.byte_stride() as usize;
+    let Ok(stride) = usize::try_from(att.byte_stride()) else {
+        return Err(DracoError::general("Negative attribute byte stride"));
+    };
     let data_type = att.data_type();
     let component_size = data_type.byte_length();
     for p in 0..num_points {
         let avi = att.mapped_index(PointIndex(p as u32));
-        let base = avi.0 as usize * stride;
+        let base = (avi.0 as usize)
+            .checked_mul(stride)
+            .ok_or_else(|| DracoError::general("Attribute byte offset overflow"))?;
         let dst = point_vector.point_mut(p);
         for c in 0..num_att_components {
-            dst[offset + c] = read_as_u32(att.buffer(), base + c * component_size, data_type);
+            dst[offset + c] = read_as_u32(att.buffer(), base + c * component_size, data_type)?;
         }
     }
+    Ok(())
 }
 
-fn read_as_u32(buffer: &crate::data_buffer::DataBuffer, offset: usize, data_type: DataType) -> u32 {
+fn read_as_u32(
+    buffer: &crate::data_buffer::DataBuffer,
+    offset: usize,
+    data_type: DataType,
+) -> Result<u32, DracoError> {
+    let err = || DracoError::general("KD-tree unsigned integer attribute buffer is truncated");
     match data_type {
         DataType::Uint8 => {
             let mut bytes = [0u8; 1];
-            buffer.read(offset, &mut bytes);
-            bytes[0] as u32
+            if !buffer.try_read(offset, &mut bytes) {
+                return Err(err());
+            }
+            Ok(bytes[0] as u32)
         }
         DataType::Uint16 => {
             let mut bytes = [0u8; 2];
-            buffer.read(offset, &mut bytes);
-            u16::from_le_bytes(bytes) as u32
+            if !buffer.try_read(offset, &mut bytes) {
+                return Err(err());
+            }
+            Ok(u16::from_le_bytes(bytes) as u32)
         }
         DataType::Uint32 => {
             let mut bytes = [0u8; 4];
-            buffer.read(offset, &mut bytes);
-            u32::from_le_bytes(bytes)
+            if !buffer.try_read(offset, &mut bytes) {
+                return Err(err());
+            }
+            Ok(u32::from_le_bytes(bytes))
         }
-        _ => 0,
+        _ => Ok(0),
     }
 }
 

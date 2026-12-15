@@ -294,6 +294,7 @@ impl KdTreeAttributesDecoder {
         // attribute's columns straight out of them and drops them afterwards.
         self.cached_decoded = Some(CachedDecoded {
             decoded,
+            num_points: num_expected_points,
             total_dimensionality,
         });
 
@@ -671,7 +672,7 @@ impl KdTreeAttributesDecoder {
 
         // Floats.
         let mut float_attr_index = 0usize;
-        for (spec_index, &att_id) in self.attribute_ids.iter().enumerate() {
+        for &att_id in &self.attribute_ids {
             let attribute = point_cloud.try_attribute(att_id)?;
             let dt = attribute.data_type();
             if dt == DataType::Float32 {
@@ -683,18 +684,22 @@ impl KdTreeAttributesDecoder {
                             "Attribute {att_id} has no quantization parameters at index {float_attr_index}"
                         ))
                     })?;
-                let spec = self.attribute_specs.get(spec_index).ok_or_else(|| {
-                    DracoError::general(format!(
-                        "Attribute {att_id} has no decoded layout specification"
-                    ))
-                })?;
+                let spec = self
+                    .attribute_specs
+                    .iter()
+                    .find(|s| s.att_id == att_id)
+                    .ok_or_else(|| {
+                        DracoError::general(format!(
+                            "Attribute {att_id} has no decoded layout specification"
+                        ))
+                    })?;
                 if self
                     .skip_attribute_transforms
                     .contains(&attribute.attribute_type())
                 {
                     let mut transform_data = AttributeTransformData::new();
                     transform.copy_to_attribute_transform_data(&mut transform_data);
-                    let num_points = attribute.size();
+                    let num_points = cached.num_points;
                     let mut portable = PointAttribute::default();
                     portable.try_init(
                         attribute.attribute_type(),
@@ -720,6 +725,7 @@ impl KdTreeAttributesDecoder {
                     let target = point_cloud.try_attribute_mut(att_id)?;
                     transform.inverse_transform_strided_u32(
                         &cached.decoded,
+                        cached.num_points,
                         cached.total_dimensionality,
                         spec.offset,
                         target,
@@ -794,6 +800,7 @@ impl KdTreeAttributesDecoder {
 
 struct CachedDecoded {
     decoded: Vec<u32>,
+    num_points: usize,
     total_dimensionality: usize,
 }
 
@@ -1073,6 +1080,7 @@ mod tests {
         let mut decoder = KdTreeAttributesDecoder::new(-1);
         decoder.cached_decoded = Some(CachedDecoded {
             decoded: Vec::new(),
+            num_points: 0,
             total_dimensionality: 1,
         });
         let mut point_cloud = PointCloud::new();
