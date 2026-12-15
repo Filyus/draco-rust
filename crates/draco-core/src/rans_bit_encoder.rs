@@ -48,6 +48,9 @@ pub struct RAnsBitEncoder {
     bits: Vec<u32>,
     local_bits: u32,
     num_local_bits: u32,
+    /// Reused across `end_encoding` calls so multi-stream callers such as
+    /// `FoldedBit32Encoder` avoid a fresh heap allocation per stream.
+    ans_scratch: Vec<u8>,
 }
 
 impl RAnsBitEncoder {
@@ -128,8 +131,21 @@ impl RAnsBitEncoder {
             zero_prob += 1;
         }
 
+        // Size the rANS scratch buffer from the binary entropy of `zero_prob`
+        // rather than the raw uncompressed bit count: a heavily skewed stream
+        // reserves tens of KiB instead of megabytes. It is an estimate, not a
+        // bound -- a stream that codes larger grows the buffer as it goes.
+        let p0 = f64::from(zero_prob) / 256.0;
+        let entropy_bits = -(p0 * p0.log2() + (1.0 - p0) * (1.0 - p0).log2());
+        let estimated_bytes =
+            ((total as f64 * entropy_bits / 8.0).ceil() as usize).saturating_add(16);
+
         let mut ans_coder = AnsCoder::new();
-        ans_coder.write_init_with_capacity(ANS_L_BASE, self.bits.len() * 4 + 8);
+        ans_coder.buf = std::mem::take(&mut self.ans_scratch);
+        ans_coder.buf.clear();
+        ans_coder.buf.reserve(estimated_bytes);
+        ans_coder.state = ANS_L_BASE;
+        ans_coder.l_base = ANS_L_BASE;
 
         let steps = RabsStep::pair(u32::from(zero_prob));
         let mut state = ans_coder.state;
@@ -182,6 +198,7 @@ impl RAnsBitEncoder {
             debug_log!("DEBUG: RAnsBitEncoder data: {:?}", data);
         }
         target_buffer.encode_data(data);
+        self.ans_scratch = ans_coder.buf;
     }
 }
 
