@@ -518,12 +518,11 @@ impl DynamicIntegerPointsKdTreeEncoder {
         }
     }
 
-    fn compute_axis_masks(&mut self, points: &PointDVector, bit_length: u32) {
+    fn compute_axis_masks_raw(&mut self, points: &PointDVector) {
         let dim = self.dimension as usize;
         self.axis_or.fill(0);
         self.axis_and.fill(u32::MAX);
         if dim == 0 || points.num_points() == 0 {
-            self.all_fit_in_bit_length = true;
             return;
         }
         with_fixed_dim!(
@@ -539,6 +538,14 @@ impl DynamicIntegerPointsKdTreeEncoder {
                 }
             }
         );
+    }
+
+    fn compute_axis_masks(&mut self, points: &PointDVector, bit_length: u32) {
+        self.compute_axis_masks_raw(points);
+        if self.dimension == 0 || points.num_points() == 0 {
+            self.all_fit_in_bit_length = true;
+            return;
+        }
         let high_bits_mask = if bit_length < 32 {
             !((1u32 << bit_length) - 1)
         } else {
@@ -548,6 +555,25 @@ impl DynamicIntegerPointsKdTreeEncoder {
             .axis_or
             .iter()
             .all(|&mask| (mask & high_bits_mask) == 0);
+    }
+
+    /// Encodes `points`, deriving `bit_length` from the same single-pass OR/AND
+    /// scan that computes `axis_or` and `axis_and`.
+    pub(crate) fn encode_points_auto_bits(
+        &mut self,
+        points: &mut PointDVector,
+        buffer: &mut EncoderBuffer,
+    ) {
+        self.compute_axis_masks_raw(points);
+        let max_or = self.axis_or.iter().copied().fold(0u32, |acc, v| acc | v);
+        // The widest coordinate sets `bit_length`, so every axis fits in it.
+        self.all_fit_in_bit_length = true;
+        self.bit_length = 32 - max_or.leading_zeros();
+        buffer.encode_u32(self.bit_length);
+        buffer.encode_u32(points.num_points() as u32);
+        if points.num_points() != 0 {
+            self.encode_streams(points, buffer);
+        }
     }
 
     /// Encodes `points`, whose coordinates fit in `bit_length` bits.
@@ -571,7 +597,12 @@ impl DynamicIntegerPointsKdTreeEncoder {
         }
 
         self.compute_axis_masks(points, bit_length);
+        self.encode_streams(points, buffer);
+    }
 
+    /// Encodes the tree of a non-empty `points` once `bit_length` and the axis
+    /// masks are set, then flushes the four streams into `buffer`.
+    fn encode_streams(&mut self, points: &mut PointDVector, buffer: &mut EncoderBuffer) {
         self.numbers_encoder.start_encoding();
         self.remaining_bits_encoder.start_encoding();
         self.axis_encoder.start_encoding();

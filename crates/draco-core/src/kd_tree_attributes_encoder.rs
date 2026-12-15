@@ -230,17 +230,9 @@ impl KdTreeAttributesEncoder {
 
         out_buffer.encode_u8(compression_level);
 
-        // Compute maximum bit length via bitwise OR across all values (max MSB == MSB of OR).
-        let max_or = point_vector
-            .as_slice()
-            .iter()
-            .copied()
-            .fold(0u32, |acc, v| acc | v);
-        let num_bits = 32 - max_or.leading_zeros();
-
         let mut encoder =
             DynamicIntegerPointsKdTreeEncoder::new(compression_level, self.num_components);
-        encoder.encode_points(&mut point_vector, num_bits, out_buffer);
+        encoder.encode_points_auto_bits(&mut point_vector, out_buffer);
         Ok(())
     }
 
