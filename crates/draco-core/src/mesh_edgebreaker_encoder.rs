@@ -1787,6 +1787,7 @@ impl MeshEdgebreakerEncoder {
         let opp_corners = corner_table.opposite_corners.as_slice();
         let num_faces = corner_table.num_faces();
         let mut visited_faces = vec![false; num_faces];
+        let corner_order = self.connectivity_corner_order();
 
         for attr_conn in attribute_connectivity {
             let mut seam_encoder = RAnsBitEncoder::new();
@@ -1795,7 +1796,7 @@ impl MeshEdgebreakerEncoder {
             let seam_edges = attr_conn.seam_edges.as_slice();
             let no_interior = attr_conn.no_interior_seams;
 
-            for corner in self.connectivity_corner_order() {
+            for &corner in &corner_order {
                 if corner == INVALID_CORNER_INDEX {
                     continue;
                 }
