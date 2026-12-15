@@ -3,6 +3,7 @@
 //! This crate is not a public C API surface. It provides a private bridge to
 //! the original C++ Draco encoder/decoder for Rust parity and performance tests.
 
+pub mod bench;
 pub mod counting;
 pub mod perf_record;
 
@@ -18,6 +19,7 @@ mod ffi {
         pub encode_time_us: i64,
         pub total_time_us: i64,
         pub output_size: usize,
+        pub encode_time_ns: i64,
     }
 
     /// Re-encode profiling result structure from C++.
@@ -31,6 +33,7 @@ mod ffi {
         pub num_points: u32,
         pub num_faces: u32,
         pub num_attributes: u32,
+        pub encode_time_ns: i64,
     }
 
     /// Decode profiling result structure from C++
@@ -39,6 +42,7 @@ mod ffi {
         pub decode_time_us: i64,
         pub num_points: u32,
         pub num_faces: u32,
+        pub decode_time_ns: i64,
     }
 
     /// Decoded mesh fingerprint from C++.
@@ -69,7 +73,7 @@ mod ffi {
         pub fn draco_bytes_data(bytes: *const DracoBytes) -> *const u8;
         pub fn draco_bytes_free(bytes: *mut DracoBytes);
 
-        /// Benchmark encoding: runs encoding multiple times and returns average time in microseconds
+        /// Benchmark encoding: runs encoding multiple times and returns the mean nanoseconds of one encode
         pub fn draco_benchmark_encode_mesh(
             num_points: u32,
             positions: *const f32,
@@ -349,6 +353,8 @@ pub struct CppProfileResult {
     pub encode_time_us: i64,
     pub total_time_us: i64,
     pub output_size: usize,
+    /// `encode_time_us` before rounding: the mean nanoseconds of one encode.
+    pub encode_time_ns: i64,
 }
 
 /// Detailed profiling result from re-encoding a C++-decoded mesh.
@@ -362,6 +368,8 @@ pub struct CppReencodeProfileResult {
     pub num_points: u32,
     pub num_faces: u32,
     pub num_attributes: u32,
+    /// `encode_time_us` before rounding: the mean nanoseconds of one encode.
+    pub encode_time_ns: i64,
 }
 
 /// Check if the C++ test bridge is available
@@ -393,6 +401,8 @@ pub fn cpp_version() -> (i32, i32, i32) {
 /// Benchmark result from C++ encoder
 pub struct CppBenchmarkResult {
     pub avg_time_us: i64,
+    /// `avg_time_us` before rounding.
+    pub avg_time_ns: i64,
     pub output_size: usize,
 }
 
@@ -423,7 +433,7 @@ pub fn benchmark_cpp_encode(
 
     let mut output_size: usize = 0;
 
-    let avg_time_us = unsafe {
+    let avg_time_ns = unsafe {
         ffi::draco_benchmark_encode_mesh(
             num_points,
             positions.as_ptr(),
@@ -437,12 +447,13 @@ pub fn benchmark_cpp_encode(
         )
     };
 
-    if avg_time_us < 0 {
+    if avg_time_ns < 0 {
         return None;
     }
 
     Some(CppBenchmarkResult {
-        avg_time_us,
+        avg_time_us: (avg_time_ns + 500) / 1000,
+        avg_time_ns,
         output_size,
     })
 }
@@ -692,6 +703,7 @@ pub fn profile_cpp_encode(
         encode_time_us: 0,
         total_time_us: 0,
         output_size: 0,
+        encode_time_ns: 0,
     };
 
     let status = unsafe {
@@ -718,6 +730,7 @@ pub fn profile_cpp_encode(
         encode_time_us: result.encode_time_us,
         total_time_us: result.total_time_us,
         output_size: result.output_size,
+        encode_time_ns: result.encode_time_ns,
     })
 }
 
@@ -751,6 +764,7 @@ pub fn profile_cpp_reencode_mesh(
         num_points: 0,
         num_faces: 0,
         num_attributes: 0,
+        encode_time_ns: 0,
     };
 
     let status = unsafe {
@@ -778,6 +792,7 @@ pub fn profile_cpp_reencode_mesh(
         num_points: result.num_points,
         num_faces: result.num_faces,
         num_attributes: result.num_attributes,
+        encode_time_ns: result.encode_time_ns,
     })
 }
 
@@ -796,6 +811,8 @@ pub fn profile_cpp_reencode_mesh(
 #[derive(Debug, Clone)]
 pub struct CppDecodeProfileResult {
     pub decode_time_us: i64,
+    /// `decode_time_us` before rounding: the mean nanoseconds of one decode.
+    pub decode_time_ns: i64,
     pub num_points: u32,
     pub num_faces: u32,
 }
@@ -851,6 +868,7 @@ pub fn profile_cpp_decode(encoded_data: &[u8], iterations: u32) -> Option<CppDec
         decode_time_us: 0,
         num_points: 0,
         num_faces: 0,
+        decode_time_ns: 0,
     };
 
     let status = unsafe {
@@ -868,6 +886,7 @@ pub fn profile_cpp_decode(encoded_data: &[u8], iterations: u32) -> Option<CppDec
 
     Some(CppDecodeProfileResult {
         decode_time_us: result.decode_time_us,
+        decode_time_ns: result.decode_time_ns,
         num_points: result.num_points,
         num_faces: result.num_faces,
     })

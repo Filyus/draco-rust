@@ -151,7 +151,7 @@ DracoBytes* draco_mesh_encode(
     return bytes_from_buffer(buffer);
 }
 
-// Benchmark encoding: runs encoding multiple times and returns average time in microseconds
+// Benchmark encoding: runs encoding multiple times and returns the mean nanoseconds of one encode
 // Uses direct mesh construction to match Rust's mesh structure exactly
 int64_t draco_benchmark_encode_mesh(
     uint32_t num_points,
@@ -221,7 +221,7 @@ int64_t draco_benchmark_encode_mesh(
         *output_size = buffer.size();
     }
     
-    return rounded_ns_to_us(total_time_ns / iterations);
+    return total_time_ns / iterations;
 }
 
 // The Draco version, parsed from `kDracoVersion`: the one constant every
@@ -246,6 +246,7 @@ struct DracoProfileResult {
     int64_t encode_time_us;     // Time for actual encoding
     int64_t total_time_us;      // Total time including mesh setup
     size_t output_size;
+    int64_t encode_time_ns;     // encode_time_us before rounding
 };
 
 struct DracoReencodeProfileResult {
@@ -257,6 +258,7 @@ struct DracoReencodeProfileResult {
     uint32_t num_points;
     uint32_t num_faces;
     uint32_t num_attributes;
+    int64_t encode_time_ns;     // encode_time_us before rounding
 };
 
 // Detailed profiling of encoding stages
@@ -344,6 +346,7 @@ int draco_profile_encode(
     result->mesh_setup_us = rounded_ns_to_us(total_mesh_setup_ns / iterations);
     result->encoder_setup_us = rounded_ns_to_us(total_encoder_setup_ns / iterations);
     result->encode_time_us = rounded_ns_to_us(total_encode_ns / iterations);
+    result->encode_time_ns = total_encode_ns / iterations;
     result->total_time_us = rounded_ns_to_us(total_all_ns / iterations);
     
     return 0;
@@ -425,6 +428,7 @@ int draco_profile_reencode_mesh(
 
     result->encoder_setup_us = rounded_ns_to_us(total_encoder_setup_ns / iterations);
     result->encode_time_us = rounded_ns_to_us(total_encode_ns / iterations);
+    result->encode_time_ns = total_encode_ns / iterations;
     result->total_encode_us = rounded_ns_to_us(total_all_ns / iterations);
 
     return 0;
@@ -722,6 +726,7 @@ struct DracoDecodeProfileResult {
     int64_t decode_time_us;
     uint32_t num_points;
     uint32_t num_faces;
+    int64_t decode_time_ns;     // decode_time_us before rounding
 };
 
 struct DracoDecodeFingerprint {
@@ -976,6 +981,7 @@ int draco_profile_decode(
     
     const int64_t avg_decode_ns = total_decode_ns / iterations;
     result->decode_time_us = (avg_decode_ns + 500) / 1000;
+    result->decode_time_ns = avg_decode_ns;
     return 0;
 }
 
