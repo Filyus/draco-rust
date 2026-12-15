@@ -2513,4 +2513,70 @@ mod tests {
             assert!(ends.iter().all(|&n| n > 0), "attribute {kind}: {ends:?}");
         }
     }
+
+    #[test]
+    fn encode_attribute_seams_matches_corner_walk_reference() {
+        for seed in 0..4 {
+            for with_degenerate in [false, true] {
+                let (mesh, table, ids) = seam_grid(seed, with_degenerate);
+                let mut attr_conns: Vec<EdgebreakerAttributeConnectivity> = ids
+                    .iter()
+                    .map(|&id| EdgebreakerAttributeConnectivity::build(&mesh, &table, id))
+                    .collect();
+                // Also include a seam-free attribute (`no_interior_seams == true`).
+                let mut seam_free = EdgebreakerAttributeConnectivity::build(&mesh, &table, ids[0]);
+                seam_free.no_interior_seams = true;
+                for c in 0..table.num_corners() {
+                    if table.opposite(CornerIndex(c as u32)) != INVALID_CORNER_INDEX {
+                        seam_free.seam_edges[c] = false;
+                    }
+                }
+                attr_conns.push(seam_free);
+
+                let mut enc = MeshEdgebreakerEncoder::new(table.num_faces(), table.num_vertices());
+                let mut enc_buf = EncoderBuffer::new();
+                enc.encode_connectivity(&mesh, &table, &attr_conns, &mut enc_buf, 5, false)
+                    .expect("encode_connectivity should populate connectivity order");
+
+                // Actual fast-path output.
+                let mut actual = EncoderBuffer::new();
+                enc.encode_attribute_seams(&table, &attr_conns, &mut actual);
+
+                // Reference per-corner navigation encoding.
+                let mut expected = EncoderBuffer::new();
+                let order = enc.connectivity_corner_order();
+                for attr_conn in &attr_conns {
+                    let mut seam_encoder = RAnsBitEncoder::new();
+                    seam_encoder.start_encoding();
+                    let mut visited_faces = vec![false; table.num_faces()];
+                    for &corner in &order {
+                        let face = table.face(corner);
+                        if face == INVALID_FACE_INDEX || visited_faces[face.0 as usize] {
+                            continue;
+                        }
+                        visited_faces[face.0 as usize] = true;
+                        for c in [corner, table.next(corner), table.previous(corner)] {
+                            let opp = table.opposite(c);
+                            if opp == INVALID_CORNER_INDEX {
+                                continue;
+                            }
+                            let opp_face = table.face(opp);
+                            if opp_face != INVALID_FACE_INDEX && visited_faces[opp_face.0 as usize]
+                            {
+                                continue;
+                            }
+                            seam_encoder.encode_bit(attr_conn.is_corner_opposite_to_seam_edge(c));
+                        }
+                    }
+                    seam_encoder.end_encoding(&mut expected);
+                }
+
+                assert_eq!(
+                    actual.data(),
+                    expected.data(),
+                    "seam bitstream mismatch for seed={seed} with_degenerate={with_degenerate}"
+                );
+            }
+        }
+    }
 }
