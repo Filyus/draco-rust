@@ -10,6 +10,7 @@ use draco_core::geometry_indices::{FaceIndex, PointIndex};
 use draco_core::mesh::Mesh;
 use draco_core::mesh_encoder::MeshEncoder;
 use draco_core::EncoderOptions;
+use draco_cpp_test_bridge::bench;
 use std::fmt::Write as _;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -100,29 +101,23 @@ fn create_mesh_from_data(positions: &[f32], faces: &[u32]) -> Mesh {
     mesh
 }
 
-fn benchmark_rust_encoding(mesh: &Mesh, speed: i32, iterations: u32) -> (f64, usize) {
-    let mut total_time = 0.0;
-    let mut output_size = 0;
-
+fn options(speed: i32) -> EncoderOptions {
     let mut options = EncoderOptions::new();
     options.set_global_int("encoding_speed", speed);
     options.set_global_int("decoding_speed", speed);
     options.set_attribute_int(0, "quantization_bits", 10);
+    options
+}
 
-    for _ in 0..iterations {
-        let mut encoder = MeshEncoder::new();
-        encoder.set_mesh(mesh.clone());
-        let mut encoder_buffer = EncoderBuffer::new();
-
-        let start = Instant::now();
-        let _ = encoder.encode(&options, &mut encoder_buffer);
-        let elapsed = start.elapsed();
-
-        total_time += elapsed.as_secs_f64();
-        output_size = encoder_buffer.data().len();
-    }
-
-    (total_time / iterations as f64, output_size)
+/// One Rust encode, untimed, for the byte count.
+fn rust_encoded_size(mesh: &Mesh, speed: i32) -> usize {
+    let mut encoder = MeshEncoder::new();
+    encoder.set_mesh(mesh.clone());
+    let mut buffer = EncoderBuffer::new();
+    encoder
+        .encode(&options(speed), &mut buffer)
+        .expect("Rust encode failed");
+    buffer.data().len()
 }
 
 #[test]
@@ -146,15 +141,21 @@ fn bench_encode_cpp_vs_rust() {
 
     let grid_sizes = [50, 100];
     let speeds = [0, 1, 5, 10];
-    let iterations = 5;
 
     writeln!(
         out,
-        "{:>6} {:>6} {:>12} {:>12} {:>10} {:>11} {:>11} {:>10}",
-        "Grid", "Speed", "C++ (ms)", "Rust (ms)", "Speedup", "C++ bytes", "Rust bytes", "Status"
+        "{:>6} {:>6} {:>12} {:>12} {:>20} {:>11} {:>11} {:>10}",
+        "Grid",
+        "Speed",
+        "C++ (ms)",
+        "Rust (ms)",
+        "Speedup [range]",
+        "C++ bytes",
+        "Rust bytes",
+        "Status"
     )
     .unwrap();
-    writeln!(out, "{}", "-".repeat(92)).unwrap();
+    writeln!(out, "{}", "-".repeat(102)).unwrap();
 
     for &grid_size in &grid_sizes {
         let (positions, faces) = create_grid_mesh_data(grid_size);
@@ -171,29 +172,48 @@ fn bench_encode_cpp_vs_rust() {
         .unwrap();
 
         for &speed in &speeds {
-            // Rust benchmark
-            let (rust_time, rust_size) = benchmark_rust_encoding(&mesh, speed, iterations);
-
-            // C++ test bridge benchmark
-            let cpp_result = draco_cpp_test_bridge::benchmark_cpp_encode(
-                &positions, &faces, speed, speed, 10, // quantization_bits
-                iterations,
+            let rust_size = rust_encoded_size(&mesh, speed);
+            let Some(cpp_size) = draco_cpp_test_bridge::benchmark_cpp_encode(
+                &positions, &faces, speed, speed, 10, 1,
+            )
+            .map(|r| r.output_size) else {
+                eprintln!("  C++ encoding failed for speed {}", speed);
+                continue;
+            };
+            let opts = options(speed);
+            let Some(timing) = bench::paired(
+                bench::ROUNDS,
+                bench::MIN_BATCH_US,
+                |k| {
+                    draco_cpp_test_bridge::benchmark_cpp_encode(
+                        &positions, &faces, speed, speed, 10, k,
+                    )
+                    .map(|r| r.avg_time_ns as f64 / 1e3)
+                },
+                |k| {
+                    bench::per_run_us(k, || {
+                        let mut encoder = MeshEncoder::new();
+                        encoder.set_mesh(mesh.clone());
+                        let mut buffer = EncoderBuffer::new();
+                        let start = Instant::now();
+                        let result = encoder.encode(&opts, &mut buffer);
+                        let elapsed = start.elapsed().as_secs_f64();
+                        result.expect("Rust encode failed");
+                        elapsed
+                    })
+                },
+            ) else {
+                eprintln!("  C++ encoding failed for speed {}", speed);
+                continue;
+            };
+            let cpp_time = timing.cpp.median / 1000.0;
+            let rust_ms = timing.rust.median / 1000.0;
+            let speedup = format!(
+                "{:.2}x [{:.2}..{:.2}]",
+                timing.ratio(),
+                timing.round_ratio.q1,
+                timing.round_ratio.q3
             );
-
-            let (cpp_time, cpp_size) = match cpp_result {
-                Some(r) => (r.avg_time_us as f64 / 1000.0, r.output_size), // us to ms
-                None => {
-                    eprintln!("  C++ encoding failed for speed {}", speed);
-                    continue;
-                }
-            };
-
-            let rust_ms = rust_time * 1000.0;
-            let speedup = if rust_ms > 0.0 {
-                cpp_time / rust_ms
-            } else {
-                0.0
-            };
 
             let status = if rust_size == cpp_size {
                 "MATCH".to_string()
@@ -203,7 +223,7 @@ fn bench_encode_cpp_vs_rust() {
 
             writeln!(
                 out,
-                "{:>6} {:>6} {:>10.2}ms {:>10.2}ms {:>9.2}x {:>11} {:>11} {:>10}",
+                "{:>6} {:>6} {:>10.2}ms {:>10.2}ms {:>20} {:>11} {:>11} {:>10}",
                 grid_size, speed, cpp_time, rust_ms, speedup, cpp_size, rust_size, status
             )
             .unwrap();
@@ -215,6 +235,8 @@ fn bench_encode_cpp_vs_rust() {
                     ("speed", speed.into()),
                     ("cpp_us", (cpp_time * 1000.0).into()),
                     ("rust_us", (rust_ms * 1000.0).into()),
+                    ("ratio_lo", timing.round_ratio.q1.into()),
+                    ("ratio_hi", timing.round_ratio.q3.into()),
                     ("cpp_bytes", cpp_size.into()),
                     ("rust_bytes", rust_size.into()),
                 ],
@@ -229,8 +251,9 @@ fn bench_encode_cpp_vs_rust() {
     .unwrap();
     writeln!(
         out,
-        "      Times are averaged over {} iterations (no process startup overhead)\n",
-        iterations
+        "      Median of {} alternating C++/Rust rounds of batches of at least {} us;\n      the range is the middle half of the rounds' own ratios\n",
+        bench::ROUNDS,
+        bench::MIN_BATCH_US
     )
     .unwrap();
     print!("{out}");
