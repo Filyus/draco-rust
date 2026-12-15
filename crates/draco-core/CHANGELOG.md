@@ -25,12 +25,14 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   preserving byte-identical bitstreams.
 - **Faster KD-tree point-cloud decoding.** Specialized `dim = 3..=6` tree
   traversal and leaf unpacking, bulk-loaded bit streams from 64-bit windows,
-  and dequantized `Float32` attributes directly from decoded integer columns
-  into deferred output buffers.
+  read each leaf's points through shift and mask tables computed once per
+  leaf, and dequantized `Float32` attributes directly from decoded integer
+  columns into deferred output buffers.
 - **Faster and leaner binary rANS and bit-stream coding.** Replaced per-bit
   division in binary rANS encoding with precomputed reciprocal multiplication,
-  reduced per-bit branches in both rANS and direct bit coders, sized rANS
-  scratch buffers from stream entropy with buffer reuse, and released
+  reduced per-bit branches in both rANS and direct bit coders, encoded the
+  bit planes of folded 32-bit values two at a time, sized rANS scratch
+  buffers from stream entropy with buffer reuse, and released
   `DirectBitDecoder` scratch storage on stream end.
 - **Faster mesh `CornerTable` and EdgeBreaker coding.** Populated
   `vertex_corners` in a single pass during non-manifold edge checks on clean
