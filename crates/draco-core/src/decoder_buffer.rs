@@ -577,6 +577,13 @@ impl<'a> DecoderBuffer<'a> {
         Ok(size_bytes)
     }
 
+    /// Returns the active bit-decoding byte window `[bit_start_pos..end]`.
+    #[inline]
+    pub(crate) fn bit_stream_slice(&self) -> &[u8] {
+        let end = self.bit_stream_end_pos.min(self.data.len());
+        self.data.get(self.bit_start_pos..end).unwrap_or(&[])
+    }
+
     /// Ends bit-level decoding mode and advances the byte position.
     pub fn end_bit_decoding(&mut self) {
         self.bit_decoder_active = false;
