@@ -77,6 +77,9 @@ impl AnsCoder {
     }
 
     #[inline]
+    /// Reference C++-parity binary rABS write (division-based). Kept as a
+    /// reference oracle for unit tests; production encoding uses
+    /// [`Self::rabs_desc_write_step`].
     pub fn rabs_desc_write(&mut self, val: bool, p0: u8) {
         let p = ANS_P8_PRECISION - p0 as u32;
         let l_s = if val { p } else { p0 as u32 };
@@ -222,6 +225,9 @@ impl<'a> AnsDecoder<'a> {
     }
 
     #[inline]
+    /// Reference C++-parity binary rABS read taking `p0`. Kept as a reference
+    /// oracle for unit tests; production decoding uses
+    /// [`Self::rabs_desc_read_p1`].
     pub fn rabs_desc_read(&mut self, p0: u8) -> bool {
         self.rabs_desc_read_p1(ANS_P8_PRECISION - u32::from(p0))
     }
