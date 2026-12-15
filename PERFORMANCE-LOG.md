@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-136 rounds: 93 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
+137 rounds: 94 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -176,6 +176,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [KD-Tree Node-Size Histogram, Single-Pass Mask/Bits Scan, And Rejected Partition Variants](#kd-tree-node-size-histogram-single-pass-maskbits-scan-and-rejected-partition-variants) | landed | `single-pass OR/AND + bit_length: -0.30–0.77M Ir on rgbd/rgb6 but +0.14M on xyz, one fewer 3.2–4.8 MB scan, Callgrind only; dim 7–8 encode ~1.9x dim 6 (generic walk); known_split, LARGE_NODE = 64 and 16..127 branchless partition rejected` |
 | [MSB-First rANS Bit Encoder, 2-Way Lockstep FoldedBit32, And Precomputed KD-Tree Leaf Decode](#msb-first-rans-bit-encoder-2-way-lockstep-foldedbit32-and-precomputed-kd-tree-leaf-decode) | landed | `paired 4+4 enc -0.2–4.4% on every cloud and raw kdtree; dec -4.4–6.3% lidar4, -0.1–7.4% raw kdtree, but rgbd speed 8 +0.7/+1.7% (not investigated); cg-rgbd-dec -5.35M Ir (-4.93%), cg-rgb6 -4.73M Ir (-2.40%)` |
 | [Single-Component KD-Tree Unpack And 12-Byte CornerTable SinkSlot](#single-component-kd-tree-unpack-and-12-byte-cornertable-sinkslot) | landed | `cg-rgbd-dec -3.50M Ir (-3.40%, Bi 200k→79), rgbd dec -2.8–4.4%; cg-bunny-enc -2.03M Ir (-1.50%), bunny speed 4/5/8 enc -2.5–4.5%; try_resize, 64-pt batch, and seen_small rejected` |
+| [Measured Hot-Path Deduplication Sweep (Task 886)](#measured-hot-path-deduplication-sweep-task-886) | landed | `pack_mapped_points landed (-200k..-400k Ir, 0 dec delta, checked_mul on Int*); split_halves (+4.77M Ir dec), pick_best_axis_by/next_axis (+991k Ir / +2.3–3.7% dec), and AQT helper split (+2.4–4.4% fat-LTO layout) rejected` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -7736,3 +7737,40 @@ All 18/18 FNV-1a hashes matched; cloud encodes (`-0.89%..+0.56%`) and
 | `bunny` enc speed 0 / 4 / 5 / 8 / 10 | `26.88→26.68` / `11.71→11.43` / `9.87→9.43` / `7.67→7.33` / `2.00→2.01` | `-0.76 / -2.48 / -4.46 / -4.50 / +0.50%` |
 
 Verdict: **landed**.
+
+## Measured Hot-Path Deduplication Sweep (Task 886)
+
+2026-12-15, WSL Callgrind (`--branch-sim=yes`, `opt-probe` release LTO, one
+codegen unit) and Windows CPU-0 (`rustc 1.100.0`). Safe Rust
+(`unsafe_code = "forbid"` in `draco-core`). Measured over `5c3eb619`.
+
+The six duplications Round 130 left in place were built as four candidates
+(the axis pick and `next_axis` together, the two quantization loops together)
+and each gated on both Callgrind Ir/Bc/Bcm and alternating 4+4 paired Windows CPU-0
+clocks (`BCCBBCCB`), reverting any consolidation that hurt instructions or
+fat-LTO code layout.
+
+### Landed
+
+- **`KdTreeAttributesEncoder::pack_mapped_points`:** unified the `Int32`/`Int16`/`Int8`
+  per-point packing loop and `pack_integer_attribute_fallback` into one
+  `pack_mapped_points` helper while leaving the identity-mapped `pack_dense`
+  fast path untouched. Also closes a missing `checked_mul` on signed attribute
+  stride offsets. Shrinking the cold arms inside
+  `transform_attributes_to_portable_format` cut `-200k` Ir on `cg-rgbd 5`
+  (`219.00M -> 218.80M`) and `cg-xyz 5` (`154.56M -> 154.36M`) and `-400k` Ir
+  on `cg-rgb6 5` (`192.43M -> 192.03M`), with `0` Ir delta on `cg-rgbd-dec 5`
+  (`99,541,736`), `cg-bunny-enc 5` (`133,238,063`), and `cg-bunny-dec 5`
+  (`20,811,487`). Paired 4+4 Windows CPU-0 cloud medians stayed flat
+  (`-0.30%..+0.91%`, all 18/18 FNV-1a hashes identical).
+
+### Tested and rejected
+
+| Candidate deduplication | Callgrind delta vs `5c3eb619` | Paired 4+4 Windows CPU-0 clocks | Verdict |
+| --- | ---: | ---: | --- |
+| `encode_split_halves` + `decode_split_halves` (`Option<(u32, u32)>`) | `cg-rgbd 5` `+1.17M Ir / +453k Bc / +109k Bcm`; `cg-rgbd-dec 5` **`+4.77M Ir`** (`+4.79%`) | not promoted (clear Ir/inlining regression) | **rejected** |
+| `pick_best_axis_by` closure + cross-module `bit_utils::next_axis` | `cg-rgbd-dec 5` `+991k Ir / +125k Bc` (`-76k Bcm`) | `rgbd` dec `+2.27..+3.65%`; `xyz` / `raw kdtree` enc `+1.35..+2.15%` | **rejected** |
+| `attribute_quantization_transform` `quantize_scalar` / `dequantize_*_to_le_bytes` / 3-comp loop consolidation | `cg-rgbd-dec 5` `0` Ir; `cg-bunny-enc 5` `-70k Ir` | repeatable across two 4+4 runs: `xyz` enc `+2.4..+4.4%`, `rgbd` speed 5 dec `+2.3..+2.8%`, `raw kdtree dim=3` (untouched) `+2.0..+2.3%`, `bunny` speed 5/8 `+3.4..+3.8%` (fat-LTO code-layout shift) | **rejected** |
+
+Verdict: **landed** (`pack_mapped_points` kept; the remaining four hot-path
+consolidations reverted after measuring Ir or fat-LTO layout regressions).
