@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-121 rounds: 79 landed, 18 diagnostic, 14 null, 8 retracted, 2 rejected.
+122 rounds: 79 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -159,8 +159,9 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Direct KD-Tree Float32 Dequantization](#direct-kd-tree-float32-dequantization) | landed | `-2.3–7.2% KD-tree decode wall-clock time, 214.4M -> 206.3M Ir` |
 | [Bulk DirectBitDecoder, Fixed FoldedBit32Decoder, And rANS Normalization](#bulk-directbitdecoder-fixed-foldedbit32decoder-and-rans-normalization) | landed | `-0.6–13.1% KD-tree decode, 206.3M -> 185.7M Ir` |
 | [Direct KD-Tree Float32 Quantization And Dense Attribute Packing](#direct-kd-tree-float32-quantization-and-dense-attribute-packing) | landed | `-5.3–13.5% KD-tree encode wall-clock time, -39.23M Ir` |
-| [Batched KD-Tree Leaf Bit Coding And Bulk DirectBitEncoder Write](#batched-kd-tree-leaf-bit-coding-and-bulk-directbitencoder-write) | landed | `-3.4–11.7% KD-tree decode & encode, -35.19M Ir` |
-| [Const-Dimension KD-Tree Stack Walk](#const-dimension-kd-tree-stack-walk) | landed | `-3.5–12.1% KD-tree decode, 466.3M -> 407.2M Ir (-12.7%)` |
+| [Batched KD-Tree Leaf Bit Coding And Bulk DirectBitEncoder Write](#batched-kd-tree-leaf-bit-coding-and-bulk-directbitencoder-write) | landed | `-1.6–8.3% enc & -0.6–11.7% dec (+1.4% raw dim=5 outlier), -35.19M Ir` |
+| [Const-Dimension KD-Tree Stack Walk](#const-dimension-kd-tree-stack-walk) | landed | `-3.5–12.1% KD-tree decode, -12.7% Ir (speed-0 enc +2.5–6.2% ms despite -2.4% Ir)` |
+| [Hybrid cl=6 Single-Row Encode Dispatch](#hybrid-cl6-single-row-encode-dispatch) | rejected | `hybrid cl=6 loses inlining (+24.5M Ir vs 7e19d86f, +33.6M Ir vs c29cdb20)` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -6614,9 +6615,11 @@ Changes across `crates/draco-core/src/attribute_quantization_transform.rs` and
 | `lidar dim=5` speed 0 / 5 / 8 | `9.89 / 8.66 / 8.31` | `9.40 / 8.08 / 7.89` | `-5.0 / -6.7 / -5.1%` |
 | `pos+rgb dim=6` speed 0 / 5 / 8 | `12.23 / 11.11 / 10.74` | `11.79 / 10.86 / 10.43` | `-3.6 / -2.3 / -2.9%` |
 
-Under Callgrind on Linux, `rgbd` speed 5 decode drops from `214,399,495` Ir
-(`a6290318`) to `206,336,261` Ir (`-8.06M` Ir, `-3.8%`), eliminating
-`write_u32_components_from_decoded` from the quantized float path.
+Under Callgrind on Linux, `rgbd` speed 5 `probe_decode_cloud` drops from
+`214,399,495` Ir (`a6290318`, whose decode path is unchanged across encoder-only
+`1a0acec1`) to `206,336,261` Ir (`-8.06M` Ir, `-3.8%`; `decode_attributes`
+itself is `206,334,998` Ir, excluding the `1,263` Ir outer decoder wrapper),
+eliminating `write_u32_components_from_decoded` from the quantized float path.
 
 Verdict: **landed**.
 
@@ -6799,11 +6802,15 @@ every configuration):
 | `raw kdtree dim=3..6` (`14b`) `cl=6` (dec) | `4.79 / 5.46 / 6.72 / 7.11` | `4.41 / 5.04 / 5.99 / 6.40` | `-7.9 / -7.7 / -10.9 / -10.0%` |
 | `raw kdtree dim=3..6` (`14b`) `cl=5` (dec) | `4.46 / 5.01 / 5.70 / 6.03` | `4.17 / 4.75 / 5.50 / 6.06` | `-6.5 / -5.2 / -3.5 / +0.5%` |
 
-Under Callgrind on Linux (`cg-rgbd-dec 5` against `7e19d86f`), total instructions
-drop `466,280,240 -> 407,231,132` Ir (`-59.05M` Ir, `-12.7%`): `encode_points`
+Under Callgrind on Linux (`cg-rgbd-dec 5`, which encodes then decodes a
+200k-point cloud against `7e19d86f`), total instructions drop
+`466,280,240 -> 407,231,132` Ir (`-59.05M` Ir, `-12.7%`): `encode_points`
 drops `242,738,937 -> 210,784,617` Ir (`-31.95M` Ir, `-13.2%`), and
 `decode_attributes` drops `163,689,495 -> 136,597,032` Ir (`-27.09M` Ir,
-`-16.6%`).
+`-16.6%`). On `cg-rgbd 0` (`cl=6` encode only), `c29cdb20` also executes fewer
+instructions than `7e19d86f` (`377,365,796 -> 368,307,498` Ir, `-9.06M` Ir,
+`-2.4%`), so the `+2.5..6.2%` speed-0 wall-clock slowdown above reflects larger
+monomorphized code layout and run variance rather than extra dynamic work.
 
 `encode_leaf_fixed` is `#[inline(never)]` (2026-12-14, byte-identical
 output): its only caller is `encode_walk_fixed`, LLVM inlines it there, and
@@ -6811,3 +6818,42 @@ inlined, raw `cl = 5 / 2` encode measured `+4.0 / +5.2%` at dimension 6 and
 `+2.3 / +3.4%` at dimension 3.
 
 Verdict: **landed**.
+
+## Hybrid cl=6 Single-Row Encode Dispatch
+
+2026-12-14, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
+codegen unit, pinned to logical CPU 0) and Ubuntu WSL Callgrind (`Ir`). Safe
+Rust (`unsafe_code = "forbid"` in `draco-core`). Measured over `c29cdb20`.
+
+Tested gating `DynamicIntegerPointsKdTreeEncoder::encode_internal` with
+`if self.compression_level != 6` so `cl=6` (`speed 0` and raw `cl=6`) would use
+generic single-row `encode_walk` (`row`/`undo`) while keeping
+`encode_walk_fixed` for `cl != 6` (`speed 1..=8`) and `decode_walk_fixed` for
+all compression levels.
+
+Re-benchmarked `c29cdb20` (`encode_walk_fixed` for all `cl`) side-by-side in the
+same Windows thermal run alongside the hybrid patch to separate binary effects
+from run-to-run Windows spread relative to Round 121 (`17.90 ms` -> `18.18 ms`
+on `xyz dim=3` speed 0; FNV-1a hashes unchanged):
+
+| Case (`200k` points) | `c29cdb20` (`encode_walk_fixed`) | Hybrid `cl=6` (`encode_walk`) | Change |
+| --- | ---: | ---: | ---: |
+| `xyz dim=3` speed 0 (`enc ms`) | `18.18` | `19.14` | `+5.3%` |
+| `lidar dim=4` speed 0 (`enc ms`) | `17.96` | `19.12` | `+6.5%` |
+| `rgbd dim=4` (`a=0 / a=ff`) speed 0 (`enc ms`) | `23.02 / 24.27` | `24.50 / 25.80` | `+6.4 / +6.3%` |
+| `lidar dim=5` speed 0 (`enc ms`) | `19.23` | `20.07` | `+4.4%` |
+| `pos+rgb dim=6` speed 0 (`enc ms`) | `23.81` | `25.15` | `+5.6%` |
+| `raw kdtree dim=3..6` (`14b`) `cl=6` (`enc ms`) | `18.20 / 19.62 / 20.75 / 21.40` | `18.79 / 20.26 / 21.55 / 22.08` | `+3.2..+3.9%` |
+| `raw kdtree dim=4` (`32b`) `cl=6` (`enc ms`) | `21.06` | `21.87` | `+3.8%` |
+
+Why the hybrid patch does *not* reproduce `7e19d86f`'s `cl=6` performance:
+on `7e19d86f` (`cg-rgbd 0`), `encode_walk` was the sole walk for `dim = 3..=6`,
+so LLVM inlined `get_and_encode_axis` and `partition` into `encode_walk`
+(`377,365,796` Ir). Keeping `encode_walk_fixed<3..=6>` alive alongside
+`encode_walk` prevents that inlining in the hybrid binary (`401,885,119` Ir on
+`cg-rgbd 0` — **`+24.52M` Ir (`+6.5%`)** over `7e19d86f` and **`+33.58M` Ir
+(`+9.1%`)** over `c29cdb20`'s `368,307,498` Ir). Keeping `encode_walk_fixed`
+for all compression levels is strictly faster at `cl=6` than the hybrid
+dispatch.
+
+Verdict: **rejected**.

@@ -107,6 +107,10 @@ impl DirectBitDecoder {
     /// Reads `DIM` sequential bit fields in rotated axis order starting at
     /// `start_axis`, when their total width `total_bits` fits in `1..=32` bits,
     /// from a single 64-bit window lookup.
+    ///
+    /// `total_bits` must be the sum of `nbits`, which the caller has already
+    /// computed to choose this path. With that sum at most 32, every field is
+    /// too, so the fields need no check of their own.
     #[inline]
     pub(crate) fn decode_rotated_bits_32<const DIM: usize>(
         &mut self,
@@ -118,6 +122,7 @@ impl DirectBitDecoder {
         if total_bits == 0 || total_bits > 32 || start_axis >= DIM {
             return false;
         }
+        debug_assert_eq!(nbits.iter().sum::<u32>(), total_bits);
         let mut acc = match self.bits.get(self.pos..) {
             Some([word_l, word_r, ..]) => {
                 ((u64::from(*word_l) << 32) | u64::from(*word_r)) << self.num_used_bits
@@ -135,9 +140,6 @@ impl DirectBitDecoder {
         for _ in 0..DIM {
             let nb = nbits[j];
             out[j] = if nb != 0 {
-                if nb > 32 {
-                    return false;
-                }
                 let val = (acc >> (64 - nb)) as u32;
                 acc <<= nb;
                 val
@@ -332,15 +334,49 @@ mod tests {
             }
         }
 
-        // Single-word tail exact fit and overflow rejection.
+        // Single-word tail exact fit, cursor preservation on rejection, re-read
+        // after error, and single 32-bit component reads (aligned & cross-word).
         let mut dec = DirectBitDecoder::new();
-        dec.bits.push(0xABCD_0000);
         let mut out = [0u32; 3];
+        assert!(!dec.decode_rotated_bits_32(0, &[1, 0, 0], 1, &mut out));
+        assert_eq!((dec.pos, dec.num_used_bits), (0, 0));
+
+        dec.bits.push(0xABCD_1234);
         assert!(!dec.decode_rotated_bits_32(0, &[8, 8, 17], 33, &mut out));
         assert!(!dec.decode_rotated_bits_32(3, &[8, 8, 8], 24, &mut out));
         assert!(!dec.decode_rotated_bits_32(0, &[0, 0, 0], 0, &mut out));
+        assert_eq!((dec.pos, dec.num_used_bits), (0, 0));
+
         assert!(dec.decode_rotated_bits_32(1, &[0, 8, 8], 16, &mut out));
         assert_eq!(out, [0, 0xAB, 0xCD]);
+        assert_eq!((dec.pos, dec.num_used_bits), (0, 16));
+
+        // Overflow preserves cursor so a valid exact-tail read still succeeds.
         assert!(!dec.decode_rotated_bits_32(0, &[8, 8, 1], 17, &mut out));
+        assert_eq!((dec.pos, dec.num_used_bits), (0, 16));
+        assert!(dec.decode_rotated_bits_32(2, &[0, 0, 16], 16, &mut out));
+        assert_eq!(out, [0, 0, 0x1234]);
+        assert_eq!((dec.pos, dec.num_used_bits), (1, 0));
+        assert!(!dec.decode_rotated_bits_32(0, &[1, 0, 0], 1, &mut out));
+        assert_eq!((dec.pos, dec.num_used_bits), (1, 0));
+
+        let mut dec32 = DirectBitDecoder::new();
+        dec32
+            .bits
+            .extend_from_slice(&[0xDEAD_BEEF, 0xCAFE_0000, 0x0000_BABE]);
+        assert!(dec32.decode_rotated_bits_32(0, &[32, 0, 0], 32, &mut out));
+        assert_eq!(out, [0xDEAD_BEEF, 0, 0]);
+        assert_eq!((dec32.pos, dec32.num_used_bits), (1, 0));
+
+        let mut tmp = 0u32;
+        assert!(dec32.decode_least_significant_bits32(16, &mut tmp));
+        assert_eq!(tmp, 0xCAFE);
+        assert!(dec32.decode_rotated_bits_32(1, &[0, 32, 0], 32, &mut out));
+        assert_eq!(out, [0, 0, 0]);
+        assert_eq!((dec32.pos, dec32.num_used_bits), (2, 16));
+        let mut tail = 0u32;
+        assert!(dec32.decode_least_significant_bits32(16, &mut tail));
+        assert_eq!(tail, 0xBABE);
+        assert_eq!((dec32.pos, dec32.num_used_bits), (3, 0));
     }
 }
