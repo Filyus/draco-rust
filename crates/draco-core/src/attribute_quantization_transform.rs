@@ -720,6 +720,7 @@ impl AttributeQuantizationTransform {
     pub(crate) fn inverse_transform_strided_u32(
         &self,
         decoded: &[u32],
+        num_values: usize,
         total_dimensionality: usize,
         offset: usize,
         target_attribute: &mut PointAttribute,
@@ -738,7 +739,6 @@ impl AttributeQuantizationTransform {
             return Err(truncated());
         }
 
-        let num_values = target_attribute.size();
         const COMPONENT_SIZE: usize = std::mem::size_of::<u32>();
         let Some(tight_stride) = num_components.checked_mul(COMPONENT_SIZE) else {
             return Err(overflow());
@@ -839,6 +839,12 @@ impl AttributeQuantizationTransform {
         if !VALID_QUANTIZATION_BITS.contains(&self.quantization_bits) {
             return Err(invalid_quantization_bits(self.quantization_bits));
         }
+        if attribute.data_type() != DataType::Float32 {
+            return Err(DracoError::invalid_parameter(format!(
+                "Quantization requires Float32 source attribute, got {:?}",
+                attribute.data_type()
+            )));
+        }
         let num_components = attribute.num_components() as usize;
         if self.min_values.len() < num_components {
             return Err(DracoError::invalid_parameter(format!(
@@ -885,7 +891,9 @@ impl AttributeQuantizationTransform {
                 if num_components == 3 {
                     let mins = [self.min_values[0], self.min_values[1], self.min_values[2]];
                     for (raw, dst_entry) in src
-                        .as_chunks::<12>()
+                        .as_chunks::<4>()
+                        .0
+                        .as_chunks::<3>()
                         .0
                         .iter()
                         .zip(dst.chunks_exact_mut(total_dimensionality))
@@ -946,7 +954,7 @@ impl AttributeQuantizationTransform {
     #[inline(always)]
     fn quantize_xyz_chunk(
         &self,
-        raw: &[u8; 12],
+        components: &[[u8; 4]; 3],
         mins: [f32; 3],
         quantizer: &Quantizer,
         max_quantized_value: i32,
@@ -954,9 +962,6 @@ impl AttributeQuantizationTransform {
         let quantize = |bytes: [u8; 4], min: f32| {
             let val = f32::from_le_bytes(bytes) - min;
             self.stored_quantized(quantizer.quantize_float(val), max_quantized_value) as u32
-        };
-        let (components, []) = raw.as_chunks::<4>() else {
-            unreachable!("12 bytes are three 4-byte components")
         };
         [
             quantize(components[0], mins[0]),
@@ -1250,6 +1255,12 @@ impl AttributeTransform for AttributeQuantizationTransform {
 
         if !VALID_QUANTIZATION_BITS.contains(&self.quantization_bits) {
             return Err(invalid_quantization_bits(self.quantization_bits));
+        }
+        if attribute.data_type() != DataType::Float32 {
+            return Err(DracoError::invalid_parameter(format!(
+                "Quantization requires Float32 source attribute, got {:?}",
+                attribute.data_type()
+            )));
         }
 
         Ok(())
@@ -2008,7 +2019,7 @@ mod tests {
             )
             .unwrap();
         transform
-            .inverse_transform_strided_u32(&tight_decoded, 3, 0, &mut tight_deferred)
+            .inverse_transform_strided_u32(&tight_decoded, entries.len(), 3, 0, &mut tight_deferred)
             .unwrap();
         assert_eq!(tight_deferred.buffer().data(), expected.buffer().data());
 
@@ -2027,7 +2038,13 @@ mod tests {
             entries.len(),
         );
         transform
-            .inverse_transform_strided_u32(&strided_decoded, 5, 2, &mut strided_presized)
+            .inverse_transform_strided_u32(
+                &strided_decoded,
+                entries.len(),
+                5,
+                2,
+                &mut strided_presized,
+            )
             .unwrap();
         assert_eq!(strided_presized.buffer().data(), expected.buffer().data());
 
@@ -2043,7 +2060,13 @@ mod tests {
             )
             .unwrap();
         transform
-            .inverse_transform_strided_u32(&strided_decoded, 5, 2, &mut strided_deferred)
+            .inverse_transform_strided_u32(
+                &strided_decoded,
+                entries.len(),
+                5,
+                2,
+                &mut strided_deferred,
+            )
             .unwrap();
         assert_eq!(strided_deferred.buffer().data(), expected.buffer().data());
 
@@ -2059,14 +2082,15 @@ mod tests {
             )
             .unwrap();
         assert!(transform
-            .inverse_transform_strided_u32(&strided_decoded, 5, 3, &mut err_target)
+            .inverse_transform_strided_u32(&strided_decoded, entries.len(), 5, 3, &mut err_target)
             .is_err());
         assert!(transform
             .inverse_transform_strided_u32(
                 &tight_decoded[..tight_decoded.len() - 1],
+                entries.len(),
                 3,
                 0,
-                &mut err_target
+                &mut err_target,
             )
             .is_err());
     }
