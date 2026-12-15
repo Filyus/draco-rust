@@ -151,6 +151,11 @@ impl Default for SinkSlot {
     }
 }
 
+/// Next local corner index (`(local + 1) % 3`) within a triangle face.
+pub(crate) const NEXT_LOCAL: [usize; 3] = [1, 2, 0];
+/// Previous local corner index (`(local + 2) % 3`) within a triangle face.
+pub(crate) const PREV_LOCAL: [usize; 3] = [2, 0, 1];
+
 /// Whether [`CornerTable::break_non_manifold_edges`] populated
 /// `vertex_corners` directly or fell back to `compute_vertex_corners`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1227,9 +1232,6 @@ impl CornerTable {
         //
         // Within a face, the corner after `local` and the one before it, as
         // tables, so the loop below needs no wrap arithmetic.
-        const NEXT_LOCAL: [usize; 3] = [1, 2, 0];
-        const PREV_LOCAL: [usize; 3] = [2, 0, 1];
-
         // Walked a face at a time: the three vertices each corner needs are its
         // own face's, so reading the triple once replaces, per corner, the wrap
         // arithmetic in `next`/`previous` and three checked map lookups. Same

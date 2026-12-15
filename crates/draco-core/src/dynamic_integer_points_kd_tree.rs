@@ -81,6 +81,25 @@ fn next_axis<const DIM: usize>(axis: usize) -> usize {
     }
 }
 
+/// The per-axis bit widths a leaf still carries below `levels`, and their sum.
+#[inline(always)]
+fn leaf_widths<const DIM: usize>(bit_length: u32, levels: &[u32; DIM]) -> ([u32; DIM], u32) {
+    let mut nbits = [0u32; DIM];
+    let mut total_bits = 0u32;
+    for j in 0..DIM {
+        let nb = bit_length - levels[j];
+        nbits[j] = nb;
+        total_bits += nb;
+    }
+    (nbits, total_bits)
+}
+
+#[cfg(feature = "encoder")]
+#[inline(always)]
+fn bit_is_constant(all_fit: bool, axis_or: u32, axis_and: u32, bit: u32) -> bool {
+    all_fit && ((axis_or & bit) == 0 || (axis_and & bit) != 0)
+}
+
 /// The axis a compression level 6 node of fewer than 64 points splits on:
 /// the one split the fewest times, and the first of them on a tie. The stream
 /// does not carry it, so the encoder and the decoder have to agree on it
@@ -139,15 +158,16 @@ fn partition_fixed<const DIM: usize>(pts: &mut [[u32; DIM]], axis: usize, value:
     }
 }
 
+const LARGE_NODE: usize = 128;
+const MIN_BLOCK_TRANSITIONS: u32 = 4;
+
 fn partition_fixed_axis<const DIM: usize, const AXIS: usize>(
     pts: &mut [[u32; DIM]],
     value: u32,
 ) -> usize {
     // Keep the small-node fast path free of block-buffer stack frames and
-    // slice-reindexing overhead: >95% of KD-tree partition calls have < 128
-    // points, so dispatching large nodes into an out-of-line helper avoids
-    // inflating the hot scalar path.
-    if pts.len() >= 128 {
+    // slice-reindexing overhead by dispatching large nodes out-of-line.
+    if pts.len() >= LARGE_NODE {
         return partition_fixed_axis_large::<DIM, AXIS>(pts, value);
     }
     partition_fixed_axis_scalar::<DIM, AXIS>(pts, value)
@@ -225,7 +245,7 @@ fn partition_fixed_axis_large<const DIM: usize, const AXIS: usize>(
         transitions += u32::from(cur != prev_r);
         prev_r = cur;
     }
-    if transitions < 4 {
+    if transitions < MIN_BLOCK_TRANSITIONS {
         return partition_fixed_axis_scalar::<DIM, AXIS>(pts, value);
     }
 
@@ -601,8 +621,12 @@ impl DynamicIntegerPointsKdTreeEncoder {
             if r > 0 {
                 any_remaining = true;
                 let bit = 1u32 << (r - 1);
-                let cb = self.all_fit_in_bit_length
-                    && ((self.axis_or[i] & bit) == 0 || (self.axis_and[i] & bit) != 0);
+                let cb = bit_is_constant(
+                    self.all_fit_in_bit_length,
+                    self.axis_or[i],
+                    self.axis_and[i],
+                    bit,
+                );
                 is_const[i] = cb;
                 if cb && first_const.is_none() {
                     first_const = Some(i);
@@ -681,8 +705,12 @@ impl DynamicIntegerPointsKdTreeEncoder {
             self.num_remaining_bits[i] = rem;
             if rem > 0 {
                 let bit = 1u32 << (rem - 1);
-                let cb = self.all_fit_in_bit_length
-                    && ((self.axis_or[i] & bit) == 0 || (self.axis_and[i] & bit) != 0);
+                let cb = bit_is_constant(
+                    self.all_fit_in_bit_length,
+                    self.axis_or[i],
+                    self.axis_and[i],
+                    bit,
+                );
                 if cb && first_const.is_none() {
                     first_const = Some(i);
                 }
@@ -749,16 +777,8 @@ impl DynamicIntegerPointsKdTreeEncoder {
         axis_start: usize,
         levels: &[u32; DIM],
     ) {
-        let mut nbits = [0u32; DIM];
-        let mut total_bits = 0u32;
-        for j in 0..DIM {
-            let nb = self.bit_length - levels[j];
-            nbits[j] = nb;
-            total_bits += nb;
-        }
-        if total_bits == 0 {
-            return;
-        }
+        let (nbits, total_bits) = leaf_widths(self.bit_length, levels);
+        debug_assert!(total_bits > 0);
         let pts = &points.as_slice().as_chunks::<DIM>().0[begin..end];
         if total_bits <= 32 {
             for pt in pts {
@@ -1276,20 +1296,8 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
         levels: &[u32; DIM],
         out: &mut Vec<u32>,
     ) -> bool {
-        let mut nbits = [0u32; DIM];
-        let mut total_bits = 0u32;
-        for j in 0..DIM {
-            let nb = self.bit_length - levels[j];
-            nbits[j] = nb;
-            total_bits += nb;
-        }
-        if total_bits == 0 {
-            for _ in 0..num_remaining_points {
-                out.extend_from_slice(base);
-                self.num_decoded_points += 1;
-            }
-            return true;
-        }
+        let (nbits, total_bits) = leaf_widths(self.bit_length, levels);
+        debug_assert!(total_bits > 0);
         if total_bits <= 32 {
             for _ in 0..num_remaining_points {
                 let mut pt = [0u32; DIM];

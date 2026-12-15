@@ -79,29 +79,35 @@ impl DirectBitDecoder {
         self.num_used_bits = used & 31;
     }
 
+    /// Loads the next `width` (`1..=32`) bits left-aligned at the top of a `u64`
+    /// window, returning `None` if fewer than `width` bits remain.
+    #[inline(always)]
+    fn peek_window_64(&self, width: u32) -> Option<u64> {
+        match self.bits.get(self.pos..) {
+            Some([word_l, word_r, ..]) => {
+                Some(((u64::from(*word_l) << 32) | u64::from(*word_r)) << self.num_used_bits)
+            }
+            Some([word]) => {
+                if width > 32 - self.num_used_bits {
+                    return None;
+                }
+                Some(u64::from(*word) << (32 + self.num_used_bits))
+            }
+            _ => None,
+        }
+    }
+
     #[inline]
     pub fn decode_least_significant_bits32(&mut self, nbits: u32, value: &mut u32) -> bool {
         if nbits == 0 || nbits > 32 {
             return false;
         }
-        match self.bits.get(self.pos..) {
-            Some([word_l, word_r, ..]) => {
-                let window = (u64::from(*word_l) << 32) | u64::from(*word_r);
-                *value = ((window << self.num_used_bits) >> (64 - nbits)) as u32;
-                self.consume(nbits);
-                true
-            }
-            Some([word]) => {
-                let remaining = 32 - self.num_used_bits;
-                if nbits > remaining {
-                    return false;
-                }
-                *value = (*word << self.num_used_bits) >> (32 - nbits);
-                self.consume(nbits);
-                true
-            }
-            _ => false,
-        }
+        let Some(window) = self.peek_window_64(nbits) else {
+            return false;
+        };
+        *value = (window >> (64 - nbits)) as u32;
+        self.consume(nbits);
+        true
     }
 
     /// Reads `DIM` sequential bit fields in rotated axis order starting at
@@ -125,17 +131,8 @@ impl DirectBitDecoder {
             return false;
         }
         debug_assert_eq!(nbits.iter().sum::<u32>(), total_bits);
-        let mut acc = match self.bits.get(self.pos..) {
-            Some([word_l, word_r, ..]) => {
-                ((u64::from(*word_l) << 32) | u64::from(*word_r)) << self.num_used_bits
-            }
-            Some([word]) => {
-                if total_bits > 32 - self.num_used_bits {
-                    return false;
-                }
-                u64::from(*word) << (32 + self.num_used_bits)
-            }
-            _ => return false,
+        let Some(mut acc) = self.peek_window_64(total_bits) else {
+            return false;
         };
 
         let mut j = start_axis;

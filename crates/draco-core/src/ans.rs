@@ -9,6 +9,56 @@ pub const ANS_P8_PRECISION: u32 = 256;
 pub const ANS_L_BASE: u32 = 4096;
 pub const ANS_IO_BASE: u32 = 256;
 
+/// Precomputed Alverson reciprocal step for division-free rANS/rABS encoding.
+///
+/// Replaces `state / prob` with `((state * reciprocal) >> 32) >> shift`, where
+/// `reciprocal = ceil(2^(31 + l) / prob)` and `l = bitlen(prob - 1)`. The
+/// error of the rounded-up reciprocal is below `prob <= 2^l`, which keeps the
+/// quotient exact for every `state < 2^31`. `prob == 1` has no such
+/// reciprocal and folds the division into `bias` instead (`quot = state - 1`).
+#[cfg(feature = "encoder")]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ReciprocalStep {
+    pub(crate) renorm_bound: u32,
+    pub(crate) reciprocal: u32,
+    pub(crate) shift: u32,
+    pub(crate) bias: u32,
+    pub(crate) complement: u32,
+}
+
+#[cfg(feature = "encoder")]
+impl ReciprocalStep {
+    #[inline]
+    pub(crate) fn new(prob: u32, precision: u32, renorm_bound: u32, bias: u32) -> Self {
+        let complement = precision - prob;
+        if prob < 2 {
+            return Self {
+                renorm_bound,
+                reciprocal: u32::MAX,
+                shift: 0,
+                bias: bias + precision - 1,
+                complement,
+            };
+        }
+        let shift = 32 - (prob - 1).leading_zeros();
+        Self {
+            renorm_bound,
+            reciprocal: ((1u64 << (shift + 31)).div_ceil(u64::from(prob))) as u32,
+            shift: shift - 1,
+            bias,
+            complement,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn advance_state(self, state: u32) -> u32 {
+        let quotient = ((u64::from(state) * u64::from(self.reciprocal)) >> 32) as u32 >> self.shift;
+        state
+            .wrapping_add(self.bias)
+            .wrapping_add(quotient.wrapping_mul(self.complement))
+    }
+}
+
 pub struct AnsCoder {
     pub buf: Vec<u8>,
     pub state: u32,
