@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-130 rounds: 87 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
+131 rounds: 88 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -170,6 +170,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Local 64-Bit Window In Tagged Symbol Decoding](#local-64-bit-window-in-tagged-symbol-decoding) | landed | `cg-bunny-dec -0.72M Ir (-3.4%); 32b-refill bitbuf rejected (+45.4k Bcm)` |
 | [Adaptive Block Partition For KD-Tree Encoding](#adaptive-block-partition-for-kd-tree-encoding) | landed | `raw KD-tree -21.8–28.3%, RGBD -5.3–5.6%, xyz/pos+rgb neutral (+0.0–0.3%), lidar dim=4 speed 5/8 +0–0.7% (the `+1.3–1.5%` of the full matrix does not reproduce in isolation)` |
 | [Hot-Path Rule Deduplication And 3-Component Dequantization](#hot-path-rule-deduplication-and-3-component-dequantization) | landed | `cg-rgbd-dec 5 -7.00M Ir (-6.07%, -1.0M Bc); cg-rgbd 5 -0.84M Ir (-0.35%); shared ReciprocalStep, read_le_bits64, peek_window_64, leaf_widths, bit_is_constant` |
+| [Bit-Coder Reserve Sizing And Seam Order Hoist](#bit-coder-reserve-sizing-and-seam-order-hoist) | landed | `RAnsBitEncoder entropy-sized scratch reuse (1.19 MiB -> 45.0 KiB reserved for 10M bits at zero_prob 255), DirectBitDecoder::end_decoding frees buffer, connectivity_corner_order hoisted out of attribute loop; Ir neutral (+0.00–0.06%)` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -7347,5 +7348,34 @@ counts, not time.
 | `cg-rgb6 5` | `210.77M / 33.04M / 2,437,865` | `210.82M / 32.95M / 2,375,099` | `+0.02%` (`-62.8k Bcm`) |
 | `cg-bunny-enc 5` | `136.66M / 30.55M / 874,584` | `136.66M / 30.55M / 874,519` | `+0.00%` |
 | `cg-bunny-dec 5` | `20.81M / 3.85M / 81,210` | `20.81M / 3.85M / 81,209` | `0.00%` |
+
+Verdict: **landed**.
+
+## Bit-Coder Reserve Sizing And Seam Order Hoist
+
+2026-12-15, WSL Callgrind (`--branch-sim=yes`, `opt-probe` release LTO, one
+codegen unit). Safe Rust (`unsafe_code = "forbid"` in `draco-core`). Measured
+over `9ef3241f`.
+
+Memory-footprint reductions without breaking public semver:
+- `RAnsBitEncoder::end_encoding`: replaced raw `bits.len() * 4 + 8` reservation
+  with a binary-entropy estimate from `zero_prob` (`-(p0*log2(p0) + p1*log2(p1))`
+  bits/symbol + 16 B) and reused an internal `ans_scratch: Vec<u8>` across
+  calls. For 10M bits at `zero_prob = 255` the reservation drops from
+  `1.19 MiB` to `45.0 KiB` (an estimate, not a bound: a stream that codes
+  larger grows the buffer).
+- `DirectBitDecoder::end_decoding`: clears and shrinks `self.bits` immediately
+  on stream end instead of retaining the copied `Vec<u32>` until the decoder is
+  dropped. (Borrowing `&'a [u8]` directly would change the public
+  `DirectBitDecoder` type signature, so it is deferred to a major release.)
+- `MeshEdgebreakerEncoder::encode_attribute_seams`: hoisted
+  `connectivity_corner_order()` out of the `for attr_conn` loop so multi-
+  attribute meshes build the corner-order vector once instead of once per
+  non-position attribute.
+
+Callgrind across all 6 probes stayed neutral (`+0.00%..+0.06% Ir`):
+`cg-rgbd 5` `243.18M -> 243.33M`, `cg-rgbd-dec 5` `108.32M -> 108.39M`,
+`cg-xyz 5` `169.85M -> 169.92M`, `cg-rgb6 5` `210.82M -> 210.86M`,
+`cg-bunny-enc 5` `136.66M -> 136.67M`, `cg-bunny-dec 5` `20.81M -> 20.81M`.
 
 Verdict: **landed**.
