@@ -90,6 +90,9 @@ npm install --prefix proposals/gaussian-splatting-draco/target/bench --no-audit 
 node proposals/gaussian-splatting-draco/compare.mjs
 ```
 
+The package versions above are intentionally pinned to the releases used to
+collect the table below so the comparison stays reproducible.
+
 Both GLBs carry the same mesh stream and produce byte-identical splat data.
 The Meshopt arm stores the interleaved source using lossless ATTRIBUTES mode.
 The timer covers in-memory GLB parsing, both geometry decodes and materializing

@@ -18,73 +18,39 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Performance
 
-- **KD-tree encode constant-bit skip and `dim = 3..=6` specialization.**
-  Determine constant-bit partitions in O(1) and short-circuit `cl=6` axis
-  scans on early globally constant bits via per-axis bitmasks, specialize
-  `PointDVector` and axis counting for `dim = 3..=6` with a single-iterator
-  `partition_fixed_axis`, and keep leaf bit widths in local stack variables
-  while preserving byte-identical output.
-- **Faster KD-tree bit streams and attribute unpacking.** Buffer
-  `DirectBitEncoder` in `u64`, decode `DirectBitDecoder` from a 64-bit
-  two-word window, and avoid redundant `point_ids` allocations and per-point
-  checked indexing on identity-mapped KD-tree attributes.
-- **Division-free binary rABS encoding.** `RAnsBitEncoder::end_encoding`
-  replaces per-bit hardware division with a precomputed two-entry Alverson
-  reciprocal multiply and `FoldedBit32Encoder` uses a fixed 32-element array.
-- **Direct KD-tree float dequantization.** `KdTreeAttributesDecoder`
-  dequantizes quantized `Float32` attributes directly from decoded `u32`
-  samples into deferred `DataBuffer` storage, without building an
-  intermediate portable `Uint32` attribute unless the attribute's transform
-  is skipped.
-- **Faster bit-stream and rANS decoding.** `DirectBitDecoder` bulk-loads
-  32-bit words via slice chunking, `FoldedBit32Decoder` switches to a fixed
-  32-element array, and `AnsDecoder::read_normalize` keeps its buffer offset
-  local with bounds elision.
-- **Direct KD-tree float quantization and dense packing.**
-  `KdTreeAttributesEncoder` quantizes `Float32` attributes straight into its
-  `PointDVector` buffer without intermediate portable `Uint32` allocations,
-  packs dense identity `Uint8`/`Uint16`/`Uint32` attributes from slice
-  chunks, and computes the tree bit length with a bitwise-OR reduction.
-- **Batched KD-tree leaf bit coding and bulk bit-buffer flush.** Pack and
-  unpack 1..=32-bit KD-tree leaf remainders for `dim = 3..=6` in a single
-  bit-stream window per point, and flush `DirectBitEncoder` words to the
-  output in one copy.
-- **Const-dimension KD-tree stack walk (`dim = 3..=6`).** Specialize
-  `DynamicIntegerPointsKdTreeEncoder` and `DynamicIntegerPointsKdTreeDecoder`
-  with fixed-size `[u32; DIM]` stack frames, in-place right-child continuation,
-  and inline small-node `cl=6` axis selection on both encode and decode,
-  avoiding undo-log unwinding and dynamic row slicing for 3-to-6-dimensional
-  clouds.
-- **Fewer per-bit branches in binary rANS bit coders.** Store `AnsDecoder`
-  inline with precomputed `prob_one` in `RAnsBitDecoder` (removing the
-  per-bit `Option` branch and probability subtraction) and make
-  `RAnsBitEncoder::encode_bit` branch-free on the bit value by tracking only
-  `one_count`.
-- **Single-pass `CornerTable` vertex-corner population on manifold meshes.**
-  Populate `vertex_corners` during `CornerTable::break_non_manifold_edges` on
-  manifold meshes without degenerate faces, falling back to
-  `compute_vertex_corners` only when non-manifold topology or degenerate faces
-  are present.
-- **Faster EdgeBreaker attribute seam detection and encoding.** Walk
-  `EdgebreakerAttributeConnectivity::build` face by face against flattened
-  face indices with an identity-mapping fast path, and index face corners
-  directly in `encode_attribute_seams` while reusing `visited_faces`.
-- **Direct 64-bit bit window in tagged symbol decoding.** Read tagged symbol
-  values in `symbol_encoding::decode_tagged_symbols` from a local 8-byte
-  window with a per-chunk hoisted mask instead of per-component
-  `DecoderBuffer` bit-reader calls.
-- **Adaptive block partition for KD-tree encoding (`dim = 3..=6`).** On
-  partitions of at least 128 points in `PointDVector::partition`, sample
-  endpoint predicate transitions and switch to an out-of-line exact-permutation
-  two-ended block partition (`BLOCK = 32`) on high-entropy axes while keeping
-  the scalar scan for structured clouds with long monotone runs, preserving
-  byte-identical bitstreams.
+- **Faster KD-tree point-cloud encoding.** Added constant-bit partition
+  short-circuits, fixed-dimension (`dim = 3..=6`) tree traversal and bitmask
+  adaptive block partitioning, direct `Float32` quantization and dense integer
+  packing without intermediate portable buffers, and batched leaf bit coding,
+  preserving byte-identical bitstreams.
+- **Faster KD-tree point-cloud decoding.** Specialized `dim = 3..=6` tree
+  traversal and leaf unpacking, bulk-loaded bit streams from 64-bit windows,
+  and dequantized `Float32` attributes directly from decoded integer columns
+  into deferred output buffers.
+- **Faster and leaner binary rANS and bit-stream coding.** Replaced per-bit
+  division in binary rANS encoding with precomputed reciprocal multiplication,
+  reduced per-bit branches in both rANS and direct bit coders, sized rANS
+  scratch buffers from stream entropy with buffer reuse, and released
+  `DirectBitDecoder` scratch storage on stream end.
+- **Faster mesh `CornerTable` and EdgeBreaker coding.** Populated
+  `vertex_corners` in a single pass during non-manifold edge checks on clean
+  manifold meshes, walked faces directly during EdgeBreaker attribute seam
+  detection and encoding (hoisting corner-order construction out of the
+  attribute loop), and read standard EdgeBreaker traversal symbols from a
+  local 64-bit bit window.
+- **Faster tagged symbol decoding.** Entropy-coded values stored with the
+  tagged scheme are read from a local 64-bit bit window.
 
 ### Changed
 
 - `KdTreeAttributesEncoder::encode_attributes` (doc-hidden) no longer takes
   the point cloud: it encodes the `PointDVector` that
   `transform_attributes_to_portable_format` builds, which must run first.
+
+### Deprecated
+
+- `EdgebreakerAttributeConnectivity::is_corner_opposite_to_seam_edge`
+  (doc-hidden) has no caller left in the crate and is to be removed in 3.0.
 
 ## [2.6.0](https://github.com/Filyus/draco-rust/compare/draco-core-v2.5.1...draco-core-v2.6.0) - 2026-12-13
 
