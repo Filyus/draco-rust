@@ -311,8 +311,8 @@ impl PointAttribute {
     ///
     /// `num_unique_entries` still reports the declared count, because that is
     /// the ceiling the decode works towards; what is deferred is the memory.
-    /// Not for the KD-tree path, which writes at computed offsets and needs the
-    /// buffer sized first; that path bounds its own allocation instead.
+    /// The KD-tree decoder also uses `init_deferred` and sizes each attribute
+    /// buffer once the point count has been decoded and bounded.
     ///
     /// Used by decoder paths where the count comes from the bitstream and the
     /// value payload has not been validated yet.

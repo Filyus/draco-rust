@@ -111,8 +111,13 @@ impl<'a> RAnsBitDecoder<'a> {
         self.ans_decoder.rabs_desc_read_p1(self.prob_one)
     }
 
+    #[inline]
+    fn is_started(&self) -> bool {
+        self.prob_one != 0
+    }
+
     pub fn decode_least_significant_bits32(&mut self, nbits: i32, value: &mut u32) -> bool {
-        if nbits <= 0 || nbits > 32 || self.prob_one == 0 {
+        if nbits <= 0 || nbits > 32 || !self.is_started() {
             return false;
         }
 

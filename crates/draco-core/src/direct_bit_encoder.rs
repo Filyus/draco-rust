@@ -45,8 +45,9 @@ impl DirectBitEncoder {
     pub fn encode_least_significant_bits32(&mut self, nbits: u32, value: u32) {
         assert!(nbits > 0 && nbits <= 32);
 
-        // Mask off any bits above `nbits` while aligning the payload right below
-        // the bits already buffered in the upper half of `local_bits`.
+        // Shifting left by `64 - nbits` discards bits above `nbits` past bit 63,
+        // and shifting right by `num_local_bits` places the payload immediately
+        // below the `num_local_bits` buffered in the top bits of `local_bits`.
         self.local_bits |= ((value as u64) << (64 - nbits)) >> self.num_local_bits;
         self.num_local_bits += nbits;
         if self.num_local_bits >= 32 {

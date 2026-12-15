@@ -59,7 +59,7 @@ impl EdgebreakerAttributeConnectivity {
         let att = mesh.attribute(attribute_id);
         let identity_map = att.is_mapping_identity();
         let corner_points = mesh.faces().as_flattened();
-        let has_degenerate = corner_table.num_degenerated_faces > 0;
+        let has_degenerate = corner_table.num_degenerated_faces() > 0;
         let walkable = num_corners.min(corner_points.len());
 
         for (face_idx, opp_triple) in corner_table.opposite_corners[..walkable]
@@ -1822,6 +1822,11 @@ impl MeshEdgebreakerEncoder {
                     {
                         continue;
                     }
+                    // Boundary corners (`opp == INVALID_CORNER_INDEX`) are already
+                    // filtered out above, so every corner reaching here is interior.
+                    // `build` sets `seam_edges[c] = true` on boundary corners without
+                    // clearing `no_interior_seams`, which is why checking `no_interior`
+                    // here is equivalent to reading `seam_edges[c]`.
                     let is_seam = if no_interior { false } else { seam_edges[c] };
                     seam_encoder.encode_bit(is_seam);
                 }
