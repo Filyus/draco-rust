@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-133 rounds: 90 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
+134 rounds: 91 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -173,6 +173,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Bit-Coder Reserve Sizing And Seam Order Hoist](#bit-coder-reserve-sizing-and-seam-order-hoist) | landed | `RAnsBitEncoder entropy-sized scratch (System alloc, 10M zeros: 1.20 MiB -> 54.2 KiB) shared across FoldedBit32 streams (rgbd 200k enc -32 allocs / -76 KiB, peak unchanged), DirectBitDecoder::end_decoding frees buffer, seam corner order hoisted; Ir neutral (+0.00–0.06%)` |
 | [Bitmask Block Partition, Direct Fixed Partition Call, And Branchless Half Delta](#bitmask-block-partition-direct-fixed-partition-call-and-branchless-half-delta) | landed | `cg-rgbd/xyz/rgb6 5 -6.9–7.9% Ir; paired 4+4 enc -2.0–4.4% on xyz/lidar5/pos+rgb and rgbd speed 8, rgbd speed 0/5 and lidar4 within ±0.8%; raw kdtree -1.2–5.0% (dec ctrl -0.8..+0.9%)` |
 | [Branchless DirectBitEncoder::encode_bit And 64-Bit EdgeBreaker Symbol Window](#branchless-directbitencoderencode_bit-and-64-bit-edgebreaker-symbol-window) | landed | `branchless encode_bit: paired 4+4 enc -1.5–3.9% at speed 5 on every cloud, xyz -1.54% and pos+rgb -2.36% despite +0.35%/+0.83% Ir; 64b decode_symbol_stream -0.29–0.36% Ir; symmetric seam rejected (+3.96M Ir)` |
+| [KD-Tree Node-Size Histogram, Single-Pass Mask/Bits Scan, And Rejected Partition Variants](#kd-tree-node-size-histogram-single-pass-maskbits-scan-and-rejected-partition-variants) | landed | `single-pass OR/AND + bit_length: -0.30–0.77M Ir on rgbd/rgb6 but +0.14M on xyz, one fewer 3.2–4.8 MB scan, Callgrind only; dim 7–8 encode ~1.9x dim 6 (generic walk); known_split, LARGE_NODE = 64 and 16..127 branchless partition rejected` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -7507,3 +7508,52 @@ Tested three remaining bit-coder / EdgeBreaker speed ideas:
    140.63M`, `+2.9%`) and `+624k Bc`. Reverted.
 
 Verdict: **landed** (items 1–2 kept, item 3 rejected).
+
+## KD-Tree Node-Size Histogram, Single-Pass Mask/Bits Scan, And Rejected Partition Variants
+
+2026-12-15, WSL Callgrind (`--branch-sim=yes`, `opt-probe` release LTO, one
+codegen unit) and Windows CPU-0 (`rustc 1.100.0`). Safe Rust
+(`unsafe_code = "forbid"` in `draco-core`). Measured over `962cfbb2`.
+
+### Diagnostics: node-size histogram and `dim = 8` vs `dim = 6`
+
+Exact deterministic `partition_fixed` call and element counts on 200k-point
+clouds:
+
+| Node size bucket | `rgbd4_aff` speed 5 (`calls% / elems%`) | `xyz3` speed 5 (`calls% / elems%`) | `rgb6` speed 5 (`calls% / elems%`) | `rgbd4_aff` speed 0 (`calls% / elems%`) |
+| --- | ---: | ---: | ---: | ---: |
+| `3..7` | `71.0% / 18.4%` | `74.8% / 18.1%` | `81.9% / 22.7%` | `86.0% / 25.2%` |
+| `8..15` | `17.1% / 11.3%` | `14.9% / 9.1%` | `11.0% / 7.9%` | `8.0% / 6.4%` |
+| `16..31` | `7.0% / 9.2%` | `5.7% / 7.2%` | `3.8% / 5.6%` | `3.4% / 5.6%` |
+| `32..63` | `3.0% / 8.7%` | `2.5% / 6.4%` | `1.6% / 4.9%` | `1.1% / 3.9%` |
+| `64..127` | `0.9% / 5.0%` | `1.1% / 5.9%` | `0.8% / 5.2%` | `0.7% / 5.1%` |
+| `128..255` | `0.4% / 4.7%` | `0.5% / 5.7%` | `0.4% / 5.6%` | `0.4% / 4.8%` |
+| `256..1023` | `0.5% / 20.3%` | `0.4% / 10.5%` | `0.3% / 10.6%` | `0.3% / 9.5%` |
+| `1024+` | `0.1% / 22.5%` | `0.1% / 37.0%` | `0.1% / 37.5%` | `0.1% / 39.6%` |
+
+Raw 200k-point KD-tree (`14b`) `dim = 3..=8` medians on Windows:
+- `cl=6`: `dim=6` `15.26 ms` enc / `6.48 ms` dec → `dim=7` `28.89 ms` (+89%) / `8.22 ms`, `dim=8` `30.88 ms` (+102%) / `8.82 ms`.
+- `cl=5`: `dim=6` `12.69 ms` enc / `6.10 ms` dec → `dim=7` `23.08 ms` (+82%) / `7.58 ms`, `dim=8` `23.66 ms` (+86%) / `7.97 ms`.
+Decode scales nearly linearly with dimension (`+31%` for `8/6`), while encode
+jumps `~1.9x` above `dim = 6` because `dim > 6` falls back to the generic walk
+and scalar partition.
+
+### Ideas tested
+
+| Variant | `rgbd0` (`Ir / Bcm`) | `rgbd5` (`Ir / Bcm`) | `xyz5` (`Ir / Bcm`) | `rgb6_5` (`Ir / Bcm`) | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Base `962cfbb2` | `308.48M / 2,287,808` | `223.56M / 2,833,800` | `156.91M / 2,108,228` | `197.93M / 2,246,098` | baseline |
+| **Landed — single-pass `encode_points_auto_bits`** | `308.13M / 2,291,798` (`-354k`) | `223.26M / 2,812,685` (`-297k`) | `157.05M / 2,091,224` (`+140k`, `-17k Bcm`) | `197.16M / 2,255,005` (`-764k`) | **landed** |
+| Rejected — `best_axis_fixed` `known_split` skip | `307.45M / 2,297,013` (`-1.03M`) | `224.39M / 2,834,906` (`+837k`) | `157.02M / 2,099,143` (`+198k Bc`) | `198.02M / 2,244,361` (`+168k Bc`) | rejected (`cl=5` overhead) |
+| Rejected — `LARGE_NODE = 64` | `308.68M / 2,255,175` (`+551k`) | `224.07M / 2,771,138` (`+813k`) | `157.41M / 2,093,931` (`+361k`) | `197.54M / 2,254,554` (`+374k`) | rejected (`+Ir` from 16-pt probe on 64–127) |
+| Rejected — branchless 2-pass `16..127` | `314.71M / 2,126,311` (`+6.59M`) | `227.78M / 2,694,891` (`+4.52M`) | `163.91M / 2,097,116` (`+6.86M`) | `203.90M / 2,178,303` (`+6.74M`) | rejected (`+3.4–4.4% Ir` on structured clouds) |
+
+The single pass rests on Callgrind alone: no clock run backs it, and on `xyz` it
+costs `+140k Ir` for `17k` fewer mispredicts.
+
+Fusing child counts into the parent partition scan (idea 6) was not built: the
+histogram shows `>= 64` nodes at `cl=6` are only `0.8–1.2%` of calls (`~2.6k–4.2k`
+nodes) and `cl <= 5` never counts axes.
+
+Verdict: **landed** (single-pass `encode_points_auto_bits` kept; `known_split`,
+`LARGE_NODE = 64`, and 2-pass `16..127` partition rejected).
