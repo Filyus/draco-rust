@@ -129,21 +129,18 @@ impl KdTreeAttributesEncoder {
                             }
                         }
                     }
-                    for p in 0..num_points {
-                        let avi = att.mapped_index(PointIndex(p as u32));
-                        let base = avi.0 as usize * stride;
-                        let dst = point_vector.point_mut(p);
-                        for (c, &minv) in min_vals.iter().enumerate() {
-                            let signed = read_as_i32(
-                                att.buffer(),
-                                base + c * component_size,
-                                att.data_type(),
-                            )?;
+                    pack_mapped_points(
+                        att,
+                        num_points,
+                        num_processed_components,
+                        &mut point_vector,
+                        |buf, off, c| {
+                            let signed = read_as_i32(buf, off, att.data_type())?;
                             // Wrapping matches C++ `signed_point[c] - min_signed_values_[..]`
                             // cast to `uint32_t` even across full-range `i32` inputs.
-                            dst[num_processed_components + c] = signed.wrapping_sub(minv) as u32;
-                        }
-                    }
+                            Ok(signed.wrapping_sub(min_vals[c]) as u32)
+                        },
+                    )?;
                     self.min_signed_values
                         .extend(min_vals.into_iter().map(|value| (att_id, value)));
                 }
@@ -163,11 +160,12 @@ impl KdTreeAttributesEncoder {
                     }
                 }
                 DataType::Uint32 | DataType::Uint16 | DataType::Uint8 => {
-                    pack_integer_attribute_fallback(
+                    pack_mapped_points(
                         att,
                         num_points,
                         num_processed_components,
                         &mut point_vector,
+                        |buf, off, _| read_as_u32(buf, off, att.data_type()),
                     )?;
                 }
                 other => {
@@ -481,11 +479,16 @@ fn pack_dense<const W: usize>(
     }
 }
 
-fn pack_integer_attribute_fallback(
+fn pack_mapped_points(
     att: &crate::geometry_attribute::PointAttribute,
     num_points: usize,
     offset: usize,
     point_vector: &mut PointDVector,
+    mut read_component: impl FnMut(
+        &crate::data_buffer::DataBuffer,
+        usize,
+        usize,
+    ) -> Result<u32, DracoError>,
 ) -> Status {
     let num_att_components = att.num_components() as usize;
     if num_att_components == 0 || num_points == 0 {
@@ -494,8 +497,7 @@ fn pack_integer_attribute_fallback(
     let Ok(stride) = usize::try_from(att.byte_stride()) else {
         return Err(DracoError::general("Negative attribute byte stride"));
     };
-    let data_type = att.data_type();
-    let component_size = data_type.byte_length();
+    let component_size = att.data_type().byte_length();
     for p in 0..num_points {
         let avi = att.mapped_index(PointIndex(p as u32));
         let base = (avi.0 as usize)
@@ -503,7 +505,7 @@ fn pack_integer_attribute_fallback(
             .ok_or_else(|| DracoError::general("Attribute byte offset overflow"))?;
         let dst = point_vector.point_mut(p);
         for c in 0..num_att_components {
-            dst[offset + c] = read_as_u32(att.buffer(), base + c * component_size, data_type)?;
+            dst[offset + c] = read_component(att.buffer(), base + c * component_size, c)?;
         }
     }
     Ok(())
