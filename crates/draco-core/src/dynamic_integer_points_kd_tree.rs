@@ -210,16 +210,15 @@ fn partition_fixed_axis_large<const DIM: usize, const AXIS: usize>(
     // Exact-permutation invariant (required for byte-identical KD-tree leaves):
     // the scalar two-ended scan pairs the i-th misplaced element from the left
     // (`>= value`, ascending) with the i-th misplaced element from the right
-    // (`< value`, descending). `off_l[start_l..start_l + num_l]` holds the
-    // ascending offsets of misplaced elements in `pts[lo..lo + BLOCK]`, and
-    // `off_r[start_r..start_r + num_r]` holds the descending offsets (from
-    // `hi - 1` downwards) of misplaced elements in `pts[hi - BLOCK..hi]`.
-    // Swapping `num = num_l.min(num_r)` pairs in lockstep preserves that exact
-    // 1-to-1 pairing; whenever a block is exhausted (`num_l == 0` / `num_r == 0`),
-    // `lo` / `hi` advances by `BLOCK`. On loop exit, at most one side has
-    // unswapped misplaced offsets remaining, and advancing `lo` (or `hi`) to
-    // the first remaining offset places the scalar tail exactly on the next
-    // unpaired element.
+    // (`< value`, descending). Bit `i` of `mask_l` marks a misplaced element at
+    // `lo + i` in `pts[lo..lo + BLOCK]`, and bit `i` of `mask_r` marks a
+    // misplaced element at `hi - 1 - i` in `pts[hi - BLOCK..hi]`. Repeatedly
+    // swapping `trailing_zeros()` pairs and clearing the lowest set bit
+    // (`mask &= mask - 1`) preserves that exact 1-to-1 pairing in registers
+    // without stack offset arrays; whenever a mask reaches zero, `lo` / `hi`
+    // advances by `BLOCK`. On loop exit, at most one mask is non-zero, and
+    // advancing `lo` (or `hi`) by `trailing_zeros()` places the scalar tail
+    // exactly on the next unpaired element.
     //
     // Structured clouds with long monotone runs are already well predicted in
     // the scalar loop, where block offset buffers only add instructions. Sample
@@ -249,61 +248,50 @@ fn partition_fixed_axis_large<const DIM: usize, const AXIS: usize>(
         return partition_fixed_axis_scalar::<DIM, AXIS>(pts, value);
     }
 
-    let mut off_l = [0u8; BLOCK];
-    let mut off_r = [0u8; BLOCK];
-    let mut start_l = 0usize;
-    let mut num_l = 0usize;
-    let mut start_r = 0usize;
-    let mut num_r = 0usize;
+    let mut mask_l = 0u32;
+    let mut mask_r = 0u32;
 
     while hi - lo >= 2 * BLOCK {
-        if num_l == 0 {
-            start_l = 0;
-            let mut n = 0usize;
+        if mask_l == 0 {
+            let mut m = 0u32;
             for (i, p) in pts[lo..lo + BLOCK].iter().enumerate() {
-                off_l[n] = i as u8;
-                n += usize::from(p[AXIS] >= value);
+                m |= u32::from(p[AXIS] >= value) << i;
             }
-            num_l = n;
+            mask_l = m;
         }
-        if num_r == 0 {
-            start_r = 0;
-            let mut n = 0usize;
+        if mask_r == 0 {
+            let mut m = 0u32;
             for (i, p) in pts[hi - BLOCK..hi].iter().rev().enumerate() {
-                off_r[n] = i as u8;
-                n += usize::from(p[AXIS] < value);
+                m |= u32::from(p[AXIS] < value) << i;
             }
-            num_r = n;
+            mask_r = m;
         }
 
-        let num = num_l.min(num_r);
-        if num > 0 {
+        if mask_l != 0 && mask_r != 0 {
             let (left_block, rest) = pts[lo..hi].split_at_mut(BLOCK);
             let right_start = rest.len() - BLOCK;
             let right_block = &mut rest[right_start..];
-            for k in 0..num {
-                let li = off_l[start_l + k] as usize;
-                let ri = BLOCK - 1 - off_r[start_r + k] as usize;
+            while mask_l != 0 && mask_r != 0 {
+                let li = mask_l.trailing_zeros() as usize;
+                let ri = BLOCK - 1 - mask_r.trailing_zeros() as usize;
                 std::mem::swap(&mut left_block[li], &mut right_block[ri]);
+                mask_l &= mask_l - 1;
+                mask_r &= mask_r - 1;
             }
-            num_l -= num;
-            num_r -= num;
-            start_l += num;
-            start_r += num;
         }
 
-        if num_l == 0 {
+        if mask_l == 0 {
             lo += BLOCK;
         }
-        if num_r == 0 {
+        if mask_r == 0 {
             hi -= BLOCK;
         }
     }
 
-    if num_l > 0 {
-        lo += off_l[start_l] as usize;
-    } else if num_r > 0 {
-        hi -= off_r[start_r] as usize;
+    if mask_l != 0 {
+        lo += mask_l.trailing_zeros() as usize;
+    } else if mask_r != 0 {
+        hi -= mask_r.trailing_zeros() as usize;
     }
 
     lo + partition_fixed_axis_scalar::<DIM, AXIS>(&mut pts[lo..hi], value)
@@ -901,7 +889,8 @@ impl DynamicIntegerPointsKdTreeEncoder {
             } else if self.all_fit_in_bit_length && (self.axis_and[axis_index] & modifier) != 0 {
                 cur.begin
             } else {
-                points.partition(cur.begin, cur.end, axis_index, new_base_axis_value)
+                let slice = &mut points.as_mut_slice().as_chunks_mut::<DIM>().0[cur.begin..cur.end];
+                cur.begin + partition_fixed::<DIM>(slice, axis_index, new_base_axis_value)
             };
 
             let required_bits = most_significant_bit(num_remaining_points);
@@ -913,11 +902,10 @@ impl DynamicIntegerPointsKdTreeEncoder {
                 self.half_encoder.encode_bit(left);
             }
 
-            if left {
-                self.encode_number(required_bits, num_remaining_points / 2 - first_half);
-            } else {
-                self.encode_number(required_bits, num_remaining_points / 2 - second_half);
-            }
+            self.encode_number(
+                required_bits,
+                num_remaining_points / 2 - first_half.min(second_half),
+            );
 
             let mut child_levels = cur.levels;
             child_levels[axis_index] += 1;
