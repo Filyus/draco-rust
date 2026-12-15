@@ -768,15 +768,18 @@ impl AttributeQuantizationTransform {
             return target_attribute
                 .buffer_mut()
                 .try_fill_with(required_dst, |out| {
-                    if num_components == 3 && total_dimensionality == 3 && offset == 0 {
+                    if num_components == 3 {
                         let [m0, m1, m2] = [mins[0], mins[1], mins[2]];
-                        for &[q0, q1, q2] in src.as_chunks::<3>().0 {
-                            let f0 = dequantizer.dequantize_float(q0 as i32) + m0;
-                            let f1 = dequantizer.dequantize_float(q1 as i32) + m1;
-                            let f2 = dequantizer.dequantize_float(q2 as i32) + m2;
-                            out.extend_from_slice(&f0.to_le_bytes());
-                            out.extend_from_slice(&f1.to_le_bytes());
-                            out.extend_from_slice(&f2.to_le_bytes());
+                        for src_entry in src.chunks_exact(total_dimensionality) {
+                            let s = &src_entry[offset..offset + 3];
+                            let f0 = dequantizer.dequantize_float(s[0] as i32) + m0;
+                            let f1 = dequantizer.dequantize_float(s[1] as i32) + m1;
+                            let f2 = dequantizer.dequantize_float(s[2] as i32) + m2;
+                            let mut bytes = [0u8; 12];
+                            bytes[0..4].copy_from_slice(&f0.to_le_bytes());
+                            bytes[4..8].copy_from_slice(&f1.to_le_bytes());
+                            bytes[8..12].copy_from_slice(&f2.to_le_bytes());
+                            out.extend_from_slice(&bytes);
                         }
                     } else {
                         for src_entry in src.chunks_exact(total_dimensionality) {

@@ -2,6 +2,34 @@ use crate::status::DracoError;
 use crate::version::DEFAULT_MESH_VERSION;
 use std::mem;
 
+/// Reads `len` (`1..=32`) little-endian bits starting at `bit_offset` from
+/// `data` using a 64-bit window (`bit_shift <= 7`, `len <= 32`, total `<= 39`
+/// bits in `u64`) and an `< 8`-byte tail fallback. Caller supplies
+/// `mask = (1u64 << len) - 1`.
+#[inline(always)]
+pub(crate) fn read_le_bits64(data: &[u8], bit_offset: usize, len: u32, mask: u64) -> Option<u32> {
+    let byte_offset = bit_offset >> 3;
+    let bit_shift = (bit_offset & 7) as u32;
+    let raw = if let Some(chunk8) = data
+        .get(byte_offset..)
+        .and_then(|rest| rest.first_chunk::<8>())
+    {
+        u64::from_le_bytes(*chunk8)
+    } else {
+        let remaining = data.len().saturating_sub(byte_offset);
+        let needed_bytes = (bit_shift + len).div_ceil(8) as usize;
+        if remaining < needed_bytes {
+            return None;
+        }
+        let mut v = 0u64;
+        for i in 0..needed_bytes {
+            v |= u64::from(data[byte_offset + i]) << (i * 8);
+        }
+        v
+    };
+    Some(((raw >> bit_shift) & mask) as u32)
+}
+
 /// Input buffer for reading compressed Draco data.
 ///
 /// `DecoderBuffer` provides sequential byte and bit-level access to compressed data.
@@ -591,36 +619,16 @@ impl<'a> DecoderBuffer<'a> {
             return Err(DracoError::buffer("Bit width exceeds 32 bits"));
         }
 
-        let total_bit_offset = self.current_bit_offset;
-        let byte_offset = self.bit_start_pos + total_bit_offset / 8;
-        let bit_shift = (total_bit_offset % 8) as u32;
-
-        if byte_offset >= self.bit_stream_end_pos || byte_offset >= self.data.len() {
-            return Err(DracoError::buffer("Unexpected end of bit stream"));
-        }
         let available_end = self.bit_stream_end_pos.min(self.data.len());
-        let remaining = available_end - byte_offset;
-
-        // Fast path: read 8 bytes at once when enough data remains (avoids per-byte loop).
-        let raw = if remaining >= 8 {
-            let mut bytes = [0u8; 8];
-            bytes.copy_from_slice(&self.data[byte_offset..byte_offset + 8]);
-            u64::from_le_bytes(bytes)
-        } else {
-            let needed_bytes = (bit_shift + nbits).div_ceil(8) as usize;
-            if remaining < needed_bytes {
-                return Err(DracoError::buffer("Unexpected end of bit stream"));
-            }
-            let mut v = 0u64;
-            for i in 0..needed_bytes {
-                v |= (self.data[byte_offset + i] as u64) << (i * 8);
-            }
-            v
-        };
+        let bit_slice = self
+            .data
+            .get(self.bit_start_pos..available_end)
+            .ok_or_else(|| DracoError::buffer("Unexpected end of bit stream"))?;
         // Masking with a u64 keeps `nbits == 32` in range for the shift;
         // `1u32 << 32` is exactly the overflow this guards against.
         let mask = (1u64 << nbits) - 1;
-        let value = ((raw >> bit_shift) & mask) as u32;
+        let value = read_le_bits64(bit_slice, self.current_bit_offset, nbits, mask)
+            .ok_or_else(|| DracoError::buffer("Unexpected end of bit stream"))?;
 
         self.current_bit_offset += nbits as usize;
         Ok(value)

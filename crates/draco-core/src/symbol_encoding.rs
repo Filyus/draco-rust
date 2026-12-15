@@ -1037,28 +1037,13 @@ fn decode_tagged_symbols(
         let mask = (1u64 << len) - 1;
         let len_usize = len as usize;
         for _ in 0..num_components {
-            let byte_offset = bit_offset >> 3;
-            let bit_shift = (bit_offset & 7) as u32;
-            let raw = if let Some(chunk8) = data
-                .get(byte_offset..)
-                .and_then(|rest| rest.first_chunk::<8>())
-            {
-                u64::from_le_bytes(*chunk8)
-            } else {
-                let remaining = data.len().saturating_sub(byte_offset);
-                let needed_bytes = (bit_shift + len).div_ceil(8) as usize;
-                if remaining < needed_bytes {
-                    return Err(DracoError::buffer(format!(
-                        "Value bit stream ran out reading {len} bits in chunk {chunk} of {num_chunks}"
-                    )));
-                }
-                let mut v = 0u64;
-                for i in 0..needed_bytes {
-                    v |= u64::from(data[byte_offset + i]) << (i * 8);
-                }
-                v
+            let Some(val) = crate::decoder_buffer::read_le_bits64(data, bit_offset, len, mask)
+            else {
+                return Err(DracoError::buffer(format!(
+                    "Value bit stream ran out reading {len} bits in chunk {chunk} of {num_chunks}"
+                )));
             };
-            symbols.push(((raw >> bit_shift) & mask) as u32);
+            symbols.push(val);
             bit_offset += len_usize;
         }
     }

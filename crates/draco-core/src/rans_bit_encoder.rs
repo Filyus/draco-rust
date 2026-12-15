@@ -4,26 +4,16 @@
 //! buffers boolean bits, estimates the zero probability, and rANS-encodes them.
 //! Port of Draco's `rans_bit_encoder.h`.
 
-use crate::ans::{AnsCoder, ANS_IO_BASE, ANS_L_BASE, ANS_P8_PRECISION};
+use crate::ans::{AnsCoder, ReciprocalStep, ANS_IO_BASE, ANS_L_BASE, ANS_P8_PRECISION};
 use crate::bit_utils::{count_one_bits32, reverse_bits32};
 use crate::encoder_buffer::EncoderBuffer;
 
-/// Precomputed Alverson reciprocal step for binary rABS encoding.
-///
-/// `state / prob` becomes `(state * reciprocal) >> (32 + shift)` with
-/// `reciprocal = ceil(2^(31 + l) / prob)` and `l = bitlen(prob - 1)`. The
-/// error of the rounded-up reciprocal is below `prob <= 2^l`, which keeps the
-/// quotient exact for every `state < 2^31`; the rABS state stays below
-/// `ANS_L_BASE * ANS_IO_BASE = 2^20`. `prob == 1` has no such reciprocal and
-/// folds the division into `bias` instead (`quot = state - 1`).
+/// One binary rABS encode step: the shared reciprocal step plus the rABS
+/// renormalization bound. The rABS state stays below
+/// `ANS_L_BASE * ANS_IO_BASE = 2^20`, inside the `state < 2^31` range where
+/// [`ReciprocalStep`] is exact.
 #[derive(Clone, Copy)]
-struct RabsStep {
-    renorm_bound: u32,
-    reciprocal: u32,
-    shift: u32,
-    bias: u32,
-    complement: u32,
-}
+struct RabsStep(ReciprocalStep);
 
 impl RabsStep {
     /// The steps for a zero bit and a one bit at zero probability `p0`,
@@ -31,40 +21,21 @@ impl RabsStep {
     #[inline]
     fn pair(p0: u32) -> [Self; 2] {
         let p1 = ANS_P8_PRECISION - p0;
-        [Self::new(p0, p1, p1), Self::new(p1, p0, 0)]
-    }
-
-    #[inline]
-    fn new(prob: u32, complement: u32, bias: u32) -> Self {
-        let renorm_bound = (ANS_L_BASE / ANS_P8_PRECISION) * ANS_IO_BASE * prob;
-        if prob < 2 {
-            return Self {
-                renorm_bound,
-                reciprocal: u32::MAX,
-                shift: 0,
-                bias: bias + ANS_P8_PRECISION - 1,
-                complement,
-            };
-        }
-        let shift = 32 - (prob - 1).leading_zeros();
-        Self {
-            renorm_bound,
-            reciprocal: ((1u64 << (shift + 31)).div_ceil(u64::from(prob))) as u32,
-            shift: shift - 1,
-            bias,
-            complement,
-        }
+        let bound = |prob: u32| (ANS_L_BASE / ANS_P8_PRECISION) * ANS_IO_BASE * prob;
+        [
+            Self(ReciprocalStep::new(p0, ANS_P8_PRECISION, bound(p0), p1)),
+            Self(ReciprocalStep::new(p1, ANS_P8_PRECISION, bound(p1), 0)),
+        ]
     }
 
     #[inline(always)]
     fn write(self, state: u32, buf: &mut Vec<u8>) -> u32 {
         let mut s = state;
-        if s >= self.renorm_bound {
+        if s >= self.0.renorm_bound {
             buf.push((s & 0xFF) as u8);
             s >>= 8;
         }
-        let quot = (((u64::from(s) * u64::from(self.reciprocal)) >> 32) as u32) >> self.shift;
-        s + self.bias + quot * self.complement
+        self.0.advance_state(s)
     }
 }
 
