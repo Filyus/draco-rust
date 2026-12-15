@@ -12,6 +12,7 @@ use draco_core::mesh_decoder::MeshDecoder;
 use draco_core::mesh_encoder::MeshEncoder;
 use draco_core::prediction_scheme::EntryToPointIdMap;
 use draco_core::EncoderOptions;
+use draco_cpp_test_bridge::bench;
 use std::f32::consts::PI;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -1810,7 +1811,6 @@ fn profile_seeded_mesh_sweep() {
 
     let seeds_per_family = 3;
     let samples = SeededMeshFamily::ALL.len() * seeds_per_family;
-    let iterations = 10;
     let base_seed = 0xd1ac_0c0d_ebba_5eed_u64;
     let seed_step = 0x517c_c1b7_2722_0a95_u64;
     let mut cases = Vec::with_capacity(samples);
@@ -1838,7 +1838,10 @@ fn profile_seeded_mesh_sweep() {
     let first_seed = cases.first().map(|(_, _, _, stats)| stats.seed).unwrap();
     let last_seed = cases.last().map(|(_, _, _, stats)| stats.seed).unwrap();
     println!(
-        "samples: {samples}, iterations/sample: {iterations}, seeds: {first_seed:#018x}..{last_seed:#018x}"
+        "samples: {samples}, seeds: {first_seed:#018x}..{last_seed:#018x}; each time is the \
+         median of {} alternating C++/Rust rounds of batches of at least {} us",
+        bench::ROUNDS,
+        bench::MIN_BATCH_US
     );
     for family in SeededMeshFamily::ALL {
         let count = cases
@@ -1876,18 +1879,22 @@ fn profile_seeded_mesh_sweep() {
 
         for (mesh, positions, faces, stats) in &cases {
             let num_faces = faces.len() / 3;
-            let cpp_profile = draco_cpp_test_bridge::profile_cpp_encode(
-                positions,
-                faces,
-                speed,
-                speed,
-                10,
-                iterations as u32,
+            let cpp_output_size =
+                draco_cpp_test_bridge::profile_cpp_encode(positions, faces, speed, speed, 10, 1)
+                    .expect("C++ profile failed")
+                    .output_size;
+            let rust_output_size = encode_mesh_once(mesh, speed).len();
+            let timing = bench::paired(
+                bench::ROUNDS,
+                bench::MIN_BATCH_US,
+                |k| {
+                    draco_cpp_test_bridge::profile_cpp_encode(positions, faces, speed, speed, 10, k)
+                        .map(|r| r.encode_time_ns as f64 / 1e3)
+                },
+                |k| profile_rust_encode_only(mesh, speed, k).0,
             )
             .expect("C++ profile failed");
-            let (rust_encode_us, rust_output_size) =
-                profile_rust_encode_only(mesh, speed, iterations as u32);
-            let cpp_encode_us = cpp_profile.encode_time_us as f64;
+            let (cpp_encode_us, rust_encode_us) = (timing.cpp.median, timing.rust.median);
             draco_cpp_test_bridge::perf_record::record(
                 "seeded_sweep",
                 vec![
@@ -1898,10 +1905,9 @@ fn profile_seeded_mesh_sweep() {
                     ("speed", speed.into()),
                     ("cpp_us", cpp_encode_us.into()),
                     ("rust_us", rust_encode_us.into()),
-                    (
-                        "bytes_match",
-                        (rust_output_size == cpp_profile.output_size).into(),
-                    ),
+                    ("ratio_lo", timing.round_ratio.q1.into()),
+                    ("ratio_hi", timing.round_ratio.q3.into()),
+                    ("bytes_match", (rust_output_size == cpp_output_size).into()),
                 ],
             );
 
@@ -1910,7 +1916,7 @@ fn profile_seeded_mesh_sweep() {
             rust_times.push(rust_encode_us);
             rust_us_per_k_faces.push(rust_encode_us / num_faces as f64 * 1000.0);
             speedups.push(cpp_encode_us / rust_encode_us);
-            if rust_output_size == cpp_profile.output_size {
+            if rust_output_size == cpp_output_size {
                 bytes_matches += 1;
             }
         }
@@ -1957,12 +1963,20 @@ fn profile_seeded_mesh_sweep() {
         for (mesh, _, faces, stats) in &cases {
             let num_faces = faces.len() / 3;
             let encoded_data = encode_mesh_once(mesh, speed);
-            let cpp_result =
-                draco_cpp_test_bridge::profile_cpp_decode(&encoded_data, iterations as u32)
-                    .expect("C++ decode failed");
-            let (rust_decode_us, rust_num_points, rust_num_faces) =
-                profile_rust_decode_only(&encoded_data, iterations as u32);
-            let cpp_decode_us = cpp_result.decode_time_us as f64;
+            let cpp_result = draco_cpp_test_bridge::profile_cpp_decode(&encoded_data, 1)
+                .expect("C++ decode failed");
+            let (_, rust_num_points, rust_num_faces) = profile_rust_decode_only(&encoded_data, 1);
+            let timing = bench::paired(
+                bench::ROUNDS,
+                bench::MIN_BATCH_US,
+                |k| {
+                    draco_cpp_test_bridge::profile_cpp_decode(&encoded_data, k)
+                        .map(|r| r.decode_time_ns as f64 / 1e3)
+                },
+                |k| profile_rust_decode_only(&encoded_data, k).0,
+            )
+            .expect("C++ decode failed");
+            let (cpp_decode_us, rust_decode_us) = (timing.cpp.median, timing.rust.median);
             draco_cpp_test_bridge::perf_record::record(
                 "seeded_sweep",
                 vec![
@@ -1973,6 +1987,8 @@ fn profile_seeded_mesh_sweep() {
                     ("speed", speed.into()),
                     ("cpp_us", cpp_decode_us.into()),
                     ("rust_us", rust_decode_us.into()),
+                    ("ratio_lo", timing.round_ratio.q1.into()),
+                    ("ratio_hi", timing.round_ratio.q3.into()),
                     (
                         "shapes_match",
                         (cpp_result.num_points as usize == rust_num_points

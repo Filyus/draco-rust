@@ -1,6 +1,10 @@
 //! Compress and decompress timings for named models, both implementations, one
 //! process, interleaved.
 //!
+//! Each cell is [`bench::paired_at_least`]: `<rounds>` rounds that alternate which side
+//! goes first, each timing a batch of at least `<iters>` calls and at least
+//! [`bench::MIN_BATCH_US`], after a warm-up call per side.
+//!
 //! The timed regions are matched to the C++ shim's on purpose, because that is
 //! where a comparison like this usually goes wrong. `draco_profile_reencode_mesh`
 //! brackets `EncodeMeshToBuffer` alone -- the encoder, its options and the output
@@ -30,6 +34,7 @@ use draco_core::mesh::Mesh;
 use draco_core::mesh_decoder::MeshDecoder;
 use draco_core::mesh_encoder::MeshEncoder;
 use draco_core::EncoderOptions;
+use draco_cpp_test_bridge::bench;
 
 fn options(mesh: &Mesh, speed: i32, qp: i32) -> EncoderOptions {
     let mut options = EncoderOptions::new();
@@ -146,11 +151,6 @@ fn rust_decode_us(stream: &[u8], iters: u32) -> f64 {
     total * 1e6 / f64::from(iters)
 }
 
-fn median(values: &mut [f64]) -> f64 {
-    values.sort_by(|a, b| a.partial_cmp(b).expect("no NaN"));
-    values[values.len() / 2]
-}
-
 fn main() {
     let mut args = std::env::args().skip(1).peekable();
     let table = match args.peek().and_then(|arg| arg.strip_prefix("--table=")) {
@@ -161,14 +161,18 @@ fn main() {
         }
         None => "model_matrix".to_owned(),
     };
-    let rounds: u32 = args.next().expect("rounds").parse().expect("rounds");
+    let rounds: usize = args.next().expect("rounds").parse().expect("rounds");
     let iters: u32 = args.next().expect("iters").parse().expect("iters");
     let speed: i32 = args.next().expect("speed").parse().expect("speed");
     let qp: i32 = args.next().expect("qp").parse().expect("qp");
     let models: Vec<String> = args.collect();
     assert!(!models.is_empty(), "give at least one name=path");
 
-    println!("speed {speed}, position quantization {qp} bits, {rounds} rounds of {iters}");
+    println!(
+        "speed {speed}, position quantization {qp} bits, {rounds} alternating rounds of \
+         at least {iters} calls and {} us",
+        bench::MIN_BATCH_US
+    );
     println!(
         "{:<8} {:>7} {:>9} {:>11} {:>11} {:>7} {:>11} {:>11} {:>7}",
         "model",
@@ -188,33 +192,34 @@ fn main() {
         let mesh = decode_mesh(&source);
         let encoder_options = options(&mesh, speed, qp);
 
-        let mut cpp_enc = Vec::new();
-        let mut rust_enc = Vec::new();
-        let mut cpp_dec = Vec::new();
-        let mut rust_dec = Vec::new();
-        let mut rust_bytes = Vec::new();
-        let mut cpp_bytes = 0usize;
-
-        // One untimed pass so neither side is measured cold.
-        let _ = rust_encode_us(&mesh, &encoder_options, 1);
-        let _ = draco_cpp_test_bridge::profile_cpp_reencode_mesh(&source, speed, speed, qp, 1);
-
-        for _ in 0..rounds {
-            let cpp =
-                draco_cpp_test_bridge::profile_cpp_reencode_mesh(&source, speed, speed, qp, iters)
-                    .expect("C++ re-encode");
-            cpp_enc.push(cpp.encode_time_us as f64);
-            cpp_bytes = cpp.output_size;
-
-            let (us, bytes) = rust_encode_us(&mesh, &encoder_options, iters);
-            rust_enc.push(us);
-            rust_bytes = bytes;
-
-            let cpp_d =
-                draco_cpp_test_bridge::profile_cpp_decode(&rust_bytes, iters).expect("C++ decode");
-            cpp_dec.push(cpp_d.decode_time_us as f64);
-            rust_dec.push(rust_decode_us(&rust_bytes, iters));
-        }
+        // The byte counts come from one untimed call per side.
+        let (_, rust_bytes) = rust_encode_us(&mesh, &encoder_options, 1);
+        let cpp_bytes =
+            draco_cpp_test_bridge::profile_cpp_reencode_mesh(&source, speed, speed, qp, 1)
+                .expect("C++ re-encode")
+                .output_size;
+        let enc = bench::paired_at_least(
+            rounds,
+            bench::MIN_BATCH_US,
+            iters,
+            |k| {
+                draco_cpp_test_bridge::profile_cpp_reencode_mesh(&source, speed, speed, qp, k)
+                    .map(|r| r.encode_time_ns as f64 / 1e3)
+            },
+            |k| rust_encode_us(&mesh, &encoder_options, k).0,
+        )
+        .expect("C++ re-encode");
+        let dec = bench::paired_at_least(
+            rounds,
+            bench::MIN_BATCH_US,
+            iters,
+            |k| {
+                draco_cpp_test_bridge::profile_cpp_decode(&rust_bytes, k)
+                    .map(|r| r.decode_time_ns as f64 / 1e3)
+            },
+            |k| rust_decode_us(&rust_bytes, k),
+        )
+        .expect("C++ decode");
 
         // The profiler returns only a length. Check the actual bytes outside
         // the timed rounds for the position-only sequential grids.
@@ -236,10 +241,8 @@ fn main() {
             assert!(cpp == rust_bytes, "{name}: sequential grid bytes differ");
         }
 
-        let ce = median(&mut cpp_enc);
-        let re = median(&mut rust_enc);
-        let cd = median(&mut cpp_dec);
-        let rd = median(&mut rust_dec);
+        let (ce, re) = (enc.cpp.median, enc.rust.median);
+        let (cd, rd) = (dec.cpp.median, dec.rust.median);
         println!(
             "{:<8} {:>7} {:>9} {:>11.1} {:>11.1} {:>6.2}x {:>11.1} {:>11.1} {:>6.2}x",
             name,
@@ -247,18 +250,19 @@ fn main() {
             rust_bytes.len(),
             ce,
             re,
-            ce / re,
+            enc.ratio(),
             cd,
             rd,
-            cd / rd
+            dec.ratio()
         );
         println!(
-            "         spread: cpp enc {:.1}..{:.1}, rust enc {:.1}..{:.1}, cpp dec {:.1}..{:.1}, rust dec {:.1}..{:.1}; cpp wrote {} bytes, rust {}",
-            cpp_enc[0], cpp_enc[cpp_enc.len() - 1],
-            rust_enc[0], rust_enc[rust_enc.len() - 1],
-            cpp_dec[0], cpp_dec[cpp_dec.len() - 1],
-            rust_dec[0], rust_dec[rust_dec.len() - 1],
-            cpp_bytes, rust_bytes.len()
+            "         round ratios, middle half: enc {:.2}..{:.2}, dec {:.2}..{:.2}; cpp wrote {} bytes, rust {}",
+            enc.round_ratio.q1,
+            enc.round_ratio.q3,
+            dec.round_ratio.q1,
+            dec.round_ratio.q3,
+            cpp_bytes,
+            rust_bytes.len()
         );
         draco_cpp_test_bridge::perf_record::record(
             &table,
@@ -269,17 +273,21 @@ fn main() {
                 ("speed", speed.into()),
                 ("qp", qp.into()),
                 ("cpp_enc_us", ce.into()),
-                ("cpp_enc_min", cpp_enc[0].into()),
-                ("cpp_enc_max", cpp_enc[cpp_enc.len() - 1].into()),
+                ("cpp_enc_min", enc.cpp.min.into()),
+                ("cpp_enc_max", enc.cpp.max.into()),
                 ("rust_enc_us", re.into()),
-                ("rust_enc_min", rust_enc[0].into()),
-                ("rust_enc_max", rust_enc[rust_enc.len() - 1].into()),
+                ("rust_enc_min", enc.rust.min.into()),
+                ("rust_enc_max", enc.rust.max.into()),
                 ("cpp_dec_us", cd.into()),
-                ("cpp_dec_min", cpp_dec[0].into()),
-                ("cpp_dec_max", cpp_dec[cpp_dec.len() - 1].into()),
+                ("cpp_dec_min", dec.cpp.min.into()),
+                ("cpp_dec_max", dec.cpp.max.into()),
                 ("rust_dec_us", rd.into()),
-                ("rust_dec_min", rust_dec[0].into()),
-                ("rust_dec_max", rust_dec[rust_dec.len() - 1].into()),
+                ("rust_dec_min", dec.rust.min.into()),
+                ("rust_dec_max", dec.rust.max.into()),
+                ("enc_ratio_lo", enc.round_ratio.q1.into()),
+                ("enc_ratio_hi", enc.round_ratio.q3.into()),
+                ("dec_ratio_lo", dec.round_ratio.q1.into()),
+                ("dec_ratio_hi", dec.round_ratio.q3.into()),
                 ("cpp_bytes", cpp_bytes.into()),
                 ("rust_bytes", rust_bytes.len().into()),
             ],

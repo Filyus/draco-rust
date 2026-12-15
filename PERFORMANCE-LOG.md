@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-137 rounds: 94 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
+138 rounds: 95 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -177,6 +177,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [MSB-First rANS Bit Encoder, 2-Way Lockstep FoldedBit32, And Precomputed KD-Tree Leaf Decode](#msb-first-rans-bit-encoder-2-way-lockstep-foldedbit32-and-precomputed-kd-tree-leaf-decode) | landed | `paired 4+4 enc -0.2–4.4% on every cloud and raw kdtree; dec -4.4–6.3% lidar4, -0.1–7.4% raw kdtree, but rgbd speed 8 +0.7/+1.7% (not investigated); cg-rgbd-dec -5.35M Ir (-4.93%), cg-rgb6 -4.73M Ir (-2.40%)` |
 | [Single-Component KD-Tree Unpack And 12-Byte CornerTable SinkSlot](#single-component-kd-tree-unpack-and-12-byte-cornertable-sinkslot) | landed | `cg-rgbd-dec -3.50M Ir (-3.40%, Bi 200k→79), rgbd dec -2.8–4.4%; cg-bunny-enc -2.03M Ir (-1.50%), bunny speed 4/5/8 enc -2.5–4.5%; try_resize, 64-pt batch, and seen_small rejected` |
 | [Measured Hot-Path Deduplication Sweep (Task 886)](#measured-hot-path-deduplication-sweep-task-886) | landed | `pack_mapped_points landed (-200k..-400k Ir, 0 dec delta, checked_mul on Int*); split_halves (+4.77M Ir dec), pick_best_axis_by/next_axis (+991k Ir / +2.3–3.7% dec), and AQT helper split (+2.4–4.4% fat-LTO layout) rejected` |
+| [Alternating Batched Rounds In The Perf-Suite Harnesses](#alternating-batched-rounds-in-the-perf-suite-harnesses) | landed | `run-to-run p90 17.6/14.5% -> 13.1/12.5%, max 97/40% -> 39/50%; one whole-run C++ kd-tree decode slow mode (+30-55%) seen` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -7774,3 +7775,112 @@ fat-LTO code layout.
 
 Verdict: **landed** (`pack_mapped_points` kept; the remaining four hot-path
 consolidations reverted after measuring Ir or fat-LTO layout regressions).
+
+## Alternating Batched Rounds In The Perf-Suite Harnesses
+
+2026-12-16, Windows, Ryzen AI 7 350 pinned to CPU 0, C++ Draco 1.5.9 release,
+`rustc 1.100.0`. The code measured is `e4ab1eeb` throughout; only the
+harnesses change, in the commit that adds this round.
+
+The question was not how fast either side is but how much a perf-suite cell
+moves between two runs of the same build. Four of the harnesses timed a cell
+weakly: the encode/decode matrix, grid encode and the seeded sweep took the
+mean of 5-10 single calls with no warm-up, real models the median of 5-21
+single calls, and all of them ran C++ first and Rust second. `model_matrix`
+and `point_cloud_matrix` already batched, but in the same fixed order.
+
+`bench::paired` now times every one of them: each side warms up for 2 ms of
+calls, the fastest of which sizes a batch of at least 2 ms, then nine rounds
+alternate which side goes first. A cell is the median per side and the
+interquartile range of the per-round ratios. The C++ profilers return
+nanoseconds where they rounded to whole microseconds.
+
+### Noise, run to run
+
+Old and new harnesses ran alternately, `O N O N`, twice. For each cell, the
+figure below is |ln(ratio_a / ratio_b)| between the two runs of a pair. It is
+the share by which the same cell's C++/Rust ratio moved, given as the median /
+p90 / max over all 508 cells. The steps covered are the seeded sweep (its
+three runs reduced to their median), `model_matrix` at speeds 4 and 10, large
+sequential, point clouds, real models, grid encode and the encode/decode
+matrix.
+
+| Pair | Old harness | New harness |
+| --- | ---: | ---: |
+| first `O N O N` | `3.91 / 17.56 / 97.23%` | `3.57 / 13.09 / 38.82%` |
+| second `O N O N` | `2.85 / 14.54 / 40.21%` | `3.02 / 12.52 / 50.21%` |
+
+The first new pair used min..max ranges, seven rounds and a one-call warm-up.
+It is listed because its cells were timed the same way as the final version's
+except for those three. By table, the second pair:
+
+| Table | Old | New |
+| --- | ---: | ---: |
+| seeded sweep | `3.91 / 15.56 / 34.28%` | `3.56 / 10.70 / 28.27%` |
+| real models | `5.20 / 23.42 / 40.21%` | `3.52 / 13.82 / 24.73%` |
+| model matrix | `2.48 / 7.07 / 7.38%` | `1.54 / 4.37 / 6.39%` |
+| encode/decode matrix | `1.68 / 5.08 / 8.42%` | `1.99 / 8.85 / 22.53%` |
+| point clouds | `1.10 / 2.77 / 5.52%` | `2.19 / 32.42 / 50.21%` |
+
+The tail shrank where single calls had been timed: real models and the
+sweep, and the 97% encode/decode outlier is gone. The median cell barely
+moved. What is left is mostly not noise inside a run. In-run, the round
+ratios' quartiles sit a few percent apart, but two runs of one build still
+disagree by 3-4% on the median cell. Rounds inside one process cannot remove
+a difference between processes. The sweep already runs three times for this
+reason.
+
+The point-cloud row is the clearest case. In one of the four new runs, the C++
+kd-tree decoder ran 30-55% slower for the whole run: volume pos+rgb 20,000
+points at speed 0 took `2,013` us against `1,286-1,318` in the other seven
+runs. Rust decode in that run, and both encoders, were where they always are.
+The quartiles were tight, so it was a steady state of that process, not
+interrupted rounds. It was seen once in eight runs, and whether the new
+warm-up makes it likelier is not established. The old harness never showed
+it in four runs.
+
+### What the new figures mean against the old
+
+The two harnesses do not report the same ratio. The figures below compare
+the final full perf-suite run of the new harness with the median of five
+old-harness runs, all on the same code. Each cell's shift is
+ln(new / old median). A table's figure is the median of its cells' shifts,
+followed by the smallest and the largest:
+
+| Table | Cells | Median | Min .. max |
+| --- | ---: | ---: | ---: |
+| grid encode | 8 | `+9.4%` | `-0.3 .. +31.1%` |
+| encode/decode matrix, encode | 33 | `+7.3%` | `-8.3 .. +20.4%` |
+| encode/decode matrix, decode | 33 | `+2.2%` | `-21.2 .. +8.7%` |
+| model matrix, encode | 6 | `+2.9%` | `+0.3 .. +9.2%` |
+| model matrix, decode | 6 | `+4.1%` | `-0.1 .. +21.9%` |
+| point clouds, encode | 32 | `+0.1%` | `-3.5 .. +5.4%` |
+| point clouds, decode | 32 | `+0.8%` | `-3.1 .. +31.2%` |
+| seeded sweep, encode | 132 | `+0.2%` | `-21.7 .. +24.5%` |
+| seeded sweep, decode | 132 | `+0.2%` | `-17.6 .. +16.4%` |
+| large sequential, encode | 3 | `-6.1%` | `-15.5 .. -4.8%` |
+| large sequential, decode | 3 | `-2.7%` | `-5.5 .. -1.8%` |
+| real models, encode | 44 | `-3.0%` | `-22.4 .. +22.2%` |
+| real models, decode | 44 | `+3.3%` | `-18.5 .. +26.8%` |
+
+The largest single rises are on small, fast cells:
+
+- grid encode at 100x100: `2.57x -> 3.50x` at speed 10 and `1.82x -> 2.35x`
+  at speed 5;
+- the speed-10 bunny decode in the model matrix: `2.62x -> 3.26x`.
+
+On these cells the old harness timed Rust before it settled, and always second.
+Sequential point-cloud decode, for one, read `250` us where it reads `200` now.
+Large sequential encode is the one table that moved the other way. Its
+largest drop is grid600, `4.98x -> 4.26x`. The tables in `PERFORMANCE.md`
+were taken with the old harnesses. A refresh from a new run therefore moves the small cells by
+the method change alone, and the method text beside each table needs the
+same refresh.
+
+`BENCH_TRACE=1` prints every cell's batches and per-round samples. That is how
+the bimodal C++ encode (`18.5` or `26` ms on the larger sweep meshes) and the
+too-short warm-up were found.
+
+Verdict: **landed**. The tail of run-to-run disagreement is down a quarter to
+a third, and every cell now reports its in-run spread. The median cell is
+unchanged, because its remaining noise sits between processes.

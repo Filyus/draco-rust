@@ -19,6 +19,7 @@ use draco_core::encoder_options::EncoderOptions;
 use draco_core::mesh::Mesh;
 use draco_core::mesh_decoder::MeshDecoder;
 use draco_core::mesh_encoder::MeshEncoder;
+use draco_cpp_test_bridge::bench;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -101,45 +102,6 @@ fn encode_rust(mesh: &Mesh, speed: i32) -> Option<Vec<u8>> {
     Some(buffer.data().to_vec())
 }
 
-/// Median of `iters` runs. A median rather than a mean because one descheduled
-/// run would otherwise set the number, and it is the typical run we care about.
-fn median_us(iters: u32, mut run: impl FnMut()) -> f64 {
-    let samples: Vec<f64> = (0..iters)
-        .map(|_| {
-            let t = Instant::now();
-            run();
-            t.elapsed().as_secs_f64() * 1e6
-        })
-        .collect();
-    median(samples)
-}
-
-/// Median where the closure reports its own timed region, so setup the other
-/// side does not pay for can be left out of the measurement.
-fn median_us_inner(iters: u32, mut run: impl FnMut() -> f64) -> f64 {
-    median((0..iters).map(|_| run()).collect())
-}
-
-fn median(mut samples: Vec<f64>) -> f64 {
-    samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    samples[samples.len() / 2]
-}
-
-/// Median of what the C++ side reports for itself.
-///
-/// Wall-clocking the bridge call instead would charge C++ for crossing the FFI
-/// and, in the encode case, for decoding the input stream to get a mesh to
-/// encode -- work the Rust side is handed for free here. Both profilers already
-/// time just the codec call and average over their own iterations, so taking
-/// their number is what makes the two columns comparable.
-fn median_reported_us(iters: u32, mut run: impl FnMut() -> Option<i64>) -> Option<f64> {
-    let samples: Vec<f64> = (0..iters).filter_map(|_| run()).map(|v| v as f64).collect();
-    if samples.is_empty() {
-        return None;
-    }
-    Some(median(samples))
-}
-
 #[test]
 fn bench_real_models() {
     common::disable_noisy_debug_env();
@@ -149,8 +111,10 @@ fn bench_real_models() {
 
     println!("\n=== Real Models: compress, then decompress ===\n");
     println!(
-        "{QUANTIZATION}-bit position quantization, median of repeated runs. \
-         Speed {DEFAULT_SPEED} is Draco's default.\n"
+        "{QUANTIZATION}-bit position quantization; median of {} alternating C++/Rust \
+         rounds of batches of at least {} us. Speed {DEFAULT_SPEED} is Draco's default.\n",
+        bench::ROUNDS,
+        bench::MIN_BATCH_US
     );
 
     let base = testdata_dir();
@@ -181,10 +145,6 @@ fn bench_real_models() {
             "speed", "enc C++", "enc Rust", "ratio", "dec C++", "dec Rust", "ratio", "size"
         );
 
-        // Repeat count scales with mesh size: enough runs for a stable median
-        // on the small models without the big ones taking minutes.
-        let iters = if faces > 30_000 { 5 } else { 21 };
-
         for speed in 0..=10 {
             // Compress once up front at this speed. Both implementations are
             // byte-identical, so the decoders are handed the same stream.
@@ -205,43 +165,68 @@ fn bench_real_models() {
                 continue;
             }
 
-            // Rust: time the codec call only. The mesh is cloned outside the
-            // timed region for the same reason the C++ decode happens outside
-            // its own -- neither is the work being compared.
+            // Each side times the codec call only. The mesh is cloned outside
+            // the Rust timed region for the same reason the C++ profiler
+            // decodes its input outside its own -- neither is the work being
+            // compared -- and the C++ figures are what its profiler reports
+            // for itself, so crossing the FFI is not charged to it either.
             let opts = options(speed);
-            let enc_rust = median_us_inner(iters, || {
-                let mut encoder = MeshEncoder::new();
-                encoder.set_mesh(mesh.clone());
-                let mut buffer = EncoderBuffer::new();
-                let t = Instant::now();
-                let _ = encoder.encode(&opts, &mut buffer);
-                t.elapsed().as_secs_f64() * 1e6
-            });
-            let dec_rust = median_us(iters, || {
-                let mut buffer = DecoderBuffer::new(&stream);
-                let mut out = Mesh::new();
-                let _ = MeshDecoder::new().decode(&mut buffer, &mut out);
-            });
-
-            let Some(enc_cpp) = median_reported_us(iters, || {
-                draco_cpp_test_bridge::profile_cpp_reencode_mesh(
-                    &stream,
-                    speed,
-                    speed,
-                    QUANTIZATION,
-                    1,
-                )
-                .map(|r| r.encode_time_us)
-            }) else {
+            let Some(enc) = bench::paired(
+                bench::ROUNDS,
+                bench::MIN_BATCH_US,
+                |k| {
+                    draco_cpp_test_bridge::profile_cpp_reencode_mesh(
+                        &stream,
+                        speed,
+                        speed,
+                        QUANTIZATION,
+                        k,
+                    )
+                    .map(|r| r.encode_time_ns as f64 / 1e3)
+                },
+                |k| {
+                    bench::per_run_us(k, || {
+                        let mut encoder = MeshEncoder::new();
+                        encoder.set_mesh(mesh.clone());
+                        let mut buffer = EncoderBuffer::new();
+                        let t = Instant::now();
+                        let result = encoder.encode(&opts, &mut buffer);
+                        let elapsed = t.elapsed().as_secs_f64();
+                        result.expect("Rust encode failed");
+                        elapsed
+                    })
+                },
+            ) else {
                 println!("{speed:>6}   cpp encode profile unavailable");
                 continue;
             };
-            let Some(dec_cpp) = median_reported_us(iters, || {
-                draco_cpp_test_bridge::profile_cpp_decode(&stream, 1).map(|r| r.decode_time_us)
-            }) else {
+            let Some(dec) = bench::paired(
+                bench::ROUNDS,
+                bench::MIN_BATCH_US,
+                |k| {
+                    draco_cpp_test_bridge::profile_cpp_decode(&stream, k)
+                        .map(|r| r.decode_time_ns as f64 / 1e3)
+                },
+                |k| {
+                    bench::per_run_us(k, || {
+                        // As in the C++ profiler, the decoder and its buffer
+                        // are built before the clock and the mesh dropped after.
+                        let mut decoder = MeshDecoder::new();
+                        let mut buffer = DecoderBuffer::new(&stream);
+                        let mut out = Mesh::new();
+                        let t = Instant::now();
+                        let result = decoder.decode(&mut buffer, &mut out);
+                        let elapsed = t.elapsed().as_secs_f64();
+                        result.expect("Rust decode failed");
+                        elapsed
+                    })
+                },
+            ) else {
                 println!("{speed:>6}   cpp decode profile unavailable");
                 continue;
             };
+            let (enc_cpp, enc_rust) = (enc.cpp.median, enc.rust.median);
+            let (dec_cpp, dec_rust) = (dec.cpp.median, dec.rust.median);
 
             let mark = if speed == DEFAULT_SPEED {
                 " <- default"
@@ -270,6 +255,10 @@ fn bench_real_models() {
                     ("enc_rust_us", enc_rust.into()),
                     ("dec_cpp_us", dec_cpp.into()),
                     ("dec_rust_us", dec_rust.into()),
+                    ("enc_ratio_lo", enc.round_ratio.q1.into()),
+                    ("enc_ratio_hi", enc.round_ratio.q3.into()),
+                    ("dec_ratio_lo", dec.round_ratio.q1.into()),
+                    ("dec_ratio_hi", dec.round_ratio.q3.into()),
                     ("bytes", stream.len().into()),
                 ],
             );

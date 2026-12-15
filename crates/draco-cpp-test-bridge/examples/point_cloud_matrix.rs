@@ -14,7 +14,13 @@
 //! Both sides start from the same lossless stream of the generated cloud and
 //! decode it as setup, so each encodes the same cloud, and both decode the
 //! stream the Rust side wrote. The bytes the two sides write are compared
-//! whole.
+//! whole, and the point counts both decoders return checked, on one untimed
+//! call per side before the timing.
+//!
+//! Each cell is [`bench::paired_at_least`]: `<rounds>` rounds that alternate which side
+//! goes first, each timing a batch of at least `<iters>` calls (scaled to the
+//! cloud size) and at least [`bench::MIN_BATCH_US`], after a warm-up call per
+//! side.
 //!
 //! ```text
 //! DRACO_CPP_BUILD_DIR=... cargo run --release -p draco-cpp-test-bridge \
@@ -28,6 +34,7 @@ use draco_core::geometry_attribute::{GeometryAttributeType, PointAttribute};
 use draco_core::point_cloud::PointCloud;
 use draco_core::point_cloud_decoder::PointCloudDecoder;
 use draco_core::point_cloud_encoder::PointCloudEncoder;
+use draco_cpp_test_bridge::bench;
 use std::time::Instant;
 
 const SIZES: [usize; 2] = [20_000, 200_000];
@@ -163,22 +170,14 @@ fn rust_decode_ns(stream: &[u8], iters: u32) -> (f64, usize) {
     (total * 1e9 / f64::from(iters), points)
 }
 
-/// Median, low and high, in microseconds.
-fn summary(values: &mut [f64]) -> (f64, f64, f64) {
-    values.sort_by(f64::total_cmp);
-    (
-        values[values.len() / 2] / 1e3,
-        values[0] / 1e3,
-        values[values.len() - 1] / 1e3,
-    )
-}
-
 fn main() {
     let mut args = std::env::args().skip(1);
-    let rounds: u32 = args.next().expect("rounds").parse().expect("rounds");
+    let rounds: usize = args.next().expect("rounds").parse().expect("rounds");
     let base_iters: u32 = args.next().expect("iters").parse().expect("iters");
 
-    println!("position quantization {QP} bits, {rounds} rounds, microseconds");
+    println!(
+        "position quantization {QP} bits, median of {rounds} alternating rounds, microseconds"
+    );
     println!(
         "{:<8} {:<9} {:>7} {:<10} {:>5} {:>9} {:>10} {:>10} {:>6} {:>10} {:>10} {:>6}",
         "shape",
@@ -206,57 +205,54 @@ fn main() {
 
                 for (coder, method, speed) in CODERS {
                     let encoder_options = options(&cloud, method, speed, QP);
-                    let (mut cpp_enc, mut rust_enc) = (Vec::new(), Vec::new());
-                    let (mut cpp_dec, mut rust_dec) = (Vec::new(), Vec::new());
-                    let mut cpp_bytes = Vec::new();
-                    let mut rust_bytes = Vec::new();
-
-                    // One untimed pass so neither side is measured cold.
-                    let _ = rust_encode_ns(&cloud, &encoder_options, 1);
-                    draco_cpp_test_bridge::profile_cpp_point_cloud_encode(
+                    let (_, cpp_bytes) = draco_cpp_test_bridge::profile_cpp_point_cloud_encode(
                         &source, method, speed, QP, 1,
                     )
                     .expect("C++ point-cloud encode");
+                    let (_, rust_bytes) = rust_encode_ns(&cloud, &encoder_options, 1);
+                    let (_, decoded) =
+                        draco_cpp_test_bridge::profile_cpp_point_cloud_decode(&rust_bytes, 1)
+                            .expect("C++ point-cloud decode");
+                    assert_eq!(decoded as usize, points, "C++ decoded point count");
+                    let (_, decoded) = rust_decode_ns(&rust_bytes, 1);
+                    assert_eq!(decoded, points, "Rust decoded point count");
 
-                    for _ in 0..rounds {
-                        let (ns, bytes) = draco_cpp_test_bridge::profile_cpp_point_cloud_encode(
-                            &source, method, speed, QP, iters,
-                        )
-                        .expect("C++ point-cloud encode");
-                        cpp_enc.push(ns);
-                        cpp_bytes = bytes;
-
-                        let (ns, bytes) = rust_encode_ns(&cloud, &encoder_options, iters);
-                        rust_enc.push(ns);
-                        rust_bytes = bytes;
-
-                        let (ns, decoded) = draco_cpp_test_bridge::profile_cpp_point_cloud_decode(
-                            &rust_bytes,
-                            iters,
-                        )
-                        .expect("C++ point-cloud decode");
-                        assert_eq!(decoded as usize, points, "C++ decoded point count");
-                        cpp_dec.push(ns);
-
-                        let (ns, decoded) = rust_decode_ns(&rust_bytes, iters);
-                        assert_eq!(decoded, points, "Rust decoded point count");
-                        rust_dec.push(ns);
-                    }
-
-                    let ce = summary(&mut cpp_enc);
-                    let re = summary(&mut rust_enc);
-                    let cd = summary(&mut cpp_dec);
-                    let rd = summary(&mut rust_dec);
+                    let enc = bench::paired_at_least(
+                        rounds,
+                        bench::MIN_BATCH_US,
+                        iters,
+                        |k| {
+                            draco_cpp_test_bridge::profile_cpp_point_cloud_encode(
+                                &source, method, speed, QP, k,
+                            )
+                            .map(|(ns, _)| ns / 1e3)
+                        },
+                        |k| rust_encode_ns(&cloud, &encoder_options, k).0 / 1e3,
+                    )
+                    .expect("C++ point-cloud encode");
+                    let dec = bench::paired_at_least(
+                        rounds,
+                        bench::MIN_BATCH_US,
+                        iters,
+                        |k| {
+                            draco_cpp_test_bridge::profile_cpp_point_cloud_decode(&rust_bytes, k)
+                                .map(|(ns, _)| ns / 1e3)
+                        },
+                        |k| rust_decode_ns(&rust_bytes, k).0 / 1e3,
+                    )
+                    .expect("C++ point-cloud decode");
+                    let (ce, re) = (enc.cpp, enc.rust);
+                    let (cd, rd) = (dec.cpp, dec.rust);
                     let bytes_match = cpp_bytes == rust_bytes;
                     println!(
                         "{shape:<8} {attributes:<9} {points:>7} {coder:<10} {speed:>5} {:>9} {:>10.1} {:>10.1} {:>5.2}x {:>10.1} {:>10.1} {:>5.2}x{}",
                         rust_bytes.len(),
-                        ce.0,
-                        re.0,
-                        ce.0 / re.0,
-                        cd.0,
-                        rd.0,
-                        cd.0 / rd.0,
+                        ce.median,
+                        re.median,
+                        enc.ratio(),
+                        cd.median,
+                        rd.median,
+                        dec.ratio(),
                         if bytes_match {
                             String::new()
                         } else {
@@ -272,18 +268,22 @@ fn main() {
                             ("coder", coder.into()),
                             ("speed", speed.into()),
                             ("qp", QP.into()),
-                            ("cpp_enc_us", ce.0.into()),
-                            ("cpp_enc_min", ce.1.into()),
-                            ("cpp_enc_max", ce.2.into()),
-                            ("rust_enc_us", re.0.into()),
-                            ("rust_enc_min", re.1.into()),
-                            ("rust_enc_max", re.2.into()),
-                            ("cpp_dec_us", cd.0.into()),
-                            ("cpp_dec_min", cd.1.into()),
-                            ("cpp_dec_max", cd.2.into()),
-                            ("rust_dec_us", rd.0.into()),
-                            ("rust_dec_min", rd.1.into()),
-                            ("rust_dec_max", rd.2.into()),
+                            ("cpp_enc_us", ce.median.into()),
+                            ("cpp_enc_min", ce.min.into()),
+                            ("cpp_enc_max", ce.max.into()),
+                            ("rust_enc_us", re.median.into()),
+                            ("rust_enc_min", re.min.into()),
+                            ("rust_enc_max", re.max.into()),
+                            ("cpp_dec_us", cd.median.into()),
+                            ("cpp_dec_min", cd.min.into()),
+                            ("cpp_dec_max", cd.max.into()),
+                            ("rust_dec_us", rd.median.into()),
+                            ("rust_dec_min", rd.min.into()),
+                            ("rust_dec_max", rd.max.into()),
+                            ("enc_ratio_lo", enc.round_ratio.q1.into()),
+                            ("enc_ratio_hi", enc.round_ratio.q3.into()),
+                            ("dec_ratio_lo", dec.round_ratio.q1.into()),
+                            ("dec_ratio_hi", dec.round_ratio.q3.into()),
                             ("cpp_bytes", cpp_bytes.len().into()),
                             ("rust_bytes", rust_bytes.len().into()),
                             ("bytes_match", bytes_match.into()),

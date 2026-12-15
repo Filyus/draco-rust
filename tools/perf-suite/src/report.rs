@@ -142,6 +142,38 @@ fn ratio(numerator: f64, denominator: f64) -> String {
     }
 }
 
+/// A row's ratio with the interquartile range of its per-round ratios beside it, where the
+/// harness recorded them as `{prefix}ratio_lo` and `{prefix}ratio_hi`: each
+/// round times both sides back to back, so that range is the cell's noise.
+/// A row without them prints the bare ratio.
+fn ratio_range(row: &Row, cpp: &str, rust: &str, prefix: &str) -> String {
+    let value = row.number(cpp) / row.number(rust);
+    let low = row.number(&format!("{prefix}ratio_lo"));
+    let high = row.number(&format!("{prefix}ratio_hi"));
+    if !value.is_finite() {
+        "n/a".to_owned()
+    } else if low.is_finite() && high.is_finite() {
+        format!("`{value:.2}x [{low:.2}..{high:.2}]`")
+    } else {
+        format!("`{value:.2}x`")
+    }
+}
+
+/// How far apart the quartiles of a row's per-round ratios are, as a percentage of the lower.
+fn round_spread(row: &Row, prefix: &str) -> f64 {
+    let low = row.number(&format!("{prefix}ratio_lo"));
+    let high = row.number(&format!("{prefix}ratio_hi"));
+    (high / low - 1.0) * 100.0
+}
+
+fn percent(value: f64) -> String {
+    if value.is_finite() {
+        format!("`{value:.1}%`")
+    } else {
+        "n/a".to_owned()
+    }
+}
+
 fn code(text: impl AsRef<str>) -> String {
     format!("`{}`", text.as_ref())
 }
@@ -291,15 +323,17 @@ fn seeded_sweep(run: &Run, out: &mut String, checks: &mut Vec<String>) {
         out,
         "Position-only, {samples} seeded meshes over {} families, `us` per 1,000 \
          faces: the median over the meshes of a run, then the median over {} \
-         run(s).\n",
+         run(s). The spread column is the median over the meshes of how far \
+         apart the quartiles of a mesh's per-round ratios were.\n",
         distinct(&all, |row| row.text("family")).len(),
         runs.len(),
     );
 
     let per_k = |row: &Row, side: &str| row.number(side) / row.number("faces") * 1000.0;
-    let cell = |operation: &str, speed_value: i64| -> (f64, f64) {
+    let cell = |operation: &str, speed_value: i64| -> (f64, f64, f64) {
         let mut cpp = Vec::new();
         let mut rust = Vec::new();
+        let mut spread = Vec::new();
         for step in &runs {
             let of_run: Vec<&Row> = rows
                 .iter()
@@ -310,20 +344,23 @@ fn seeded_sweep(run: &Run, out: &mut String, checks: &mut Vec<String>) {
                 .collect();
             cpp.push(median(of_run.iter().map(|row| per_k(row, "cpp_us"))));
             rust.push(median(of_run.iter().map(|row| per_k(row, "rust_us"))));
+            spread.extend(of_run.iter().map(|row| round_spread(row, "")));
         }
-        (median(cpp), median(rust))
+        (median(cpp), median(rust), median(spread))
     };
     let table: Vec<Vec<String>> = speeds(&all)
         .into_iter()
         .map(|speed_value| {
-            let (encode_cpp, encode_rust) = cell("encode", speed_value);
-            let (decode_cpp, decode_rust) = cell("decode", speed_value);
+            let (encode_cpp, encode_rust, encode_spread) = cell("encode", speed_value);
+            let (decode_cpp, decode_rust, decode_spread) = cell("decode", speed_value);
             vec![
                 speed_value.to_string(),
                 format!("{} / {}", code(us(encode_cpp)), code(us(encode_rust))),
                 ratio(encode_cpp, encode_rust),
+                percent(encode_spread),
                 format!("{} / {}", code(us(decode_cpp)), code(us(decode_rust))),
                 ratio(decode_cpp, decode_rust),
+                percent(decode_spread),
             ]
         })
         .collect();
@@ -333,8 +370,10 @@ fn seeded_sweep(run: &Run, out: &mut String, checks: &mut Vec<String>) {
             "Speed",
             "Encode C++ / Rust",
             "Encode",
+            "spread",
             "Decode C++ / Rust",
             "Decode",
+            "spread",
         ],
         &table,
         0,
@@ -367,7 +406,8 @@ fn model_matrix(run: &Run, out: &mut String, checks: &mut Vec<String>) {
     let _ = writeln!(
         out,
         "`model_matrix`, microseconds: the median of its rounds with the range \
-         across them, {}-bit positions.\n",
+         across them, {}-bit positions. A ratio's range is the middle half of the rounds' own \
+         ratios.\n",
         rows[0].text("qp"),
     );
     let spread = us_spread;
@@ -382,10 +422,10 @@ fn model_matrix(run: &Run, out: &mut String, checks: &mut Vec<String>) {
                     figure(row.number("faces"), 0),
                     spread(row, "cpp_enc"),
                     spread(row, "rust_enc"),
-                    ratio(row.number("cpp_enc_us"), row.number("rust_enc_us")),
+                    ratio_range(row, "cpp_enc_us", "rust_enc_us", "enc_"),
                     spread(row, "cpp_dec"),
                     spread(row, "rust_dec"),
-                    ratio(row.number("cpp_dec_us"), row.number("rust_dec_us")),
+                    ratio_range(row, "cpp_dec_us", "rust_dec_us", "dec_"),
                 ]
             })
             .collect();
@@ -450,10 +490,10 @@ fn large_sequential(run: &Run, out: &mut String, checks: &mut Vec<String>) {
                 figure(row.number("faces"), 0),
                 us_spread(row, "cpp_enc"),
                 us_spread(row, "rust_enc"),
-                ratio(row.number("cpp_enc_us"), row.number("rust_enc_us")),
+                ratio_range(row, "cpp_enc_us", "rust_enc_us", "enc_"),
                 us_spread(row, "cpp_dec"),
                 us_spread(row, "rust_dec"),
-                ratio(row.number("cpp_dec_us"), row.number("rust_dec_us")),
+                ratio_range(row, "cpp_dec_us", "rust_dec_us", "dec_"),
             ]
         })
         .collect();
@@ -537,7 +577,8 @@ fn point_cloud_matrix(run: &Run, out: &mut String, checks: &mut Vec<String>) {
     );
 
     out.push_str(
-        "Every cell, microseconds: the median of its rounds with the range across them.\n\n",
+        "Every cell, microseconds: the median of its rounds with the range across them; \
+         a ratio's range is the middle half of the rounds' own ratios.\n\n",
     );
     let spread = |row: &Row, key: &str| {
         code(format!(
@@ -558,10 +599,10 @@ fn point_cloud_matrix(run: &Run, out: &mut String, checks: &mut Vec<String>) {
                 figure(row.number("rust_bytes"), 0),
                 spread(row, "cpp_enc"),
                 spread(row, "rust_enc"),
-                ratio(row.number("cpp_enc_us"), row.number("rust_enc_us")),
+                ratio_range(row, "cpp_enc_us", "rust_enc_us", "enc_"),
                 spread(row, "cpp_dec"),
                 spread(row, "rust_dec"),
-                ratio(row.number("cpp_dec_us"), row.number("rust_dec_us")),
+                ratio_range(row, "cpp_dec_us", "rust_dec_us", "dec_"),
             ]
         })
         .collect();
@@ -604,6 +645,7 @@ fn ratios_by_speed(
     label: impl Fn(&Row) -> String,
     cpp: &str,
     rust: &str,
+    prefix: &str,
 ) -> (Vec<i64>, Vec<Vec<String>>) {
     let speed_list = speeds(rows);
     let table = distinct(rows, &label)
@@ -615,9 +657,7 @@ fn ratios_by_speed(
                 line.push(
                     mine.iter()
                         .find(|row| speed(row) == speed_value)
-                        .map_or("".to_owned(), |row| {
-                            ratio(row.number(cpp), row.number(rust))
-                        }),
+                        .map_or("".to_owned(), |row| ratio_range(row, cpp, rust, prefix)),
                 );
             }
             line
@@ -643,12 +683,16 @@ fn real_models(run: &Run, out: &mut String) {
     if rows.is_empty() {
         return no_rows(out);
     }
-    for (title, cpp, rust) in [
-        ("Encode", "enc_cpp_us", "enc_rust_us"),
-        ("Decode", "dec_cpp_us", "dec_rust_us"),
+    out.push_str(
+        "Median of alternating rounds; a ratio's range is the middle half of the rounds' own ratios.\n\n",
+    );
+    for (title, cpp, rust, prefix) in [
+        ("Encode", "enc_cpp_us", "enc_rust_us", "enc_"),
+        ("Decode", "dec_cpp_us", "dec_rust_us", "dec_"),
     ] {
         let _ = writeln!(out, "{title}, C++/Rust:\n");
-        let (speed_list, table) = ratios_by_speed(&rows, |row| row.text("model"), cpp, rust);
+        let (speed_list, table) =
+            ratios_by_speed(&rows, |row| row.text("model"), cpp, rust, prefix);
         let mut storage = Vec::new();
         let header = speed_header(&["model", "faces"], &speed_list, &mut storage);
         markdown(out, &header, &table, 1);
@@ -667,7 +711,7 @@ fn grid_decode(run: &Run, out: &mut String) {
         return no_rows(out);
     }
     out.push_str("Synthetic grids, median per-iteration over batches, C++/Rust:\n\n");
-    let (speed_list, mut table) = ratios_by_speed(&rows, grid_label, "cpp_us", "rust_us");
+    let (speed_list, mut table) = ratios_by_speed(&rows, grid_label, "cpp_us", "rust_us", "");
     let totals = run.table("grid_decode_total");
     for line in &mut table {
         let total = totals.iter().find(|row| grid_label(row) == line[0]);
@@ -687,8 +731,11 @@ fn grid_encode(run: &Run, out: &mut String, checks: &mut Vec<String>) {
     if rows.is_empty() {
         return no_rows(out);
     }
-    out.push_str("Synthetic grids, averaged over the harness's iterations, C++/Rust:\n\n");
-    let (speed_list, table) = ratios_by_speed(&rows, grid_label, "cpp_us", "rust_us");
+    out.push_str(
+        "Synthetic grids, median of alternating rounds, C++/Rust; a ratio's range \
+         is the middle half of the rounds' own ratios:\n\n",
+    );
+    let (speed_list, table) = ratios_by_speed(&rows, grid_label, "cpp_us", "rust_us", "");
     let mut storage = Vec::new();
     let header = speed_header(&["grid", "faces"], &speed_list, &mut storage);
     markdown(out, &header, &table, 1);
@@ -711,7 +758,10 @@ fn encode_decode_matrix(run: &Run, out: &mut String, checks: &mut Vec<String>) {
     if rows.is_empty() {
         return no_rows(out);
     }
-    out.push_str("Both tests of the harness, C++/Rust:\n\n");
+    out.push_str(
+        "Both tests of the harness, median of alternating rounds, C++/Rust; a \
+         ratio's range is the middle half of the rounds' own ratios:\n\n",
+    );
     let speed_list = speeds(&rows);
     let mut table = Vec::new();
     for mesh in distinct(&rows, |row| row.text("mesh")) {
@@ -729,7 +779,7 @@ fn encode_decode_matrix(run: &Run, out: &mut String, checks: &mut Vec<String>) {
                     mine.iter()
                         .find(|row| speed(row) == speed_value)
                         .map_or("".to_owned(), |row| {
-                            ratio(row.number("cpp_us"), row.number("rust_us"))
+                            ratio_range(row, "cpp_us", "rust_us", "")
                         }),
                 );
             }
@@ -898,7 +948,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             dir.join("model_matrix_speed4.jsonl"),
-            r#"{"table":"model_matrix","model":"bunny","faces":69451,"speed":4,"qp":10,"cpp_enc_us":2000,"cpp_enc_min":1900,"cpp_enc_max":2100,"rust_enc_us":1000,"rust_enc_min":900,"rust_enc_max":1100,"cpp_dec_us":600,"cpp_dec_min":500,"cpp_dec_max":700,"rust_dec_us":400,"rust_dec_min":300,"rust_dec_max":500,"cpp_bytes":100,"rust_bytes":101}"#,
+            r#"{"table":"model_matrix","model":"bunny","faces":69451,"speed":4,"qp":10,"cpp_enc_us":2000,"cpp_enc_min":1900,"cpp_enc_max":2100,"rust_enc_us":1000,"rust_enc_min":900,"rust_enc_max":1100,"cpp_dec_us":600,"cpp_dec_min":500,"cpp_dec_max":700,"rust_dec_us":400,"rust_dec_min":300,"rust_dec_max":500,"enc_ratio_lo":1.9,"enc_ratio_hi":2.1,"cpp_bytes":100,"rust_bytes":101}"#,
         )
         .unwrap();
         std::fs::write(
@@ -933,8 +983,10 @@ mod tests {
             "{report}"
         );
         assert!(report.contains("| bunny | 69,451 | `2,000.0 [1,900.0..2,100.0]`"));
-        assert!(report
-            .contains("`2.00x` | `600.0 [500.0..700.0]` | `400.0 [300.0..500.0]` | `1.50x` |"));
+        // The encode cell carries its rounds' ratios, the decode cell does not.
+        assert!(report.contains(
+            "`2.00x [1.90..2.10]` | `600.0 [500.0..700.0]` | `400.0 [300.0..500.0]` | `1.50x` |"
+        ));
         assert!(
             report.contains(
                 "| grid600 | 360,000 | 717,602 | `40,000.0 [39,000.0..41,000.0]` | \
