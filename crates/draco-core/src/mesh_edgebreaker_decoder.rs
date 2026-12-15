@@ -1040,19 +1040,46 @@ impl MeshEdgebreakerDecoder {
         // Symbols are stored as a raw bit sequence (>=1 bit each), so the count
         // cannot exceed the remaining bit budget. Cap the pre-reservation so a
         // malformed count cannot trigger a multi-gigabyte allocation.
-        let mut symbols =
-            Vec::with_capacity(num_symbols.min(in_buffer.remaining_size().saturating_mul(8)));
+        // Read from a local window over the bit sequence rather than through
+        // the buffer's bit reader, whose offset is therefore left behind.
+        // That is sound only because the sequence is size-prefixed:
+        // `end_bit_decoding` then skips to the declared end and never reads
+        // the offset.
+        let data = in_buffer.bit_stream_slice();
+        let total_bits = data.len().saturating_mul(8);
+        let mut bit_offset = 0usize;
+        let mut symbols = Vec::with_capacity(num_symbols.min(total_bits));
         for _ in 0..num_symbols {
-            let first_bit = in_buffer
-                .decode_least_significant_bits32(1)
-                .map_err(|_| DracoError::general("Failed to read traversal symbol".to_string()))?;
-            let topology = if first_bit == 0 {
+            let byte_offset = bit_offset >> 3;
+            let bit_shift = (bit_offset & 7) as u32;
+            let raw = if let Some(chunk8) = data
+                .get(byte_offset..)
+                .and_then(|rest| rest.first_chunk::<8>())
+            {
+                u64::from_le_bytes(*chunk8) >> bit_shift
+            } else {
+                if bit_offset >= total_bits {
+                    return Err(DracoError::general(
+                        "Failed to read traversal symbol".to_string(),
+                    ));
+                }
+                let mut v = 0u64;
+                for (i, &b) in data[byte_offset..].iter().enumerate() {
+                    v |= u64::from(b) << (i * 8);
+                }
+                v >> bit_shift
+            };
+            let topology = if (raw & 1) == 0 {
+                bit_offset += 1;
                 0u32
             } else {
-                let suffix = in_buffer.decode_least_significant_bits32(2).map_err(|_| {
-                    DracoError::general("Failed to read traversal symbol suffix".to_string())
-                })?;
-                1u32 | (suffix << 1)
+                if bit_offset + 3 > total_bits {
+                    return Err(DracoError::general(
+                        "Failed to read traversal symbol suffix".to_string(),
+                    ));
+                }
+                bit_offset += 3;
+                (raw & 7) as u32
             };
             symbols.push(Self::topology_bit_pattern_to_symbol_id(topology)?);
         }
