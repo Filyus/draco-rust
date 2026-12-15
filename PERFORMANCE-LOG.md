@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-131 rounds: 88 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
+132 rounds: 89 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -171,6 +171,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Adaptive Block Partition For KD-Tree Encoding](#adaptive-block-partition-for-kd-tree-encoding) | landed | `raw KD-tree -21.8–28.3%, RGBD -5.3–5.6%, xyz/pos+rgb neutral (+0.0–0.3%), lidar dim=4 speed 5/8 +0–0.7% (the `+1.3–1.5%` of the full matrix does not reproduce in isolation)` |
 | [Hot-Path Rule Deduplication And 3-Component Dequantization](#hot-path-rule-deduplication-and-3-component-dequantization) | landed | `cg-rgbd-dec 5 -7.00M Ir (-6.07%, -1.0M Bc); cg-rgbd 5 -0.84M Ir (-0.35%); shared ReciprocalStep, read_le_bits64, peek_window_64, leaf_widths, bit_is_constant` |
 | [Bit-Coder Reserve Sizing And Seam Order Hoist](#bit-coder-reserve-sizing-and-seam-order-hoist) | landed | `RAnsBitEncoder entropy-sized scratch reuse (1.19 MiB -> 45.0 KiB reserved for 10M bits at zero_prob 255), DirectBitDecoder::end_decoding frees buffer, connectivity_corner_order hoisted out of attribute loop; Ir neutral (+0.00–0.06%)` |
+| [Bitmask Block Partition, Direct Fixed Partition Call, And Branchless Half Delta](#bitmask-block-partition-direct-fixed-partition-call-and-branchless-half-delta) | landed | `cg-rgbd 5 -17.54M Ir (-7.21%, -87.6k Bcm), cg-xyz 5 -13.50M Ir (-7.94%), cg-rgb6 5 -14.52M Ir (-6.89%); paired wall-clock rgbd/rgb6 -1.3–3.4%, raw kdtree up to -7.0%` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -7377,5 +7378,46 @@ Callgrind across all 6 probes stayed neutral (`+0.00%..+0.06% Ir`):
 `cg-rgbd 5` `243.18M -> 243.33M`, `cg-rgbd-dec 5` `108.32M -> 108.39M`,
 `cg-xyz 5` `169.85M -> 169.92M`, `cg-rgb6 5` `210.82M -> 210.86M`,
 `cg-bunny-enc 5` `136.66M -> 136.67M`, `cg-bunny-dec 5` `20.81M -> 20.81M`.
+
+Verdict: **landed**.
+
+## Bitmask Block Partition, Direct Fixed Partition Call, And Branchless Half Delta
+
+2026-12-15, WSL Callgrind (`--branch-sim=yes`) and Windows CPU-0 paired 3+3
+(`BCCBBC`) runs (`rustc 1.100.0`, release LTO, one codegen unit). Safe Rust
+(`unsafe_code = "forbid"` in `draco-core`). Measured over `b6c6fb90`.
+
+Callgrind function breakdown of `cg-rgbd 5` on `b6c6fb90` showed
+`PointDVector::partition` accounting for **36.0% of total instructions
+(`87.61M Ir`)**, **51.3% of branch mispredicts (`1.56M Bcm`)**, and **99.99% of
+indirect-branch mispredicts (`439.6k Bim` out of `897.5k Bi`)**:
+- `partition_fixed_axis_large` (nodes `>= 128`, all 4 axes): `~36M Ir` (~41% of
+  `partition`), with `partition_fixed_axis_large::<4, 3>` alone at `25.69M Ir`.
+- Small nodes (`< 128`) + double dimension/axis dispatch in `PointDVector::partition`:
+  `~51.6M Ir` (~59% of `partition`).
+
+Three targeted changes in `crates/draco-core/src/dynamic_integer_points_kd_tree.rs`:
+1. Replaced `[u8; 32]` stack offset buffers in `partition_fixed_axis_large`
+   with register-resident `u32` bitmasks (`mask_l` / `mask_r`) iterated via
+   `trailing_zeros()` and `mask &= mask - 1`, preserving exact left-to-right /
+   right-to-left swap pairing.
+2. Called `partition_fixed::<DIM>` directly from `encode_walk_fixed` instead of
+   re-dispatching through `PointDVector::partition` on `self.dimension`.
+3. Replaced the `if left { ... } else { ... }` branch in `encode_walk_fixed`
+   with `num_remaining_points / 2 - first_half.min(second_half)`.
+
+| Case | `b6c6fb90` (`Ir / Bc / Bcm / Bi`) | After Round 132 (`Ir / Bc / Bcm / Bi`) | Ir delta |
+| --- | ---: | ---: | ---: |
+| `cg-rgbd 5` | `243.33M / 38.93M / 3,044,841 / 898k` | `225.79M / 35.49M / 2,957,207 / 449k` | **`-7.21%`** (`-17.54M Ir`) |
+| `cg-xyz 5` | `169.92M / 26.62M / 2,175,580 / 273k` | `156.42M / 25.98M / 2,312,075 / 458` | **`-7.94%`** (`-13.50M Ir`) |
+| `cg-rgb6 5` | `210.86M / 32.97M / 2,377,073 / 633k` | `196.33M / 32.02M / 2,369,532 / 317k` | **`-6.89%`** (`-14.52M Ir`) |
+
+Paired 3+3 Windows CPU-0 medians (`probe-v4` vs Round 132, 18/18 FNV-1a hashes
+identical): `rgbd dim=4` speed 5 `-2.26% / -1.27%`, speed 8 `-3.44% / -3.02%`;
+`pos+rgb dim=6` speed 5 `-3.42%`, speed 8 `-2.98%`; `xyz dim=3` speed 0
+`-2.76%`, speed 8 `-1.45%`; `raw kdtree` `-0.7% .. -7.0%` (`dim=6 cl=2`).
+These clock figures have no same-source control and `probe-v4` is not pinned
+to a commit, so read them as `±2%`; the Callgrind table above is what the
+round rests on.
 
 Verdict: **landed**.
