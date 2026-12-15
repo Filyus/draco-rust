@@ -59,12 +59,21 @@ impl FoldedBit32Encoder {
     }
 
     pub fn end_encoding(&mut self, target_buffer: &mut EncoderBuffer) {
-        let mut scratch = Vec::new();
-        for enc in self.folded_number_encoders.iter_mut() {
-            enc.end_encoding_with_scratch(target_buffer, &mut scratch);
+        let mut scratch_a = Vec::new();
+        let mut scratch_b = Vec::new();
+        let (pairs, rest) = self.folded_number_encoders.as_chunks_mut::<2>();
+        debug_assert!(rest.is_empty(), "an odd plane would go unflushed");
+        for [a, b] in pairs {
+            RAnsBitEncoder::end_encoding_pair_with_scratch(
+                a,
+                b,
+                target_buffer,
+                &mut scratch_a,
+                &mut scratch_b,
+            );
         }
         self.bit_encoder
-            .end_encoding_with_scratch(target_buffer, &mut scratch);
+            .end_encoding_with_scratch(target_buffer, &mut scratch_a);
     }
 }
 
