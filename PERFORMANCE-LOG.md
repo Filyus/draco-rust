@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-135 rounds: 92 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
+136 rounds: 93 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -175,6 +175,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Branchless DirectBitEncoder::encode_bit And 64-Bit EdgeBreaker Symbol Window](#branchless-directbitencoderencode_bit-and-64-bit-edgebreaker-symbol-window) | landed | `branchless encode_bit: paired 4+4 enc -1.5–3.9% at speed 5 on every cloud, xyz -1.54% and pos+rgb -2.36% despite +0.35%/+0.83% Ir; 64b decode_symbol_stream -0.29–0.36% Ir; symmetric seam rejected (+3.96M Ir)` |
 | [KD-Tree Node-Size Histogram, Single-Pass Mask/Bits Scan, And Rejected Partition Variants](#kd-tree-node-size-histogram-single-pass-maskbits-scan-and-rejected-partition-variants) | landed | `single-pass OR/AND + bit_length: -0.30–0.77M Ir on rgbd/rgb6 but +0.14M on xyz, one fewer 3.2–4.8 MB scan, Callgrind only; dim 7–8 encode ~1.9x dim 6 (generic walk); known_split, LARGE_NODE = 64 and 16..127 branchless partition rejected` |
 | [MSB-First rANS Bit Encoder, 2-Way Lockstep FoldedBit32, And Precomputed KD-Tree Leaf Decode](#msb-first-rans-bit-encoder-2-way-lockstep-foldedbit32-and-precomputed-kd-tree-leaf-decode) | landed | `paired 4+4 enc -0.2–4.4% on every cloud and raw kdtree; dec -4.4–6.3% lidar4, -0.1–7.4% raw kdtree, but rgbd speed 8 +0.7/+1.7% (not investigated); cg-rgbd-dec -5.35M Ir (-4.93%), cg-rgb6 -4.73M Ir (-2.40%)` |
+| [Single-Component KD-Tree Unpack And 12-Byte CornerTable SinkSlot](#single-component-kd-tree-unpack-and-12-byte-cornertable-sinkslot) | landed | `cg-rgbd-dec -3.50M Ir (-3.40%, Bi 200k→79), rgbd dec -2.8–4.4%; cg-bunny-enc -2.03M Ir (-1.50%), bunny speed 4/5/8 enc -2.5–4.5%; try_resize, 64-pt batch, and seen_small rejected` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -7650,5 +7651,88 @@ run does not establish a single-case delta below about 4% on its own; the
 consistent sign across clouds and speeds is what carries the encode result.
 `rgbd` speed 8 decode went the other way (`+0.72% / +1.69%`) on a path this
 round does change, and was not investigated.
+
+Verdict: **landed**.
+
+## Single-Component KD-Tree Unpack And 12-Byte CornerTable SinkSlot
+
+2026-12-15, WSL Callgrind (`--branch-sim=yes`, `opt-probe` release LTO, one
+codegen unit) and Windows CPU-0 (`rustc 1.100.0`). Safe Rust
+(`unsafe_code = "forbid"` in `draco-core`). Measured over `f7123327`.
+
+### Changes landed
+
+1. **Single-component fast arm in `kd_tree_attributes_decoder::unpack_rows`:**
+   disassembly of `write_u32_components_from_decoded` showed LLVM lowering the
+   runtime-length inner `zip` loop for `DataType::Uint32` (`W = 4`, little-endian
+   identity) into `200,000` PLT `memcpy` calls of 4 bytes each (`Bi = 200,079`
+   on `cg-rgbd-dec 5`). Adding a `num_components == 1` arm mirroring
+   `kd_tree_attributes_encoder::pack_dense` eliminates all `200,000` indirect
+   `memcpy` calls (`Bi: 200,079 -> 79`), cutting `cg-rgbd-dec 5` by `-3.50M Ir`
+   (`-3.40%`) and `-700k Bc`.
+2. **12-byte `SinkSlot` and branchless `slot_of` in `CornerTable::break_non_manifold_edges`:**
+   shrank `SinkSlot` from 24 bytes (`u64` stamp + `[CornerIndex; 2]` + `u8` len
+   + padding) to 12 bytes (`u32` stamp + `[CornerIndex; 2]` with
+   `corners[1] == INVALID_CORNER_INDEX` as the single-entry sentinel, resetting
+   on `u32::MAX` overflow), halving `sink_slots` memory and zero-fill traffic
+   (`816 KiB -> 408 KiB` on Bunny), and replaced `if v == INVALID_VERTEX_INDEX`
+   with branchless `v.0.min(invalid_slot_u32) as usize`. Cuts `cg-bunny-enc 5`
+   by `-2.03M Ir` (`-1.50%`) and `-351k Bc`.
+
+### Diagnostics and rejected variants
+
+- **`try_resize` + `as_chunks_mut::<12>()` vs `try_fill_with` + `extend_from_slice` in `inverse_transform_strided_u32` (rejected):**
+  replacing `try_fill_with` with `try_resize` cut `cg-rgbd-dec 5` by `-2.27M Ir`
+  (`99.54M -> 97.27M`), but paired 4+4 Windows CPU-0 clocks regressed decode by
+  `+0.5%..+1.8%` across `xyz` (`+1.81% / +1.53%`), `pos+rgb` (`+1.46% / +1.69% / +1.58%`),
+  `rgbd speed 5` (`+0.67% / +0.79%`), and `lidar5` (`+0.68% / +0.54%`) because
+  `try_resize` zero-fills `2.4 MB` before overwriting it. Reverted.
+- **64-point stack-batched `try_fill_with` (`[[u8; 12]; 64]`, rejected):**
+  cut `cg-rgbd-dec 5` by `-2.00M Ir` (`99.54M -> 97.54M`) without upfront
+  zero-fill, but copying 768 bytes through a stack buffer added `3,125` `memcpy`
+  calls (`Bi: 79 -> 3,205`) and regressed Windows CPU-0 decode on `xyz`
+  (`+4.07% / +2.53%`) and `pos+rgb` (`+0.87% / +1.53%`). Reverted.
+- **Small-fan stack scan (`SMALL_FAN_CAP = 16`) with lazy `sink_slots` in `CornerTable::break_non_manifold_edges` (rejected):**
+  avoided allocating `sink_slots` on low-valence meshes, but the variable-length
+  inner loop added `+5.81M Ir` (`135.27M -> 141.08M`) and `+281k Bcm`
+  (`874.5k -> 1,155.8k`) on `cg-bunny-enc 5`. Direct paired 3+3 Windows CPU-0
+  clocks (`seen_small` vs 12-byte `SinkSlot`) showed 12-byte `SinkSlot` wins
+  Bunny speed 4 (`-4.03%`) and speed 5 (`-7.83%`) with half the code.
+- **Multi-attribute pass fusion diagnostic:** after `unpack_rows`,
+  `write_u32_components_from_decoded` is only `1.20M Ir` (`1.2%` of `cg-rgbd-dec 5`,
+  `~0.09 ms`) and extra encoder attribute passes add only `0.09–0.28 ms`
+  (`xform=0.93 ms` for `xyz` vs `1.02–1.21 ms` for `lidar4`/`rgbd`/`lidar5`/`pos+rgb`)
+  because `3.2–4.8 MB` fits inside L3 cache. Deferring `Uint*` decoding out of
+  `decode_attributes` would alter the low-level decoder contract for `< 1%`
+  headroom, so separate passes were kept.
+- **Tracked `.drc` corpus manifoldness survey (109 files):** `88` meshes, `20`
+  point clouds, `1` malformed fixture. Of the `88` meshes, `82` (`93.2%`) are
+  clean manifold (hitting the fused `VertexCornersStatus::Populated` fast path),
+  `6` (`6.8%`) split non-manifold vertices, `0` have degenerate faces, and only
+  `1` (`1.1%`) has max vertex valence `> 16` (`worst = 36`).
+
+### Callgrind (`--branch-sim=yes`, 200k points / Bunny, `f7123327` → final)
+
+| Case | `f7123327` (`Ir / Bc / Bcm`) | Final (`Ir / Bc / Bcm`) | Delta (`Ir`) |
+| --- | ---: | ---: | ---: |
+| `cg-rgbd 5` (ctrl) | `219.00M / 34.29M / 2,804,258` | `219.00M / 34.29M / 2,804,283` | `0.00%` |
+| `cg-rgbd-dec 5` | `103.04M / 11.33M / 1,070,289` | `99.54M / 10.63M / 1,070,307` | `-3.50M (-3.40%)` |
+| `cg-xyz 5` (ctrl) | `154.56M / 25.25M / 2,086,532` | `154.56M / 25.25M / 2,086,659` | `0.00%` |
+| `cg-rgb6 5` (ctrl) | `192.43M / 30.47M / 2,253,866` | `192.43M / 30.47M / 2,253,879` | `0.00%` |
+| `cg-bunny-enc 5` | `135.27M / 30.30M / 874,532` | `133.24M / 29.95M / 877,560` | `-2.03M (-1.50%)` |
+| `cg-bunny-dec 5` (ctrl) | `20.81M / 3.85M / 81,212` | `20.81M / 3.85M / 81,194` | `0.00%` |
+
+### Paired 4+4 Windows CPU-0 Timings (`BCCBBCCB`, `f7123327` → final)
+
+All 18/18 FNV-1a hashes matched; cloud encodes (`-0.89%..+0.56%`) and
+`bunny speed=10` (`+0.50% / +0.00%`) served as untouched controls.
+
+| Case (`200k` points / Bunny) | Base → cand (ms) | Delta |
+| --- | ---: | ---: |
+| `rgbd dim=4` (`a=0`) dec speed 0 / 5 / 8 | `7.97→7.74` / `8.57→8.30` / `8.38→8.11` | `-2.82 / -3.21 / -3.22%` |
+| `rgbd dim=4` (`a=ff`) dec speed 0 / 5 / 8 | `7.96→7.72` / `8.57→8.18` / `8.31→8.04` | `-2.89 / -4.44 / -3.31%` |
+| `lidar dim=4` dec speed 0 / 5 / 8 | `5.60→5.62` / `4.88→4.80` / `4.88→4.72` | `+0.27 / -1.54 / -3.28%` |
+| `lidar dim=5` dec speed 0 / 5 / 8 | `6.75→6.63` / `6.66→6.58` / `6.51→6.36` | `-1.63 / -1.28 / -2.23%` |
+| `bunny` enc speed 0 / 4 / 5 / 8 / 10 | `26.88→26.68` / `11.71→11.43` / `9.87→9.43` / `7.67→7.33` / `2.00→2.01` | `-0.76 / -2.48 / -4.46 / -4.50 / +0.50%` |
 
 Verdict: **landed**.

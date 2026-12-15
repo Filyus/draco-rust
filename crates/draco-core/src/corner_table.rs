@@ -133,12 +133,13 @@ impl InitStage {
 
 /// One sink-vertex key's edges within a single pivot walk of
 /// [`CornerTable::break_non_manifold_edges`]: the first two corners recorded
-/// for it, and the walk they belong to.
+/// for it, and the walk they belong to. `corners[1] == INVALID_CORNER_INDEX`
+/// marks a single-entry slot, keeping the struct at 12 bytes (half of a
+/// `u64`-stamped struct with a separate `len` byte).
 #[derive(Clone, Copy)]
 struct SinkSlot {
-    stamp: u64,
+    stamp: u32,
     corners: [CornerIndex; 2],
-    len: u8,
 }
 
 impl Default for SinkSlot {
@@ -146,7 +147,6 @@ impl Default for SinkSlot {
         Self {
             stamp: 0,
             corners: [INVALID_CORNER_INDEX; 2],
-            len: 0,
         }
     }
 }
@@ -979,15 +979,13 @@ impl CornerTable {
         // Scratch for the left-swinging pass, reused across pivots.
         let mut left_walk: Vec<CornerIndex> = Vec::new();
         let invalid_slot = num_vertices;
+        let invalid_slot_u32 = invalid_slot as u32;
         let mut sink_slots = vec![SinkSlot::default(); num_vertices + 1];
-        let mut walk = 0_u64;
-        let slot_of = |v: VertexIndex| {
-            if v == INVALID_VERTEX_INDEX {
-                invalid_slot
-            } else {
-                v.0 as usize
-            }
-        };
+        let mut walk = 0_u32;
+        // All valid vertex indices are `< num_vertices == invalid_slot`, while
+        // `INVALID_VERTEX_INDEX` is `u32::MAX`, so clamping maps invalid to
+        // `invalid_slot` without a branch.
+        let slot_of = |v: VertexIndex| v.0.min(invalid_slot_u32) as usize;
 
         let mut populate_vertex_corners = self.num_degenerated_faces == 0;
         if populate_vertex_corners {
@@ -1005,7 +1003,12 @@ impl CornerTable {
                     continue;
                 }
 
-                walk += 1;
+                if walk == u32::MAX {
+                    sink_slots.fill(SinkSlot::default());
+                    walk = 1;
+                } else {
+                    walk += 1;
+                }
 
                 // First swing all the way to find the left-most corner connected to the
                 // corner's vertex.
@@ -1090,7 +1093,7 @@ impl CornerTable {
                         opp_edge_corner = self.opposite_internal(edge_corner);
                         if slot.corners[0] != opp_edge_corner {
                             Some(slot.corners[0])
-                        } else if slot.len > 1 {
+                        } else if slot.corners[1] != INVALID_CORNER_INDEX {
                             Some(slot.corners[1])
                         } else {
                             None
@@ -1144,11 +1147,10 @@ impl CornerTable {
                     let slot = &mut sink_slots[slot_of(key)];
                     if slot.stamp != walk {
                         slot.stamp = walk;
-                        slot.len = 0;
-                    }
-                    if slot.len < 2 {
-                        slot.corners[slot.len as usize] = sink_c;
-                        slot.len += 1;
+                        slot.corners[0] = sink_c;
+                        slot.corners[1] = INVALID_CORNER_INDEX;
+                    } else if slot.corners[1] == INVALID_CORNER_INDEX {
+                        slot.corners[1] = sink_c;
                     }
 
                     if replay > 1 {
