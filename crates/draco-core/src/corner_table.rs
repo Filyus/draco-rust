@@ -151,6 +151,14 @@ impl Default for SinkSlot {
     }
 }
 
+/// Whether [`CornerTable::break_non_manifold_edges`] populated
+/// `vertex_corners` directly or fell back to `compute_vertex_corners`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VertexCornersStatus {
+    Populated,
+    NeedsRebuild,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct CornerTable {
     pub corner_to_vertex_map: Vec<VertexIndex>,
@@ -532,10 +540,12 @@ impl CornerTable {
         }
         mark(&mut stages, InitStage::OppositeCorners);
 
-        let vertex_corners_ready = self.break_non_manifold_edges(num_vertices);
+        let vertex_corners_status = self.break_non_manifold_edges(num_vertices);
         mark(&mut stages, InitStage::BreakNonManifoldEdges);
 
-        if !vertex_corners_ready && !self.compute_vertex_corners(num_vertices) {
+        if vertex_corners_status == VertexCornersStatus::NeedsRebuild
+            && !self.compute_vertex_corners(num_vertices)
+        {
             return false;
         }
         mark(&mut stages, InitStage::VertexCorners);
@@ -929,7 +939,7 @@ impl CornerTable {
     /// to skip `compute_vertex_corners`. Returns `false` (leaving
     /// `self.vertex_corners` cleared) whenever `compute_vertex_corners` must
     /// still run.
-    fn break_non_manifold_edges(&mut self, num_vertices: usize) -> bool {
+    fn break_non_manifold_edges(&mut self, num_vertices: usize) -> VertexCornersStatus {
         // This function detects and breaks non-manifold edges that are caused by
         // folds in 1-ring neighborhood around a vertex. Non-manifold edges can occur
         // when the 1-ring surface around a vertex self-intersects in a common edge.
@@ -1025,6 +1035,11 @@ impl CornerTable {
                 }
 
                 first_c = current_c;
+                // Consumed from the end: `left_walk` holds the ring from the
+                // pivot corner outwards to `first_c`, which is the order the
+                // right-swinging pass visits it in, reversed.
+                let mut replay = left_walk.len();
+
                 if populate_vertex_corners {
                     let v = self.corner_to_vertex_map[c];
                     if let Some(slot) = self.vertex_corners.get_mut(v.0 as usize) {
@@ -1040,10 +1055,6 @@ impl CornerTable {
                         populate_vertex_corners = false;
                     }
                 }
-                // Consumed from the end: `left_walk` holds the ring from the
-                // pivot corner outwards to `first_c`, which is the order the
-                // right-swinging pass visits it in, reversed.
-                let mut replay = left_walk.len();
 
                 // Swing right from the first corner and check if all visited edges
                 // are unique.
@@ -1153,10 +1164,12 @@ impl CornerTable {
             }
         }
 
-        if !populate_vertex_corners {
+        if populate_vertex_corners {
+            VertexCornersStatus::Populated
+        } else {
             self.vertex_corners.clear();
+            VertexCornersStatus::NeedsRebuild
         }
-        populate_vertex_corners
     }
 
     fn compute_opposite_corners(&mut self, num_vertices: &mut usize) -> bool {
@@ -1602,11 +1615,11 @@ mod tests {
                 let mut by_list = indexed.clone();
                 let before = indexed.opposite_corners.clone();
 
-                let vertex_corners_ready = indexed.break_non_manifold_edges(num_vertices_seen);
+                let vertex_corners_status = indexed.break_non_manifold_edges(num_vertices_seen);
                 by_list.break_non_manifold_edges_by_list();
 
                 assert_eq!(indexed.opposite_corners, by_list.opposite_corners);
-                if vertex_corners_ready {
+                if vertex_corners_status == VertexCornersStatus::Populated {
                     assert!(by_list.compute_vertex_corners(num_vertices_seen));
                     assert_eq!(indexed.vertex_corners, by_list.vertex_corners);
                     assert_eq!(indexed.corner_to_vertex_map, by_list.corner_to_vertex_map);
@@ -1657,9 +1670,10 @@ mod tests {
             assert!(indexed.compute_opposite_corners(&mut num_vertices_seen));
 
             let mut by_list = indexed.clone();
-            let vertex_corners_ready = indexed.break_non_manifold_edges(num_vertices_seen);
-            assert!(
-                vertex_corners_ready,
+            let vertex_corners_status = indexed.break_non_manifold_edges(num_vertices_seen);
+            assert_eq!(
+                vertex_corners_status,
+                VertexCornersStatus::Populated,
                 "clean manifold grid ({rows}x{cols}, closed={closed}) should populate vertex_corners"
             );
             cases_with_ready_vertex_corners += 1;
@@ -1916,7 +1930,8 @@ mod tests {
             let mut num_probe_vertices = 0;
             assert!(probe.compute_opposite_corners(&mut num_probe_vertices));
             assert_eq!(
-                probe.break_non_manifold_edges(num_probe_vertices),
+                probe.break_non_manifold_edges(num_probe_vertices)
+                    == VertexCornersStatus::Populated,
                 *fused_fills_vertex_corners,
                 "{name}: fused vertex_corners route"
             );

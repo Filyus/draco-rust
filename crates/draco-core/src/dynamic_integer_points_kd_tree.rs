@@ -185,9 +185,21 @@ fn partition_fixed_axis_large<const DIM: usize, const AXIS: usize>(
     value: u32,
 ) -> usize {
     // Adaptive two-ended partition (Edelkamp-Weiss / BlockQuicksort) for large
-    // nodes (>= 128 points). It preserves the exact left-to-right / right-to-left
-    // swap pairing of the scalar two-ended scan (required for byte-identical
-    // KD-tree leaves).
+    // nodes (>= 128 points).
+    //
+    // Exact-permutation invariant (required for byte-identical KD-tree leaves):
+    // the scalar two-ended scan pairs the i-th misplaced element from the left
+    // (`>= value`, ascending) with the i-th misplaced element from the right
+    // (`< value`, descending). `off_l[start_l..start_l + num_l]` holds the
+    // ascending offsets of misplaced elements in `pts[lo..lo + BLOCK]`, and
+    // `off_r[start_r..start_r + num_r]` holds the descending offsets (from
+    // `hi - 1` downwards) of misplaced elements in `pts[hi - BLOCK..hi]`.
+    // Swapping `num = num_l.min(num_r)` pairs in lockstep preserves that exact
+    // 1-to-1 pairing; whenever a block is exhausted (`num_l == 0` / `num_r == 0`),
+    // `lo` / `hi` advances by `BLOCK`. On loop exit, at most one side has
+    // unswapped misplaced offsets remaining, and advancing `lo` (or `hi`) to
+    // the first remaining offset places the scalar tail exactly on the next
+    // unpaired element.
     //
     // Structured clouds with long monotone runs are already well predicted in
     // the scalar loop, where block offset buffers only add instructions. Sample
@@ -565,6 +577,8 @@ impl DynamicIntegerPointsKdTreeEncoder {
         self.half_encoder.end_encoding(buffer);
     }
 
+    // Kept out-of-line so `encode_walk_fixed` stays compact and avoids
+    // spilling its hot stack-walk registers on the common `size < 64` path.
     #[inline(never)]
     fn best_axis_fixed<const DIM: usize>(
         &self,
@@ -793,6 +807,11 @@ impl DynamicIntegerPointsKdTreeEncoder {
         );
     }
 
+    /// Specialized `DIM`-known DFS encoder walk for `dim = 3..=6`.
+    ///
+    /// Defines the bitstream order for `dim = 3..=6` and must remain
+    /// byte-identical to [`Self::encode_walk`] (enforced by
+    /// `fixed_walks_match_generic_walks_byte_and_order_for_dim_3_to_6`).
     fn encode_walk_fixed<const DIM: usize>(&mut self, points: &mut PointDVector) {
         #[derive(Clone, Copy)]
         struct FixedFrame<const DIM: usize> {
@@ -1328,6 +1347,13 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
         )
     }
 
+    /// Specialized `DIM`-known DFS decoder walk for `dim = 3..=6`.
+    ///
+    /// Must remain traversal-order-identical to [`Self::decode_walk`]
+    /// (enforced by `fixed_walks_match_generic_walks_byte_and_order_for_dim_3_to_6`).
+    /// The `debug_assert!` checks inside the split arithmetic rely on the
+    /// explicit `if first_half < number { return false; }` guard immediately
+    /// before `first_half -= number` and `second_half = num_remaining_points - first_half`.
     fn decode_walk_fixed<const DIM: usize>(&mut self, num_points: u32, out: &mut Vec<u32>) -> bool {
         #[derive(Clone, Copy)]
         struct DecodeFixedFrame<const DIM: usize> {
