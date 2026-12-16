@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-138 rounds: 95 landed, 18 diagnostic, 14 null, 8 retracted, 3 rejected.
+139 rounds: 95 landed, 19 diagnostic, 14 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -178,6 +178,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Single-Component KD-Tree Unpack And 12-Byte CornerTable SinkSlot](#single-component-kd-tree-unpack-and-12-byte-cornertable-sinkslot) | landed | `cg-rgbd-dec -3.50M Ir (-3.40%, Bi 200k→79), rgbd dec -2.8–4.4%; cg-bunny-enc -2.03M Ir (-1.50%), bunny speed 4/5/8 enc -2.5–4.5%; try_resize, 64-pt batch, and seen_small rejected` |
 | [Measured Hot-Path Deduplication Sweep (Task 886)](#measured-hot-path-deduplication-sweep-task-886) | landed | `pack_mapped_points landed (-200k..-400k Ir, 0 dec delta, checked_mul on Int*); split_halves (+4.77M Ir dec), pick_best_axis_by/next_axis (+991k Ir / +2.3–3.7% dec), and AQT helper split (+2.4–4.4% fat-LTO layout) rejected` |
 | [Alternating Batched Rounds In The Perf-Suite Harnesses](#alternating-batched-rounds-in-the-perf-suite-harnesses) | landed | `run-to-run p90 17.6/14.5% -> 13.1/12.5%, max 97/40% -> 39/50%; one whole-run C++ kd-tree decode slow mode (+30-55%) seen` |
+| [Where A Mesh Decode Spends Its Time Against C++](#where-a-mesh-decode-spends-its-time-against-c) | diagnostic | `bunny decode vs gcc 1.5.9: Rust +13% Ir yet 1.25x faster at speed 0; speed 7 (1.07x) +19k branch misses all in the EdgeBreaker symbol pre-decode, +118k L1 misses in connectivity` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -7884,3 +7885,83 @@ too-short warm-up were found.
 Verdict: **landed**. The tail of run-to-run disagreement is down a quarter to
 a third, and every cell now reports its in-run spread. The median cell is
 unchanged, because its remaining noise sits between processes.
+
+## Where A Mesh Decode Spends Its Time Against C++
+
+2026-12-16, WSL on the Ryzen AI 7 350 (one core pinned with `taskset`), code at
+`d262dcb6`. C++ Draco 1.5.9 built in WSL with gcc `-O3 -DNDEBUG -g`, Rust
+`decode_drc` in the release profile plus line tables. Both sides decode the same
+two streams, the Stanford bunny (`bun_zipper.ply`, 69,451 faces, 10-bit
+positions) encoded by the 1.5.9 CLI at `-cl 10` (speed 0, valence EdgeBreaker,
+constrained multi-parallelogram) and `-cl 3` (speed 7, standard EdgeBreaker,
+parallelogram).
+
+The question: the real-models table has its smallest margins over C++ on this
+mesh's decode at speeds 0-7 (`1.18-1.44x`), so where does the Rust decode spend
+what it spends, and where does it spend more than C++?
+
+Per decode, clock from 300 decodes alternated over three rounds, the counters
+from `perf stat` over the same 300, instructions from callgrind as two decodes
+minus one:
+
+| | Clock | Cycles | Instructions (callgrind) | Branch misses | L1D load misses |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rust, speed 0 | `4.78` ms | `23.2M` | `88.2M` | `152k` | `409k` |
+| C++, speed 0 | `5.98` ms | `29.2M` | `78.0M` | `199k` | `480k` |
+| Rust, speed 7 | `2.79` ms | `13.8M` | `40.1M` | `100k` | `615k` |
+| C++, speed 7 | `3.00` ms | `14.8M` | `37.9M` | `81k` | `527k` |
+
+**Instruction counts point the wrong way.** Rust executes 13% more instructions
+at speed 0 and is 1.25x faster on the clock; C++'s time goes to misses, not
+work. A round that optimizes this decode by callgrind `Ir` alone is aiming at
+the wrong counter. By phase (callgrind inclusive), the extra instructions sit in
+connectivity (`22.8M` against `17.2M` at speed 0, `14.9M` against `12.3M` at
+speed 7) and, at speed 0, in the constrained multi-parallelogram prediction
+(`30.8M` against `26.6M`). The attribute phase as a whole is smaller than C++'s
+at speed 7 (`23.0M` against `25.6M`).
+
+At speed 7 the margin is thinnest, `1.07x`, and there Rust misses more of both
+kinds. `perf record` places them, per decode:
+
+| Branch misses | Rust | C++ |
+| --- | ---: | ---: |
+| rANS symbol decode | `29.2k` | `29.6k` |
+| depth-first attribute traversal | `19.7k` | `20.1k` |
+| EdgeBreaker symbol pre-decode (`decode_symbol_stream`, inlined) | `17.6k` | -- |
+| connectivity reconstruction | `20.6k` | `18.6k` |
+| parallelogram prediction | `6.2k` | `6.2k` |
+
+Everything but the EdgeBreaker symbols is at parity. Rust reads the whole
+symbol sequence into a `Vec` first -- a `(raw & 1) == 0` branch and a `match`
+jump table per symbol -- and then branches on each symbol again while
+rebuilding the table; C++ reads each symbol where it is used and branches once.
+The pre-decode loop is the whole `+19k`. Its branches have no reason to exist:
+inside the 8-byte fast path the suffix bits are always present, so the length
+is `1 + 2 * (raw & 1)` and the symbol an 8-entry table lookup on
+`raw & (7 * (raw & 1))`, with one predictable check for the invalid patterns.
+At ~15 cycles a miss that is about `0.26M` cycles, ~2% of the decode.
+
+| L1D load misses | Rust | C++ |
+| --- | ---: | ---: |
+| depth-first attribute traversal | `172k` | `176k` |
+| parallelogram prediction | `65k` | `67k` |
+| connectivity reconstruction | `95k` | `39k` |
+| `assign_points_to_corners` | `66k` | `25k` |
+| `try_set_num_faces` | `21k` | -- |
+
+Again parity outside connectivity, and there Rust misses `+118k` more. The
+lines are Vec writes (`mod.rs:1966`, the push path) inside reconstruction, the
+face writes of `set_faces_from_corner_vertices`, and the zero fill of the face
+array that `try_set_num_faces` does before those writes overwrite it. Fresh
+pages written twice -- once zeroed, once filled -- is the shape; which arrays
+C++ avoids touching twice is not yet established, and that comparison is the
+next step.
+
+Speed 0 needs no round of its own: Rust is ahead by 1.25x on gcc's build with
+fewer misses of both kinds, so the real-models table's `1.20x` there is MSVC's
+reference, not a Rust shortfall.
+
+Verdict: **diagnostic**. Two candidates, both in EdgeBreaker connectivity, both
+aimed at misses rather than instructions: a branchless symbol pre-decode
+(~2% at speed 7, by miss count), and the doubled writes behind `+118k` L1
+misses in reconstruction and point assignment.
