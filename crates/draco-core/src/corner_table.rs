@@ -1199,6 +1199,11 @@ impl CornerTable {
 
     fn compute_opposite_corners(&mut self, num_vertices: &mut usize) -> bool {
         self.num_degenerated_faces = 0;
+        // Every link comes from the current map: a degenerate face gets none,
+        // so one left over from a table's previous faces must not survive a
+        // second `init`. A `resize` keeps the old entries when the corner count
+        // is unchanged.
+        self.opposite_corners.clear();
         self.opposite_corners
             .resize(self.num_corners(), INVALID_CORNER_INDEX);
 
@@ -1600,6 +1605,75 @@ impl CornerTable {
 
 #[cfg(test)]
 mod tests {
+
+    /// Pairs of face lists with the same corner count, the second all
+    /// degenerate: links between the first's faces would fit the second's
+    /// corners if any survived.
+    const REUSED_FACES: [[[u32; 3]; 3]; 2] = [
+        [[0, 1, 3], [0, 2, 1], [0, 3, 2]],
+        [[1, 1, 1], [1, 2, 1], [1, 3, 1]],
+    ];
+    const REUSED_FACES_2: [[[u32; 3]; 3]; 2] = [
+        [[1, 3, 0], [1, 0, 2], [0, 3, 2]],
+        [[1, 3, 1], [1, 0, 1], [2, 3, 2]],
+    ];
+
+    fn faces_of(faces: [[u32; 3]; 3]) -> [[VertexIndex; 3]; 3] {
+        faces.map(|face| face.map(VertexIndex))
+    }
+
+    /// `init` describes the faces it is given and nothing else: a table that
+    /// held other faces before ends up equal to a fresh one.
+    #[test]
+    fn init_on_a_reused_table_matches_a_fresh_one() {
+        for [initial, replacement] in [REUSED_FACES, REUSED_FACES_2] {
+            let mut reused = CornerTable::new(0);
+            assert!(reused.init(&faces_of(initial)));
+            assert!(reused.init(&faces_of(replacement)));
+
+            let mut fresh = CornerTable::new(0);
+            assert!(fresh.init(&faces_of(replacement)));
+
+            assert_eq!(reused.opposite_corners, fresh.opposite_corners);
+            assert_eq!(reused.vertex_corners, fresh.vertex_corners);
+            assert_eq!(reused.corner_to_vertex_map, fresh.corner_to_vertex_map);
+        }
+    }
+
+    /// A table built from faces pairs reversed half-edges, so each right
+    /// swing inserts the sink just looked up, and a repeated sink either
+    /// breaks the walk or closes it: the second entry of a sink slot is
+    /// never read. Opposite links that disagree with the vertex map -- the
+    /// first faces' links over the second faces' vertices -- do reach it,
+    /// and there the indexed form has to answer as the list form does.
+    #[test]
+    fn break_non_manifold_edges_reads_a_second_sink_entry_as_the_list_form() {
+        for ([initial, replacement], edge, expected_opposite) in [
+            // Around 0, corners 3 and 6 both record sink 1. Corner 0 skips
+            // the first entry (4) and breaks against the second (7).
+            (REUSED_FACES, 2, INVALID_CORNER_INDEX),
+            // The walk from 0 records sink 1 twice. The walk from 2 closes on
+            // sink 1 and must ignore the earlier walk's second entry.
+            (REUSED_FACES_2, 1, CornerIndex(5)),
+        ] {
+            let mut indexed = CornerTable::new(0);
+            assert!(indexed.init(&faces_of(initial)));
+            let faces = faces_of(replacement);
+            indexed.corner_to_vertex_map = faces.as_flattened().to_vec();
+            indexed.num_degenerated_faces = faces
+                .iter()
+                .filter(|[a, b, c]| a == b || b == c || a == c)
+                .count();
+            let num_vertices = 4;
+
+            let mut by_list = indexed.clone();
+            indexed.break_non_manifold_edges(num_vertices);
+            by_list.break_non_manifold_edges_by_list();
+
+            assert_eq!(indexed.opposite_corners, by_list.opposite_corners);
+            assert_eq!(indexed.opposite_corners[edge], expected_opposite);
+        }
+    }
 
     /// Random triangle soups over a handful of vertices produce exactly the
     /// folded 1-rings `break_non_manifold_edges` exists for, so the indexed
