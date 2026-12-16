@@ -1107,12 +1107,15 @@ impl MeshEdgebreakerDecoder {
             "Corner table not initialized".to_string(),
         ))?;
 
-        // Reject an inconsistent corner table before the loop below indexes
-        // per-face arrays by table-derived ids.
-        if !corner_table.is_index_consistent() {
-            return Err(DracoError::general(
-                "Inconsistent corner table for attribute traversal".to_string(),
-            ));
+        // `is_index_consistent`, in two halves: the opposite map here, and
+        // the corner-to-vertex map while the copy below streams it anyway.
+        // The attribute traversal that follows indexes per-vertex and
+        // per-face arrays by table-derived ids and relies on this check
+        // (`already_validated`), so an inconsistent table is still rejected
+        // before anything reads the mesh; only the faces written on the way
+        // to that error differ.
+        if !corner_table.opposites_are_consistent() {
+            return Err(inconsistent_corner_table());
         }
 
         let num_vertices = corner_table.num_vertices();
@@ -1125,11 +1128,19 @@ impl MeshEdgebreakerDecoder {
         // first corner are the map's entries `3f`, `3f + 1` and `3f + 2` in
         // that order, so the whole loop is one copy -- see
         // `Mesh::set_faces_from_corner_vertices`.
-        mesh.set_faces_from_corner_vertices(&corner_table.corner_to_vertex_map);
+        if !mesh
+            .set_faces_from_corner_vertices_below(&corner_table.corner_to_vertex_map, num_vertices)
+        {
+            return Err(inconsistent_corner_table());
+        }
         mesh.set_num_points(num_vertices);
 
         Ok(())
     }
+}
+
+fn inconsistent_corner_table() -> DracoError {
+    DracoError::general("Inconsistent corner table for attribute traversal".to_string())
 }
 
 struct InternalTraversalDecoder<'a> {
