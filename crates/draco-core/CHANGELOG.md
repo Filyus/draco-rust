@@ -40,7 +40,8 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   manifold meshes, halved the scratch those checks index per vertex, walked
   faces directly during EdgeBreaker attribute seam detection and encoding
   (hoisting corner-order construction out of the attribute loop), and read
-  standard EdgeBreaker traversal symbols from a local 64-bit bit window.
+  standard EdgeBreaker traversal symbols from a local 64-bit bit window
+  without a branch per symbol.
 - **Faster tagged symbol decoding.** Entropy-coded values stored with the
   tagged scheme are read from a local 64-bit bit window.
 
