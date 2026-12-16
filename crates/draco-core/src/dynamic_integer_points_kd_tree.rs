@@ -114,9 +114,12 @@ fn shallowest_axis(levels: &[u32]) -> u32 {
 }
 
 /// Evaluates `$body` with `$D` bound to the runtime dimension `$dim` as a
-/// `const usize` when it is one of the specialized 3..=6, and `$fallback`
+/// `const usize` when it is one of the specialized 3..=8, and `$fallback`
 /// otherwise. Picking a const-generic instance takes a `match` on the runtime
 /// value; this keeps the list of specialized dimensions in one place.
+///
+/// WebAssembly stops at 6: the instances for 7 and 8 weigh about 9 KB of
+/// gzip in an encoder module, for dimensions a browser rarely sees.
 macro_rules! with_fixed_dim {
     ($dim:expr, |$D:ident| $body:expr, _ => $fallback:expr $(,)?) => {
         match $dim {
@@ -136,6 +139,16 @@ macro_rules! with_fixed_dim {
                 const $D: usize = 6;
                 $body
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            7 => {
+                const $D: usize = 7;
+                $body
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            8 => {
+                const $D: usize = 8;
+                $body
+            }
             _ => $fallback,
         }
     };
@@ -146,7 +159,7 @@ macro_rules! with_fixed_dim {
 /// point.
 #[inline(always)]
 fn partition_fixed<const DIM: usize>(pts: &mut [[u32; DIM]], axis: usize, value: u32) -> usize {
-    const { assert!(DIM <= 6) };
+    const { assert!(DIM <= 8) };
     match axis {
         0 => partition_fixed_axis::<DIM, 0>(pts, value),
         1 => partition_fixed_axis::<DIM, 1>(pts, value),
@@ -154,6 +167,8 @@ fn partition_fixed<const DIM: usize>(pts: &mut [[u32; DIM]], axis: usize, value:
         3 if DIM > 3 => partition_fixed_axis::<DIM, 3>(pts, value),
         4 if DIM > 4 => partition_fixed_axis::<DIM, 4>(pts, value),
         5 if DIM > 5 => partition_fixed_axis::<DIM, 5>(pts, value),
+        6 if DIM > 6 => partition_fixed_axis::<DIM, 6>(pts, value),
+        7 if DIM > 7 => partition_fixed_axis::<DIM, 7>(pts, value),
         _ => panic!("axis {axis} out of range for dimension {DIM}"),
     }
 }
@@ -846,11 +861,11 @@ impl DynamicIntegerPointsKdTreeEncoder {
         );
     }
 
-    /// Specialized `DIM`-known DFS encoder walk for `dim = 3..=6`.
+    /// Specialized `DIM`-known DFS encoder walk for `dim = 3..=8`.
     ///
-    /// Defines the bitstream order for `dim = 3..=6` and must remain
+    /// Defines the bitstream order for `dim = 3..=8` and must remain
     /// byte-identical to [`Self::encode_walk`] (enforced by
-    /// `fixed_walks_match_generic_walks_byte_and_order_for_dim_3_to_6`).
+    /// `fixed_walks_match_generic_walks_byte_and_order_for_dim_3_to_8`).
     fn encode_walk_fixed<const DIM: usize>(&mut self, points: &mut PointDVector) {
         #[derive(Clone, Copy)]
         struct FixedFrame<const DIM: usize> {
@@ -1371,10 +1386,10 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
         )
     }
 
-    /// Specialized `DIM`-known DFS decoder walk for `dim = 3..=6`.
+    /// Specialized `DIM`-known DFS decoder walk for `dim = 3..=8`.
     ///
     /// Must remain traversal-order-identical to [`Self::decode_walk`]
-    /// (enforced by `fixed_walks_match_generic_walks_byte_and_order_for_dim_3_to_6`).
+    /// (enforced by `fixed_walks_match_generic_walks_byte_and_order_for_dim_3_to_8`).
     /// The `debug_assert!` checks inside the split arithmetic rely on the
     /// explicit `if first_half < number { return false; }` guard immediately
     /// before `first_half -= number` and `second_half = num_remaining_points - first_half`.
@@ -1777,7 +1792,7 @@ mod tests {
             ((state >> 32) as u32) % 16
         };
 
-        for dim in [3usize, 4, 5, 6] {
+        for dim in [3usize, 4, 5, 6, 7, 8] {
             for len in [
                 0usize, 1, 2, 3, 7, 16, 65, 127, 128, 129, 191, 192, 257, 512,
             ] {
@@ -1820,7 +1835,7 @@ mod tests {
         // it unnoticed. Alternating extremes cross the transition threshold
         // and take the block path.
         let extremes = [0u32, 1, 0x7fff_ffff, 0x8000_0000, u32::MAX - 1, u32::MAX];
-        for dim in [3usize, 4, 5, 6] {
+        for dim in [3usize, 4, 5, 6, 7, 8] {
             for len in [128usize, 129, 257] {
                 for pattern in 0..3 {
                     let mut base = PointDVector::new(len, dim);
@@ -1893,7 +1908,7 @@ mod tests {
             ((state >> 32) as u32) & 0xFF
         };
 
-        for dim in [1usize, 2, 3, 4, 5, 6] {
+        for dim in [1usize, 2, 3, 4, 5, 6, 7, 8] {
             let mut pts = PointDVector::new(96, dim);
             for (idx, v) in pts.as_mut_slice().iter_mut().enumerate() {
                 let comp = idx % dim;
@@ -1947,7 +1962,7 @@ mod tests {
                     );
                     assert_eq!(
                         fixed.is_some(),
-                        (3..=6).contains(&dim),
+                        (3..=if cfg!(target_arch = "wasm32") { 6 } else { 8 }).contains(&dim),
                         "fixed specialization presence mismatch for dim={dim}"
                     );
                     if end - begin >= 64 {
@@ -1974,7 +1989,7 @@ mod tests {
             ((state >> 32) as u32) & 0x3FF
         };
 
-        for dim in [1usize, 2, 3, 4, 5, 6] {
+        for dim in [1usize, 2, 3, 4, 5, 6, 7, 8] {
             for (bits, constant_alpha) in [(0u32, false), (10, false), (32, true)] {
                 let num_points = 128;
                 let mut pts = PointDVector::new(num_points, dim);
@@ -2052,7 +2067,7 @@ mod tests {
     fn fixed_walk_rejects_an_axis_past_the_dimension() {
         // One word of ones: the first axis read is 15.
         let axis_stream = [4u8, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF];
-        for dim in 3..=6 {
+        for dim in 3..=8 {
             let mut decoder = DynamicIntegerPointsKdTreeDecoder::new(6, dim);
             decoder.bit_length = 12;
             decoder.num_points = 64;
@@ -2069,7 +2084,7 @@ mod tests {
     #[test]
     fn kd_tree_handles_leaf_and_axis_scan_boundaries() {
         for cl in [2u8, 5, 6] {
-            for dim in [3usize, 4, 5, 6] {
+            for dim in [3usize, 4, 5, 6, 7, 8] {
                 for &num_points in &[1usize, 2, 3, 63, 64, 65] {
                     let mut state = (cl as u64) << 24 | (dim as u64) << 8 | (num_points as u64);
                     let mut next = || {
@@ -2133,9 +2148,9 @@ mod tests {
 
     #[cfg(all(feature = "encoder", feature = "decoder"))]
     #[test]
-    fn fixed_walks_match_generic_walks_byte_and_order_for_dim_3_to_6() {
+    fn fixed_walks_match_generic_walks_byte_and_order_for_dim_3_to_8() {
         for cl in [2u8, 5, 6] {
-            for dim in [3usize, 4, 5, 6] {
+            for dim in 3usize..=8 {
                 // Exercise both small-root (`size < 64`) and large-root (`size >= 64`) trees.
                 for num_points in [37usize, 71] {
                     // Mix distinct LCG points with an equal-point cluster and high-bit-constant axis.
@@ -2163,7 +2178,7 @@ mod tests {
                     }
                     let mut pts_generic = pts_fixed.clone();
 
-                    // Encode with `encode_points` (dispatches to `encode_walk_fixed` for dim 3..=6).
+                    // Encode with `encode_points` (dispatches to `encode_walk_fixed` for dim 3..=8).
                     let mut fixed_buf = EncoderBuffer::new();
                     DynamicIntegerPointsKdTreeEncoder::new(cl, dim as u32).encode_points(
                         &mut pts_fixed,

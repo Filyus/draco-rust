@@ -148,8 +148,9 @@ allocate. Two shapes satisfy that, and every decode path here uses one of them:
   appends into the caller's `Vec` starting at eight symbols per remaining input
   byte; `DynamicIntegerPointsKdTreeDecoder` reserves on the same allowance,
   and its walk keeps either a bounded stack of fixed `[u32; DIM]` frames for
-  3D–6D points (`DIM * bit_length <= 192` frames, since `bit_length <= 32`) or,
-  for other dimensions, one row and an undo log rather than a row per tree
+  3D–8D points (3D–6D on WebAssembly; at most `DIM * bit_length <= 256` frames,
+  since `bit_length <= 32`, and never more than `num_points - 1`) or, for other
+  dimensions, one row and an undo log rather than a row per tree
   level, so its memory stays bounded rather than committing a quadratic amount
   up front like C++ Draco 1.5.7 (upstream's `main` took the single-row walk in
   google/draco#1241); `EdgebreakerConnectivityDecoder` and both EdgeBreaker traversals grow as
