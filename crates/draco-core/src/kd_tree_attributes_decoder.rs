@@ -1038,6 +1038,67 @@ mod tests {
         assert!(err.message().contains("past the attribute buffer"), "{err}");
     }
 
+    /// The dense writer has its own arm for one-component columns; both arms
+    /// are compared with a per-component reference over every type, width
+    /// and column window a decoded point of up to five values allows.
+    #[test]
+    fn kd_tree_dense_rows_match_a_per_component_write() {
+        const NUM_POINTS: usize = 7;
+        let mut state = 0x9E37_79B9_u32;
+        let decoded: Vec<u32> = (0..NUM_POINTS * 5)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state
+            })
+            .collect();
+
+        let mut single_component_cases = 0;
+        for target_type in [DataType::Uint8, DataType::Uint16, DataType::Uint32] {
+            let width = target_type.byte_length();
+            for total_dimensionality in 1..=5 {
+                for offset in 0..total_dimensionality {
+                    for num_components in 1..=total_dimensionality - offset {
+                        let mut expected = Vec::new();
+                        for point in decoded.chunks_exact(total_dimensionality).take(NUM_POINTS) {
+                            for &v in &point[offset..offset + num_components] {
+                                expected.extend_from_slice(&v.to_le_bytes()[..width]);
+                            }
+                        }
+
+                        let mut attribute = PointAttribute::new();
+                        attribute.init(
+                            GeometryAttributeType::Generic,
+                            num_components as u8,
+                            target_type,
+                            false,
+                            NUM_POINTS,
+                        );
+                        write_u32_components_from_decoded(
+                            &decoded,
+                            total_dimensionality,
+                            offset,
+                            num_components,
+                            NUM_POINTS,
+                            &mut attribute,
+                            target_type,
+                        )
+                        .unwrap();
+                        assert_eq!(
+                            attribute.buffer().data(),
+                            expected,
+                            "{target_type:?} dim {total_dimensionality} \
+                             columns {offset}+{num_components}"
+                        );
+                        single_component_cases += usize::from(num_components == 1);
+                    }
+                }
+            }
+        }
+        assert_eq!(single_component_cases, 3 * 15);
+    }
+
     #[test]
     fn kd_tree_decoded_component_write_rejects_short_decoded_stream() {
         let mut attribute = PointAttribute::new();
