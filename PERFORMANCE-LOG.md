@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-146 rounds: 100 landed, 19 diagnostic, 15 null, 8 retracted, 4 rejected.
+147 rounds: 101 landed, 19 diagnostic, 15 null, 8 retracted, 4 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -186,6 +186,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Outline Cold rABS Refill And Register-Local LSB32 Decode](#outline-cold-rabs-refill-and-register-local-lsb32-decode) | landed | `rgbd decode s8 -2.79% cyc (-7.69% ins), s5 -2.90% cyc (-5.08% ins, -3.46% brmiss), s0 -1.73% cyc (-3.55% ins); Windows s8 -1.14%, s5 -0.93%, s0 -4.17%; 32-byte & 31 window rejected (+1.36% s8, +2.36% s5)` |
 | [Two-Way Lockstep FoldedBit32Decoder](#two-way-lockstep-foldedbit32decoder) | rejected | `rgbd dec s5 +7.07% cyc (+12.97% brmiss), s0 +5.09% cyc (+9.33% brmiss); OoO already overlaps independent planes while odd-nbits/pair-loop branches hurt short KD-tree reads` |
 | [L1-Chunked Vectorized Corner-Table Check And Face Copy](#l1-chunked-vectorized-corner-table-check-and-face-copy) | landed | `bunny s7 -0.36% cyc (-0.54% ins, -15.2k L1 misses/dec), bunny s0 -0.73% cyc (-0.28% ins, -13.7k L1 misses/dec); 4/4 pairs negative, rgbd controls flat` |
+| [Branchless One-Byte Refill In Multi-Symbol rANS Runs](#branchless-one-byte-refill-in-multi-symbol-rans-runs) | landed | `bunny s7 -3.18% cyc / -3.29% Win (-36.01% brmiss), bunny s0 -0.68% cyc / -1.55% Win (-19.82% brmiss); 4-byte leading_zeros refill rejected (+0.15% / +2.34% cyc)` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8326,5 +8327,63 @@ Unit test `mesh::tests::set_faces_from_corner_vertices_below_matches_unfused_che
 pins multi-chunk equivalence and out-of-bounds rejection across chunks and
 trailing partial faces; skipping the `partial_face` check fails it on corner
 2101.
+
+Verdict: **landed**.
+
+## Branchless One-Byte Refill In Multi-Symbol rANS Runs
+
+2026-12-16. Measured on top of `afb6357b`. Profiling `branch-misses` on
+`bunny_s7` and `bunny_s0` showed that `RAnsSymbolDecoder::decode_run`'s
+`while state < l_base && offset > 0` refill loop accounted for `35.92%` of
+all branch misses on `bunny_s7` and `16.88%` on `bunny_s0`. Unlike the
+near-uniform 11-bit splat streams where the refill branch was almost always
+taken (see earlier note), parallelogram-predicted mesh residuals average 3-6
+bits/symbol, turning `state < l_base` into an unpredictable ~50/50 branch.
+
+First attempted reusing `Lane::next`'s 4-byte `leading_zeros` refill across
+`run_steps`, `run_buckets`, and `run_table` (`probe/rans-symbol-lz-refill`,
+`cbe62dea`). Branch misses dropped `-36.80%` on `bunny_s7` and `-19.45%` on
+`bunny_s0`, but cycles were flat (`+0.15%`, `-0.4..+0.5`) on `bunny_s7` and
+regressed `+2.34%` (`+1.6..+2.4`) on `bunny_s0`: `bsr` + variable `shl`/`shr`
+added ~9-10 cycles directly onto the single serial `state` dependency chain
+(which 2-way `Lane::next` hides across two chains, but single-stream runs
+cannot).
+
+Replacing that with a 1-byte branchless refill (`refill_rans_one_byte`:
+`buf.get(off.wrapping_sub(1))` + `cmov` on `s < l_base`, ~3 cycles on the
+critical path) plus an outlined `#[cold] #[inline(never)] refill_rans_rest`
+for the rare multi-byte or end-of-buffer tail won cleanly on both Linux and
+Windows:
+
+WSL `perf stat` (`taskset -c 2`, 4 alternating pairs, against `afb6357b`,
+streams byte-identical):
+
+| Cell | Cycles | Pairs | Instructions | Branch misses |
+| --- | ---: | --- | ---: | ---: |
+| bunny s7 (300 iters) | **`-3.18%`** | `-3.4..-2.7` | `+2.53%` | **`-36.01%`** |
+| bunny s0 (300 iters) | **`-0.68%`** | `-0.8..-0.3` | `+2.78%` | **`-19.82%`** |
+| control: rgbd dec s8 | `+2.04%` | `+1.9..+2.1` | `+0.00%` | `-0.10%` |
+| control: rgbd dec s5 | `+1.98%` | `+1.0..+2.6` | `+0.00%` | `-0.27%` |
+| control: rgbd dec s0 | `+2.54%` | `+2.0..+3.4` | `+0.00%` | `+1.88%` |
+
+The `+2.0%` shift on the WSL `rgbd` controls carries `0.00%` instruction
+delta (KD-tree does not call `RAnsSymbolDecoder`) and is a WSL binary
+alignment shift; Windows CPU 0 (6 alternating rounds, independent linker
+layout) confirms the mesh win and flat `rgbd` controls:
+
+| Cell | Median | Pairs |
+| --- | ---: | --- |
+| bunny s7 | **`-3.29%`** | `-27.2, -6.7, -4.9, -1.7, -1.0`, one `+18.1` r1 outlier |
+| bunny s0 | **`-1.55%`** | `-26.7, -3.8, -2.3, -0.8`, `+1.1, +1.5` |
+| control: rgbd dec s8 | `-0.69%` | `-1.8..+1.1`, plus r1/r2 `-20.1/+12.7` |
+| control: rgbd dec s5 | `+0.40%` | `-1.8..+1.7`, one `-12.6` |
+
+Boundary differential test
+`rans_symbol_decoder::tests::refill_rans_one_byte_matches_scalar_loop` pins
+exact equivalence across `l_base`, offsets `0..=16`, and boundary states
+including `state == l_base`; mutating `s < l_base` to `<=` fails immediately
+on `l_base=16384, offset=1, state=16384`.
+
+Rejected 4-byte `leading_zeros` branch: `probe/rans-symbol-lz-refill`.
 
 Verdict: **landed**.

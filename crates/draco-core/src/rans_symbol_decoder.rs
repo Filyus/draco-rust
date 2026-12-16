@@ -115,6 +115,39 @@ pub struct RAnsSymbolDecoder<'a> {
     l_rans_base: u32,
 }
 
+#[cold]
+#[inline(never)]
+fn refill_rans_rest(state: &mut u32, offset: &mut usize, buf: &[u8], l_base: u32) {
+    let mut s = *state;
+    let mut off = *offset;
+    while s < l_base && off > 0 {
+        off -= 1;
+        s = (s << 8) | buf[off] as u32;
+    }
+    *state = s;
+    *offset = off;
+}
+
+/// Refills a multi-symbol rANS state by one byte without a branch on whether
+/// a byte is needed, falling back to [`refill_rans_rest`] when a rare symbol
+/// needs a second or third byte (or the buffer is exhausted).
+#[inline(always)]
+fn refill_rans_one_byte(state: &mut u32, offset: &mut usize, buf: &[u8], l_base: u32) {
+    let mut s = *state;
+    let mut off = *offset;
+    if let Some(&byte) = buf.get(off.wrapping_sub(1)) {
+        let need = s < l_base;
+        let refilled = (s << 8) | u32::from(byte);
+        s = if need { refilled } else { s };
+        off -= usize::from(need);
+        if s < l_base {
+            refill_rans_rest(&mut s, &mut off, buf, l_base);
+        }
+    }
+    *state = s;
+    *offset = off;
+}
+
 impl<'a> RAnsSymbolDecoder<'a> {
     pub fn new(rans_precision_bits: u32) -> Self {
         let rans_precision = 1u32 << rans_precision_bits;
@@ -455,10 +488,7 @@ impl<'a> RAnsSymbolDecoder<'a> {
 
         let mut backed = true;
         out.extend((0..count).map(|_| {
-            while state < l_base && offset > 0 {
-                offset -= 1;
-                state = (state << 8) | buf[offset] as u32;
-            }
+            refill_rans_one_byte(&mut state, &mut offset, buf, l_base);
             backed &= state >= l_base;
             let quo = state >> bits;
             let rem = state & mask;
@@ -553,10 +583,7 @@ impl<'a> RAnsSymbolDecoder<'a> {
 
         let mut backed = true;
         out.extend((0..count).map(|_| {
-            while state < l_base && offset > 0 {
-                offset -= 1;
-                state = (state << 8) | buf[offset] as u32;
-            }
+            refill_rans_one_byte(&mut state, &mut offset, buf, l_base);
             backed &= state >= l_base;
             let quo = state >> bits;
             let rem = (state & mask) as usize;
@@ -593,10 +620,7 @@ impl<'a> RAnsSymbolDecoder<'a> {
         // symbol, off the dependency chain the loop is actually waiting on.
         let mut backed = true;
         out.extend((0..count).map(|_| {
-            while state < l_base && offset > 0 {
-                offset -= 1;
-                state = (state << 8) | buf[offset] as u32;
-            }
+            refill_rans_one_byte(&mut state, &mut offset, buf, l_base);
             backed &= state >= l_base;
             let quo = state >> bits;
             let rem = state & mask;
@@ -1009,5 +1033,48 @@ mod tests {
         decoder.ans.state = decoder.l_rans_base;
 
         assert_eq!(decoder.try_decode_symbol(), None);
+    }
+
+    #[test]
+    fn refill_rans_one_byte_matches_scalar_loop() {
+        use super::refill_rans_one_byte;
+        let buf: [u8; 16] = [
+            0x01, 0x00, 0xFF, 0x7F, 0x80, 0x5A, 0xA5, 0x13, 0x37, 0x42, 0x99, 0xC3, 0x00, 0x01,
+            0xFE, 0x11,
+        ];
+        for &l_base in &[4u32 << 12, 4u32 << 16, 4u32 << 20] {
+            for &init_offset in &[0usize, 1, 2, 3, 4, 8, buf.len()] {
+                for &init_state in &[
+                    0u32,
+                    1,
+                    3,
+                    4,
+                    (l_base >> 16).max(1),
+                    (l_base >> 8) - 1,
+                    l_base >> 8,
+                    l_base - 1,
+                    l_base,
+                    l_base + 1,
+                    l_base.saturating_mul(255),
+                ] {
+                    let mut fast_s = init_state;
+                    let mut fast_off = init_offset;
+                    refill_rans_one_byte(&mut fast_s, &mut fast_off, &buf, l_base);
+
+                    let mut slow_s = init_state;
+                    let mut slow_off = init_offset;
+                    while slow_s < l_base && slow_off > 0 {
+                        slow_off -= 1;
+                        slow_s = (slow_s << 8) | buf[slow_off] as u32;
+                    }
+
+                    assert_eq!(
+                        (fast_s, fast_off),
+                        (slow_s, slow_off),
+                        "l_base={l_base} offset={init_offset} state={init_state}"
+                    );
+                }
+            }
+        }
     }
 }
