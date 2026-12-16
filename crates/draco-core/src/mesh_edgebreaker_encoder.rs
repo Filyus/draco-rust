@@ -59,10 +59,13 @@ impl EdgebreakerAttributeConnectivity {
         let identity_map = att.is_mapping_identity();
         let corner_points = mesh.faces().as_flattened();
         let has_degenerate = corner_table.num_degenerated_faces() > 0;
+        // A corner table built for this mesh has one corner per face corner.
+        // `build` is public, so a mismatched pair is refused in debug builds
+        // and walked only over the corners both describe in release builds.
         debug_assert_eq!(num_corners, corner_points.len());
+        let walkable = num_corners.min(corner_points.len());
 
-        for (face_idx, opp_triple) in corner_table
-            .opposite_corners
+        for (face_idx, opp_triple) in corner_table.opposite_corners[..walkable]
             .as_chunks::<3>()
             .0
             .iter()
@@ -79,7 +82,7 @@ impl EdgebreakerAttributeConnectivity {
                     continue;
                 }
                 let opp_idx = opp.0 as usize;
-                if opp_idx < c_idx {
+                if opp_idx < c_idx || opp_idx >= walkable {
                     continue;
                 }
 
