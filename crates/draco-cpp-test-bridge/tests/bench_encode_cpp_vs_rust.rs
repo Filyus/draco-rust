@@ -298,7 +298,9 @@ fn test_encoding_correctness() {
             let mut encoder = MeshEncoder::new();
             encoder.set_mesh(mesh.clone());
             let mut encoder_buffer = EncoderBuffer::new();
-            let _ = encoder.encode(&options, &mut encoder_buffer);
+            encoder
+                .encode(&options, &mut encoder_buffer)
+                .expect("Rust mesh encode failed");
             let rust_size = encoder_buffer.data().len();
 
             // C++ encoding

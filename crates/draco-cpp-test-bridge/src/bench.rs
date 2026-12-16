@@ -83,11 +83,13 @@ pub fn batch_size(one_us: f64, min_batch_us: f64) -> u32 {
 }
 
 /// Batches of `k` until they add up to `min_us`, at least one batch and at
-/// most 10,000; returns the fastest per-call time, the one closest to the
-/// steady state. `call(k)` returns microseconds per call, as in [`paired`].
+/// most 10,000 total calls (rounded up to a whole batch); returns the fastest
+/// per-call time, the one closest to the steady state. `call(k)` returns
+/// microseconds per call, as in [`paired`].
 fn warm_up(min_us: f64, k: u32, mut call: impl FnMut(u32) -> Option<f64>) -> Option<f64> {
+    let max_batches = 10_000u32.div_ceil(k.max(1)).max(1);
     let (mut spent, mut fastest) = (0.0, f64::INFINITY);
-    for _ in 0..10_000 {
+    for _ in 0..max_batches {
         let one = call(k)?;
         fastest = fastest.min(one);
         spent += one * f64::from(k);
@@ -294,5 +296,16 @@ mod tests {
             ]
         );
         assert_eq!(result.ratio(), 0.1);
+    }
+
+    #[test]
+    fn warm_up_caps_total_calls_not_batches() {
+        let mut total_calls = 0u32;
+        let fastest = warm_up(1_000.0, 20, |k| {
+            total_calls += k;
+            Some(0.0)
+        });
+        assert_eq!(fastest, Some(0.0));
+        assert_eq!(total_calls, 10_000);
     }
 }
