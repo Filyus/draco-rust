@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-140 rounds: 96 landed, 19 diagnostic, 14 null, 8 retracted, 3 rejected.
+141 rounds: 96 landed, 19 diagnostic, 15 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -180,6 +180,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Alternating Batched Rounds In The Perf-Suite Harnesses](#alternating-batched-rounds-in-the-perf-suite-harnesses) | landed | `run-to-run p90 17.6/14.5% -> 13.1/12.5%, max 97/40% -> 39/50%; one whole-run C++ kd-tree decode slow mode (+30-55%) seen` |
 | [Where A Mesh Decode Spends Its Time Against C++](#where-a-mesh-decode-spends-its-time-against-c) | diagnostic | `bunny decode vs gcc 1.5.9: Rust +13% Ir yet 1.25x faster at speed 0; speed 7 (1.07x) +19k branch misses all in the EdgeBreaker symbol pre-decode, +118k L1 misses in connectivity` |
 | [Branchless EdgeBreaker Symbol Pre-Decode](#branchless-edgebreaker-symbol-pre-decode) | landed | `bunny speed 7 branch misses 100.2k -> 82.0k (C++ 81.4k), cycles -0.5..-2.5% per pair, valence control +-0.6%; byte-identical` |
+| [Fusing The Corner-Table Check Into The Face Copy](#fusing-the-corner-table-check-into-the-face-copy) | null | `connectivity L1 gap is is_index_consistent (26k misses, ceiling ~1.4%), not doubled writes; fused copy loses vectorisation: +0.43..0.78M Ir, cycles 0..+2.5% / -4.8..+2.2%` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -7999,3 +8000,47 @@ the table fails 7 of the `drc_edge_cases_test` cases.
 
 Verdict: **landed**. The other candidate of the diagnostic round, the doubled
 writes behind `+118k` L1 misses in connectivity, is untouched.
+
+## Fusing The Corner-Table Check Into The Face Copy
+
+2026-12-16, same stand, bunny at speed 7, parent `41859c0b`. The second
+candidate of the diagnostic round above: `+118k` L1 misses in connectivity
+reconstruction and point assignment, guessed there to be fresh memory written
+twice.
+
+The guess does not survive callgrind's cache simulation, which attributes by
+inlined source rather than by symbol. Writes are not the gap: reconstruction
+and assignment miss on `72k` writes in Rust against `84k` in C++ (C++ fills
+both corner maps with the sentinel in `CornerTable::Reset` before decoding into
+them, which Rust does not). The read gap is `53k` against `15k`, and `26k` of
+it is one call: `assign_points_to_corners` runs `is_index_consistent` before it
+copies the faces out of the table, a scan of both corner maps -- `1.67` MB on
+this mesh, past L2 -- that upstream has no counterpart for. The attribute
+traversal after it relies on that scan (`already_validated`) and indexes
+per-vertex arrays by table ids, so under `forbid(unsafe_code)` it stays.
+
+The ceiling, with the scan disabled (`black_box(false)`, not shippable):
+`-0.83M` instructions and `-26.6k` L1 misses per decode, cycles
+`-0.6..-4.4%` over six pairs, median about `-1.4%`.
+
+The scan cannot move to the writes: `CornerTable`'s maps are public fields, so
+a "checked" flag maintained by the setters could be bypassed. What can move is
+the corner-to-vertex half, into the face copy that streams that map anyway,
+leaving a scan of the opposite map alone -- half the ceiling at most. Two
+shapes, built on `probe/fused-corner-vertex-check`:
+
+| Fused loop | Instructions | L1D read misses (sim) | Cycles, six pairs |
+| --- | ---: | ---: | ---: |
+| face by face, three checks per face | `+0.78M` | `-13k` | `0.0..+2.5%` slower |
+| one element at a time over both flattened arrays | `+0.43M` | `0` | `-4.8..+2.2%` |
+
+Neither vectorises. The separate scan is an OR of biased compares that LLVM
+turns into SSE2; folded into a copy, the copy loses its own vectorisation
+and runs at ~4.5 instructions per element, which costs what the saved pass
+would have bought -- in the first shape, more. The second shape also misses on
+reading the map exactly as often as the two separate passes did.
+
+Verdict: **null**. The connectivity L1 gap to C++ is the consistency scan, worth
+~1.4% at most, and reading the map once instead of twice did not reach any
+of it. A fused loop that keeps the copy vectorised would be the next attempt;
+the probe branch is where to start.
