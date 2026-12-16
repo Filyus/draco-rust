@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-145 rounds: 99 landed, 19 diagnostic, 15 null, 8 retracted, 4 rejected.
+146 rounds: 100 landed, 19 diagnostic, 15 null, 8 retracted, 4 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -185,6 +185,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Binary rABS Refill Without A Branch](#binary-rabs-refill-without-a-branch) | landed | `rgbd decode s5 -5.4% / -3.6% (WSL / Windows), s0 -3.1% / -0.9%, s8 -0.7% / -1.0%; branch misses -23..-28%; mesh level on WSL, bunny s7 -4.4% on Windows; three fuller selects lost` |
 | [Outline Cold rABS Refill And Register-Local LSB32 Decode](#outline-cold-rabs-refill-and-register-local-lsb32-decode) | landed | `rgbd decode s8 -2.79% cyc (-7.69% ins), s5 -2.90% cyc (-5.08% ins, -3.46% brmiss), s0 -1.73% cyc (-3.55% ins); Windows s8 -1.14%, s5 -0.93%, s0 -4.17%; 32-byte & 31 window rejected (+1.36% s8, +2.36% s5)` |
 | [Two-Way Lockstep FoldedBit32Decoder](#two-way-lockstep-foldedbit32decoder) | rejected | `rgbd dec s5 +7.07% cyc (+12.97% brmiss), s0 +5.09% cyc (+9.33% brmiss); OoO already overlaps independent planes while odd-nbits/pair-loop branches hurt short KD-tree reads` |
+| [L1-Chunked Vectorized Corner-Table Check And Face Copy](#l1-chunked-vectorized-corner-table-check-and-face-copy) | landed | `bunny s7 -0.36% cyc (-0.54% ins, -15.2k L1 misses/dec), bunny s0 -0.73% cyc (-0.28% ins, -13.7k L1 misses/dec); 4/4 pairs negative, rgbd controls flat` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8290,3 +8291,40 @@ KD-tree numbers, adding `+9.3-13.0%` branch misses and `+5.1-7.1%` cycles.
 Probe branch: `probe/folded-2way-decode`.
 
 Verdict: **rejected**.
+
+## L1-Chunked Vectorized Corner-Table Check And Face Copy
+
+2026-12-16. Measured on top of `43d0ca4d`. Follows round 141
+(`probe/fused-corner-vertex-check`), where fusing the corner-to-vertex
+consistency check element-by-element into the face copy broke
+auto-vectorization (`+0.43..0.78M` Ir) and measured null.
+
+Instead of fusing the store and the OR-reduction into one loop,
+`Mesh::set_faces_from_corner_vertices_below` now processes the flattened
+`corner_to_vertex_map` in 1024-element (4 KiB) chunks: each chunk runs the
+pure read-only SSE2-vectorized `any_index_exceeds` scan and then copies the
+exact same 4 KiB slice into `self.faces` while it is still hot in L1D. Both
+the scan and the copy stay vectorized, and `CornerTable::opposites_are_consistent`
+handles the opposite-corner half.
+
+WSL `perf stat` (`taskset -c 2`, 4 alternating pairs, against `43d0ca4d`,
+streams byte-identical):
+
+| Cell | Cycles | Pairs | Instructions | Branch misses |
+| --- | ---: | --- | ---: | ---: |
+| bunny s7 (300 iters) | **`-0.36%`** | `-0.8..-0.1` | `-0.54%` | `+0.05%` |
+| bunny s0 (300 iters) | **`-0.73%`** | `-0.8..-0.4` | `-0.28%` | `+0.11%` |
+| control: rgbd dec s8 | `-0.22%` | `-0.8..+0.6` | `+0.00%` | `+0.01%` |
+| control: rgbd dec s5 | `+0.18%` | `-0.1..+0.5` | `-0.00%` | `+0.33%` |
+| control: rgbd dec s0 | `+0.08%` | `-0.4..+0.5` | `-0.00%` | `+0.08%` |
+
+Separate `L1-dcache-load-misses` check (`perf stat`, 300 iters):
+- `bunny s7`: `184.60M -> 180.05M` (`-4.55M`, `-15.2k` L1 misses/decode, `-2.46%`)
+- `bunny s0`: `123.01M -> 118.90M` (`-4.11M`, `-13.7k` L1 misses/decode, `-3.34%`)
+
+Unit test `mesh::tests::set_faces_from_corner_vertices_below_matches_unfused_check_and_copy`
+pins multi-chunk equivalence and out-of-bounds rejection across chunks and
+trailing partial faces; skipping the `partial_face` check fails it on corner
+2101.
+
+Verdict: **landed**.

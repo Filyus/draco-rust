@@ -164,6 +164,60 @@ enum VertexCornersStatus {
     NeedsRebuild,
 }
 
+/// Whether any value is neither the `INVALID` sentinel nor below `bound`.
+///
+/// "sentinel, or below the bound" is one comparison, not two: adding one
+/// wraps the sentinel (u32::MAX) to 0, which is below every bound, and
+/// shifts every real value so that `>` catches exactly those at or past
+/// the bound. It walks the maps of a 200k-corner table on the way
+/// into each attribute traversal, so it wants to vectorise.
+///
+/// It did not, for eleven months, and the reason is the operator
+/// rather than the loop. The reduction used to be a running `max`;
+/// unsigned 32-bit max is `pmaxud`, which arrives with SSE4.1, and the
+/// baseline `x86-64` target has SSE2, so the whole reduction stayed
+/// scalar at 3.1 instructions per element -- 338,594 for the two
+/// passes over an 18k-face grid, 2.1% of a decode.
+///
+/// The max was never wanted, though: the answer is a boolean, and an
+/// OR of comparisons reduces just as well and *does* have an SSE2
+/// form. Unsigned compare is reached through signed `pcmpgtd` by
+/// biasing both sides by 2^31, and the bias costs nothing here because
+/// it folds into the increment already being applied -- toggling the
+/// top bit is adding 2^31 modulo 2^32, so `(v + 1) ^ 2^31` is
+/// `v + 0x8000_0001` in the same instruction. Measured at baseline:
+/// 216,785, a 36% cut, which is what rebuilding the *max* version for
+/// `x86-64-v2` had bought (210,103) -- so the ISA gap is closed
+/// without asking anything of whoever builds this crate.
+///
+/// Two earlier rewrites aimed at the loop's *shape* -- eight
+/// accumulators to break the reduction's dependency chain, then
+/// constant indices to hold them in registers -- each measured within
+/// 30 instructions of the original, and the note recording that
+/// concluded no loop change could help. That generalisation was
+/// wrong: it was entitled only to "these two shapes do not help",
+/// and the operator was never on trial. The boundary test of
+/// `is_index_consistent` is what makes the bias safe to keep.
+pub(crate) fn any_index_exceeds(values: impl Iterator<Item = u32>, bound: usize) -> bool {
+    let biased_bound = biased_index_bound(bound);
+    values.fold(0u32, |hit, v| hit | index_exceeds(v, biased_bound)) != 0
+}
+
+/// `bound` in the form [`index_exceeds`] compares against.
+#[inline]
+fn biased_index_bound(bound: usize) -> i32 {
+    // A bound past u32 cannot be exceeded by a u32 value anyway.
+    (u32::try_from(bound).unwrap_or(u32::MAX) ^ 0x8000_0000) as i32
+}
+
+/// `1` when `value` is neither the `INVALID` sentinel nor below the bound
+/// [`biased_index_bound`] made, `0` otherwise: one element of
+/// [`any_index_exceeds`].
+#[inline]
+fn index_exceeds(value: u32, biased_bound: i32) -> u32 {
+    (value.wrapping_add(0x8000_0001) as i32 > biased_bound) as u32
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct CornerTable {
     pub corner_to_vertex_map: Vec<VertexIndex>,
@@ -616,60 +670,24 @@ impl CornerTable {
     /// would otherwise panic on direct indexing in debug and release builds.
     /// O(num_corners); intended for once-per-traversal use off the hot path.
     pub fn is_index_consistent(&self) -> bool {
-        if self.opposite_corners.len() != self.corner_to_vertex_map.len() {
-            return false;
-        }
-        let num_vertices = self.vertex_corners.len();
-        let num_corners = self.corner_to_vertex_map.len();
+        self.opposites_are_consistent()
+            && !any_index_exceeds(
+                self.corner_to_vertex_map.iter().map(|v| v.0),
+                self.vertex_corners.len(),
+            )
+    }
 
-        // "sentinel, or below the bound" is one comparison, not two: adding one
-        // wraps the sentinel (u32::MAX) to 0, which is below every bound, and
-        // shifts every real value so that `>` catches exactly those at or past
-        // the bound. This walks both maps of a 200k-corner table on the way
-        // into each attribute traversal, so it wants to vectorise.
-        //
-        // It did not, for eleven months, and the reason is the operator
-        // rather than the loop. The reduction used to be a running `max`;
-        // unsigned 32-bit max is `pmaxud`, which arrives with SSE4.1, and the
-        // baseline `x86-64` target has SSE2, so the whole reduction stayed
-        // scalar at 3.1 instructions per element -- 338,594 for the two
-        // passes over an 18k-face grid, 2.1% of a decode.
-        //
-        // The max was never wanted, though: the answer is a boolean, and an
-        // OR of comparisons reduces just as well and *does* have an SSE2
-        // form. Unsigned compare is reached through signed `pcmpgtd` by
-        // biasing both sides by 2^31, and the bias costs nothing here because
-        // it folds into the increment already being applied -- toggling the
-        // top bit is adding 2^31 modulo 2^32, so `(v + 1) ^ 2^31` is
-        // `v + 0x8000_0001` in the same instruction. Measured at baseline:
-        // 216,785, a 36% cut, which is what rebuilding the *max* version for
-        // `x86-64-v2` had bought (210,103) -- so the ISA gap is closed
-        // without asking anything of whoever builds this crate.
-        //
-        // Two earlier rewrites aimed at the loop's *shape* -- eight
-        // accumulators to break the reduction's dependency chain, then
-        // constant indices to hold them in registers -- each measured within
-        // 30 instructions of the original, and the note recording that
-        // concluded no loop change could help. That generalisation was
-        // wrong: it was entitled only to "these two shapes do not help",
-        // and the operator was never on trial. The boundary test below is
-        // what makes the bias safe to keep.
-        fn exceeds(values: impl Iterator<Item = u32>, bound: usize) -> bool {
-            // A bound past u32 cannot be exceeded by a u32 value anyway.
-            let bound = u32::try_from(bound).unwrap_or(u32::MAX);
-            let biased_bound = bound ^ 0x8000_0000;
-            values.fold(0u32, |hit, v| {
-                hit | ((v.wrapping_add(0x8000_0001) as i32 > biased_bound as i32) as u32)
-            }) != 0
-        }
-
-        if exceeds(self.corner_to_vertex_map.iter().map(|v| v.0), num_vertices) {
-            return false;
-        }
-        if exceeds(self.opposite_corners.iter().map(|c| c.0), num_corners) {
-            return false;
-        }
-        true
+    /// The opposite-corner half of [`is_index_consistent`](Self::is_index_consistent):
+    /// the map matches the corner count and every entry is `INVALID` or below
+    /// it. A caller that already streams the corner-to-vertex map can check
+    /// that half in the same pass with [`any_index_exceeds`] and call only
+    /// this one, so the map is read once instead of twice.
+    pub(crate) fn opposites_are_consistent(&self) -> bool {
+        self.opposite_corners.len() == self.corner_to_vertex_map.len()
+            && !any_index_exceeds(
+                self.opposite_corners.iter().map(|c| c.0),
+                self.corner_to_vertex_map.len(),
+            )
     }
 
     pub fn num_faces(&self) -> usize {

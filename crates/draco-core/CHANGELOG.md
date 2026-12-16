@@ -43,9 +43,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `vertex_corners` in a single pass during non-manifold edge checks on clean
   manifold meshes, halved the scratch those checks index per vertex, walked
   faces directly during EdgeBreaker attribute seam detection and encoding
-  (hoisting corner-order construction out of the attribute loop), and read
+  (hoisting corner-order construction out of the attribute loop), read
   standard EdgeBreaker traversal symbols from a local 64-bit bit window
-  without a branch per symbol.
+  without a branch per symbol, and checked corner-to-vertex bounds in L1-sized
+  chunks interleaved with the EdgeBreaker face copy so both passes stay
+  vectorized and L1-resident.
 - **Faster tagged symbol decoding.** Entropy-coded values stored with the
   tagged scheme are read from a local 64-bit bit window.
 
