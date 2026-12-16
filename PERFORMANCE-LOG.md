@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-139 rounds: 95 landed, 19 diagnostic, 14 null, 8 retracted, 3 rejected.
+140 rounds: 96 landed, 19 diagnostic, 14 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -179,6 +179,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Measured Hot-Path Deduplication Sweep (Task 886)](#measured-hot-path-deduplication-sweep-task-886) | landed | `pack_mapped_points landed (-200k..-400k Ir, 0 dec delta, checked_mul on Int*); split_halves (+4.77M Ir dec), pick_best_axis_by/next_axis (+991k Ir / +2.3–3.7% dec), and AQT helper split (+2.4–4.4% fat-LTO layout) rejected` |
 | [Alternating Batched Rounds In The Perf-Suite Harnesses](#alternating-batched-rounds-in-the-perf-suite-harnesses) | landed | `run-to-run p90 17.6/14.5% -> 13.1/12.5%, max 97/40% -> 39/50%; one whole-run C++ kd-tree decode slow mode (+30-55%) seen` |
 | [Where A Mesh Decode Spends Its Time Against C++](#where-a-mesh-decode-spends-its-time-against-c) | diagnostic | `bunny decode vs gcc 1.5.9: Rust +13% Ir yet 1.25x faster at speed 0; speed 7 (1.07x) +19k branch misses all in the EdgeBreaker symbol pre-decode, +118k L1 misses in connectivity` |
+| [Branchless EdgeBreaker Symbol Pre-Decode](#branchless-edgebreaker-symbol-pre-decode) | landed | `bunny speed 7 branch misses 100.2k -> 82.0k (C++ 81.4k), cycles -0.5..-2.5% per pair, valence control +-0.6%; byte-identical` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -7965,3 +7966,36 @@ Verdict: **diagnostic**. Two candidates, both in EdgeBreaker connectivity, both
 aimed at misses rather than instructions: a branchless symbol pre-decode
 (~2% at speed 7, by miss count), and the doubled writes behind `+118k` L1
 misses in reconstruction and point assignment.
+
+## Branchless EdgeBreaker Symbol Pre-Decode
+
+2026-12-16, same stand as the round above: WSL, one pinned core, the bunny at
+speed 7 (standard EdgeBreaker) and speed 0 (valence, which never reads this
+sequence) as the control, parent `c4fde4c7`.
+
+`decode_symbol_stream` read each traversal symbol with a branch on its low bit
+and then a `match` from the bit pattern to the symbol id -- two unpredictable
+branches per symbol, where C++ has none before the reconstruction switch. Inside
+the 8-byte fast path both are arithmetic: the length is `1 + 2 * (raw & 1)` and
+the symbol an 8-entry table lookup on `raw & (7 * (raw & 1))`. A three-bit
+pattern always has its low bit set, so every reachable index is a valid symbol
+and the old error arm for an invalid pattern could never be taken; it is gone,
+and the one remaining check is the predictable end-of-sequence bound.
+
+Per decode, `perf stat` over 300 decodes, four rounds, order rotated:
+
+| | Branch misses | Cycles, per pair |
+| --- | ---: | ---: |
+| speed 7 | `100.2k -> 82.0k` | `-0.5%`, `-0.7%`, `-2.5%`, `-2.4%` |
+| speed 0 (control) | `152.2k -> 152.2k` | `-0.6%`, `-0.6%`, `0.0%`, `+0.2%` |
+
+C++ 1.5.9 sits at `81.4k` on the same stream, so the symbol read is now at
+parity and the remaining branch-miss counts match function by function. The
+cycle gain is the ~2% the miss count predicted, at the edge of what a pair
+resolves; L1 misses did not move. Decoded output is byte-identical to the parent
+on every tracked `.drc` and the bunny at all eleven levels, and the 77
+truncations of those streams fail with the same error text. Swapping L and R in
+the table fails 7 of the `drc_edge_cases_test` cases.
+
+Verdict: **landed**. The other candidate of the diagnostic round, the doubled
+writes behind `+118k` L1 misses in connectivity, is untouched.
