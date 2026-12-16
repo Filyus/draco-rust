@@ -257,8 +257,10 @@ fn bench_real_models() {
                     ("dec_rust_us", dec_rust.into()),
                     ("enc_ratio_lo", enc.round_ratio.q1.into()),
                     ("enc_ratio_hi", enc.round_ratio.q3.into()),
+                    ("enc_ratio_mid", enc.round_ratio.median.into()),
                     ("dec_ratio_lo", dec.round_ratio.q1.into()),
                     ("dec_ratio_hi", dec.round_ratio.q3.into()),
+                    ("dec_ratio_mid", dec.round_ratio.median.into()),
                     ("bytes", stream.len().into()),
                 ],
             );

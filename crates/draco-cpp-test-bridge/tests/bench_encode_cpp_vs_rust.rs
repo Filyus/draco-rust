@@ -237,6 +237,7 @@ fn bench_encode_cpp_vs_rust() {
                     ("rust_us", (rust_ms * 1000.0).into()),
                     ("ratio_lo", timing.round_ratio.q1.into()),
                     ("ratio_hi", timing.round_ratio.q3.into()),
+                    ("ratio_mid", timing.round_ratio.median.into()),
                     ("cpp_bytes", cpp_size.into()),
                     ("rust_bytes", rust_size.into()),
                 ],
