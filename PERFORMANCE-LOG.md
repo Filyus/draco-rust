@@ -7687,9 +7687,33 @@ two points field by field instead, the pre-round shape, measured worse:
 `+7.7%` cycles and `+3.5%` instructions at speed 8 on Linux, and on Windows
 `-0.6%` at speed 8 and `+1.3%` at speed 5 with the untouched encode moving
 `+1.8%` -- nothing. Built on `probe/small-leaf-field-by-field`; not taken.
-The tables pay even on two points, and what makes the Windows build slower
-remains open: it needs a profile of the Windows binary, not a further change
-made blind.
+The tables pay even on two points.
+
+AMD uProf on the Windows binaries (Zen 5, `cpi` config: two events, no
+multiplexing; `decode a=ff speed 8`, 300 iterations, pinned, both orders)
+puts the loss outside the code the round changed:
+
+| Function | Cycles | Instructions | IPC |
+| --- | ---: | ---: | --- |
+| whole process | `+3.7..+4.0%` | `-1.9%` | `2.87 -> 2.71` |
+| `decode_internal` (the leaf walk) | `-2.3..+1.4%` | `-1.0..-2.5%` | about level |
+| `decode_number` | `+10..+16%` | level | `3.01 -> 2.59` |
+
+`decode_number` is byte-identical in the two builds' assembly. With every
+function aligned to 64 bytes (`-C llvm-args=-align-all-functions=6`) its
+placement stops mattering and the picture holds: `decode_internal` `-3.5%`
+cycles, `decode_number` `+15%` at the same instructions, and its mispredicted
+branches go from `6.2` to `8.3` per thousand instructions (`branch` config).
+Its branches are the per-bit entropy decode of the numbers stream, which the
+predictor can call only through global history, and the rewritten leaf loop
+beside it changes that history. The same alignment moves the whole-run
+figures to `-5.2%` at speed 0, `-0.7%` at speed 5 and `+1.8%` at speed 8:
+how much of the round shows on Windows is a matter of code placement and
+predictor state, not of the leaf path being slower.
+
+Task 893 closes as explained: nothing in round 135 to undo. Making
+`decode_number`'s bit decode less branchy is the lever if this path matters,
+and would help both systems.
 
 ## Single-Component KD-Tree Unpack And 12-Byte CornerTable SinkSlot
 
