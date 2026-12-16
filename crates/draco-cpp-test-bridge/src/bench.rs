@@ -54,9 +54,13 @@ pub struct Paired {
 }
 
 impl Paired {
-    /// C++ time over Rust time, from the medians: above 1 favors Rust.
+    /// C++ time over Rust time, above 1 favoring Rust: the median of the
+    /// rounds' own ratios, so it always lies inside their quartiles. The ratio
+    /// of the two sides' medians need not -- each median may come from a
+    /// different round -- and printed beside those quartiles it can fall
+    /// outside them.
     pub fn ratio(&self) -> f64 {
-        self.cpp.median / self.rust.median
+        self.round_ratio.median
     }
 }
 

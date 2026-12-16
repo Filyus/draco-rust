@@ -337,6 +337,7 @@ fn measure_mesh(label: &str, positions: &[f32], faces: &[u32]) {
                     ("rust_us", paired.rust.median.into()),
                     ("ratio_lo", paired.round_ratio.q1.into()),
                     ("ratio_hi", paired.round_ratio.q3.into()),
+                    ("ratio_mid", paired.round_ratio.median.into()),
                     ("bytes_match", size_match.into()),
                     ("shapes_match", shapes_match.into()),
                 ],

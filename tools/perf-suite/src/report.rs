@@ -145,14 +145,25 @@ fn ratio(numerator: f64, denominator: f64) -> String {
 /// A row's ratio with the interquartile range of its per-round ratios beside it, where the
 /// harness recorded them as `{prefix}ratio_lo` and `{prefix}ratio_hi`: each
 /// round times both sides back to back, so that range is the cell's noise.
-/// A row without them prints the bare ratio.
+/// A row without a per-round median or both quartiles prints the bare ratio.
+///
+/// The ratio is the median of those per-round ratios, `{prefix}ratio_mid`,
+/// which always lies inside the range printed beside it; the ratio of the
+/// two sides' medians can fall outside, because each median may come from a
+/// different round. Rows written before the harnesses recorded it fall back
+/// to that ratio.
 fn ratio_range(row: &Row, cpp: &str, rust: &str, prefix: &str) -> String {
-    let value = row.number(cpp) / row.number(rust);
+    let mid = row.number(&format!("{prefix}ratio_mid"));
+    let value = if mid.is_finite() {
+        mid
+    } else {
+        row.number(cpp) / row.number(rust)
+    };
     let low = row.number(&format!("{prefix}ratio_lo"));
     let high = row.number(&format!("{prefix}ratio_hi"));
     if !value.is_finite() {
         "n/a".to_owned()
-    } else if low.is_finite() && high.is_finite() {
+    } else if mid.is_finite() && low.is_finite() && high.is_finite() {
         format!("`{value:.2}x [{low:.2}..{high:.2}]`")
     } else {
         format!("`{value:.2}x`")
@@ -911,6 +922,24 @@ mod tests {
         assert!(median([]).is_nan());
     }
 
+    #[test]
+    fn ratio_range_uses_only_per_round_medians_with_quartiles() {
+        let old = json::parse_line(
+            r#"{"cpp_us":300,"rust_us":100,"ratio_lo":1.2,"ratio_hi":1.8}"#,
+        )
+        .unwrap();
+        assert_eq!(ratio_range(&old, "cpp_us", "rust_us", ""), "`3.00x`");
+
+        let new = json::parse_line(
+            r#"{"cpp_us":300,"rust_us":100,"ratio_lo":1.2,"ratio_mid":1.5,"ratio_hi":1.8}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            ratio_range(&new, "cpp_us", "rust_us", ""),
+            "`1.50x [1.20..1.80]`"
+        );
+    }
+
     /// A run directory written the way the suite writes one, reported.
     #[test]
     fn a_run_becomes_a_report() {
@@ -948,7 +977,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             dir.join("model_matrix_speed4.jsonl"),
-            r#"{"table":"model_matrix","model":"bunny","faces":69451,"speed":4,"qp":10,"cpp_enc_us":2000,"cpp_enc_min":1900,"cpp_enc_max":2100,"rust_enc_us":1000,"rust_enc_min":900,"rust_enc_max":1100,"cpp_dec_us":600,"cpp_dec_min":500,"cpp_dec_max":700,"rust_dec_us":400,"rust_dec_min":300,"rust_dec_max":500,"enc_ratio_lo":1.9,"enc_ratio_hi":2.1,"cpp_bytes":100,"rust_bytes":101}"#,
+            r#"{"table":"model_matrix","model":"bunny","faces":69451,"speed":4,"qp":10,"cpp_enc_us":2000,"cpp_enc_min":1900,"cpp_enc_max":2100,"rust_enc_us":1000,"rust_enc_min":900,"rust_enc_max":1100,"cpp_dec_us":600,"cpp_dec_min":500,"cpp_dec_max":700,"rust_dec_us":400,"rust_dec_min":300,"rust_dec_max":500,"enc_ratio_lo":1.9,"enc_ratio_mid":1.95,"enc_ratio_hi":2.1,"cpp_bytes":100,"rust_bytes":101}"#,
         )
         .unwrap();
         std::fs::write(
@@ -985,7 +1014,7 @@ mod tests {
         assert!(report.contains("| bunny | 69,451 | `2,000.0 [1,900.0..2,100.0]`"));
         // The encode cell carries its rounds' ratios, the decode cell does not.
         assert!(report.contains(
-            "`2.00x [1.90..2.10]` | `600.0 [500.0..700.0]` | `400.0 [300.0..500.0]` | `1.50x` |"
+            "`1.95x [1.90..2.10]` | `600.0 [500.0..700.0]` | `400.0 [300.0..500.0]` | `1.50x` |"
         ));
         assert!(
             report.contains(
