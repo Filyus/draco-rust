@@ -739,7 +739,7 @@ mod tests {
     /// ±0.5 rounding error while verifying attribute-to-position pairing.
     /// Sorting `rows` intentionally ignores KD-tree point permutation, which is
     /// verified separately in exact traversal order by
-    /// `fixed_walks_match_generic_walks_byte_and_order_for_dim_3_to_6`.
+    /// `fixed_walks_match_generic_walks_byte_and_order_for_dim_3_to_8`.
     #[cfg(feature = "point_cloud_decode")]
     fn collect_rows_for(
         cloud: &PointCloud,

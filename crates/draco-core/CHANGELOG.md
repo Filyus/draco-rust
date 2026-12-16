@@ -19,16 +19,17 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Performance
 
 - **Faster KD-tree point-cloud encoding.** Added constant-bit partition
-  short-circuits, fixed-dimension (`dim = 3..=6`) tree traversal and bitmask
+  short-circuits, fixed-dimension (`dim = 3..=8`; `3..=6` on WebAssembly) tree
+  traversal and bitmask
   adaptive block partitioning, direct `Float32` quantization and dense integer
   packing without intermediate portable buffers, and batched leaf bit coding,
   preserving byte-identical bitstreams.
-- **Faster KD-tree point-cloud decoding.** Specialized `dim = 3..=6` tree
-  traversal and leaf unpacking, bulk-loaded bit streams from 64-bit windows,
-  read each leaf's points through shift and mask tables computed once per
-  leaf, unpacked single-component integer attributes without a copy call per
-  value, and dequantized `Float32` attributes directly from decoded integer
-  columns into deferred output buffers.
+- **Faster KD-tree point-cloud decoding.** The decoder specializes tree
+  traversal and leaf unpacking for `dim = 3..=8` (`3..=6` on wasm32),
+  bulk-loads bit streams from 64-bit windows, reads each leaf's points through
+  shift and mask tables computed once per leaf, unpacks single-component
+  integer attributes without a copy call per value, and dequantizes `Float32`
+  attributes directly from decoded integer columns into deferred output buffers.
 - **Faster and leaner binary rANS and bit-stream coding.** Replaced per-bit
   division in binary rANS encoding with precomputed reciprocal multiplication,
   reduced per-bit branches in both rANS and direct bit coders, encoded the
