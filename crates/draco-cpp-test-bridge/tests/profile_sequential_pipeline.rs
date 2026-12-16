@@ -790,7 +790,9 @@ fn profile_sequential_pipeline() {
             let mut encoder_buffer = EncoderBuffer::new();
 
             let start = Instant::now();
-            let _ = encoder.encode(&options, &mut encoder_buffer);
+            encoder
+                .encode(&options, &mut encoder_buffer)
+                .expect("Rust mesh encode failed");
             let elapsed = start.elapsed();
             times.push(duration_to_us(elapsed) / 1000.0);
         }
@@ -894,7 +896,9 @@ fn profile_detailed_breakdown() {
         let mut encoder = MeshEncoder::new();
         encoder.set_mesh(mesh.clone());
         let mut encoder_buffer = EncoderBuffer::new();
-        let _ = encoder.encode(&options, &mut encoder_buffer);
+        encoder
+            .encode(&options, &mut encoder_buffer)
+            .expect("Rust mesh encode failed");
     }
     let total_us = avg_duration_us(start.elapsed(), iterations);
 
@@ -1692,7 +1696,9 @@ fn profile_full_encode_breakdown() {
         let mut encoder = MeshEncoder::new();
         encoder.set_mesh(mesh.clone());
         let mut encoder_buffer = EncoderBuffer::new();
-        let _ = encoder.encode(&options, &mut encoder_buffer);
+        encoder
+            .encode(&options, &mut encoder_buffer)
+            .expect("Rust mesh encode failed");
         std::hint::black_box(encoder_buffer);
     }
     let full_encode_us = avg_duration_us(start.elapsed(), iterations);
