@@ -75,8 +75,7 @@ impl Mesh {
     /// `vertex_before` instead costs three bounds-checked `Option` lookups
     /// and two modular corner computations per face for indices already
     /// known to be consecutive: 51 instructions per face against upstream's
-    /// 23, on a table whose bounds the caller's consistency scan has just
-    /// proved.
+    /// 23.
     pub fn set_faces_from_corner_vertices(&mut self, corner_to_vertex_map: &[VertexIndex]) {
         let (corners_per_face, _) = corner_to_vertex_map.as_chunks::<3>();
         // Matches `set_face`, which grows rather than refusing a face past
@@ -86,13 +85,44 @@ impl Mesh {
             self.faces
                 .resize(corners_per_face.len(), [PointIndex(0); 3]);
         }
-        for (face, corners) in self.faces.iter_mut().zip(corners_per_face) {
-            *face = [
-                PointIndex(corners[0].0),
-                PointIndex(corners[1].0),
-                PointIndex(corners[2].0),
-            ];
+        let copied = corners_per_face.as_flattened();
+        let dst = &mut self.faces.as_flattened_mut()[..copied.len()];
+        for (point, vertex) in dst.iter_mut().zip(copied) {
+            *point = PointIndex(vertex.0);
         }
+    }
+
+    /// [`set_faces_from_corner_vertices`](Self::set_faces_from_corner_vertices),
+    /// reporting in the same pass whether any vertex is neither `INVALID` nor
+    /// below `num_vertices` -- the corner-to-vertex half of
+    /// `CornerTable::is_index_consistent`. Processes 4 KiB chunks so each chunk
+    /// stays in L1D between the vectorized bounds scan and the vectorized face
+    /// copy. Returns `true` when every vertex is in range.
+    #[cfg(any(feature = "decoder", test))]
+    pub(crate) fn set_faces_from_corner_vertices_below(
+        &mut self,
+        corner_to_vertex_map: &[VertexIndex],
+        num_vertices: usize,
+    ) -> bool {
+        use crate::corner_table::any_index_exceeds;
+        let (corners_per_face, partial_face) = corner_to_vertex_map.as_chunks::<3>();
+        if self.faces.len() < corners_per_face.len() {
+            self.faces
+                .resize(corners_per_face.len(), [PointIndex(0); 3]);
+        }
+        const CHUNK: usize = 1024;
+        let copied = corners_per_face.as_flattened();
+        let dst = &mut self.faces.as_flattened_mut()[..copied.len()];
+        let mut exceeded = false;
+        for (dst_chunk, src_chunk) in dst.chunks_mut(CHUNK).zip(copied.chunks(CHUNK)) {
+            exceeded |= any_index_exceeds(src_chunk.iter().map(|v| v.0), num_vertices);
+            for (point, vertex) in dst_chunk.iter_mut().zip(src_chunk) {
+                *point = PointIndex(vertex.0);
+            }
+        }
+        // A trailing partial face is not copied but is still part of the
+        // table, so the check covers it too.
+        !exceeded && !any_index_exceeds(partial_face.iter().map(|v| v.0), num_vertices)
     }
 
     pub fn set_faces_from_flat_indices(&mut self, indices: &[u32]) {
@@ -579,5 +609,35 @@ mod tests {
         assert_eq!(read(0), 12.0, "first face corner was old point 4");
         assert_eq!(read(1), 6.0, "second face corner was old point 2");
         assert_eq!(read(2), 0.0, "third face corner was old point 0");
+    }
+
+    #[test]
+    fn set_faces_from_corner_vertices_below_matches_unfused_check_and_copy() {
+        // Span multiple 1024-element L1 chunks plus a trailing partial face.
+        let num_vertices = 1500usize;
+        let num_faces = 700usize; // 2100 corners -> 2 full chunks + remainder
+        let mut map: Vec<VertexIndex> = (0..num_faces * 3 + 2)
+            .map(|i| VertexIndex((i % num_vertices) as u32))
+            .collect();
+        map[0] = VertexIndex(u32::MAX);
+        map[1024] = VertexIndex(u32::MAX);
+        map[num_faces * 3] = VertexIndex(u32::MAX);
+
+        let mut expected = Mesh::new();
+        expected.set_faces_from_corner_vertices(&map);
+        let mut actual = Mesh::new();
+        assert!(actual.set_faces_from_corner_vertices_below(&map, num_vertices));
+        assert_eq!(actual.faces, expected.faces);
+
+        // Out-of-bounds vertex in first chunk, second chunk, and trailing partial face.
+        for bad_idx in [17, 1025, num_faces * 3 + 1] {
+            let mut bad_map = map.clone();
+            bad_map[bad_idx] = VertexIndex(num_vertices as u32);
+            let mut m = Mesh::new();
+            assert!(
+                !m.set_faces_from_corner_vertices_below(&bad_map, num_vertices),
+                "expected rejection for out-of-bounds vertex at corner {bad_idx}"
+            );
+        }
     }
 }
