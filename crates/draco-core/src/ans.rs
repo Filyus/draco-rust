@@ -128,8 +128,8 @@ impl AnsCoder {
 
     #[inline]
     /// Reference C++-parity binary rABS write (division-based). Kept as a
-    /// reference oracle for unit tests; production encoding uses
-    /// [`Self::rabs_desc_write_step`].
+    /// reference oracle for unit tests; production encoding goes through
+    /// `RAnsBitEncoder`, which divides through `ReciprocalStep` instead.
     pub fn rabs_desc_write(&mut self, val: bool, p0: u8) {
         let p = ANS_P8_PRECISION - p0 as u32;
         let l_s = if val { p } else { p0 as u32 };

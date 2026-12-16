@@ -222,6 +222,24 @@ mod tests {
         assert!(!decoder.decode_least_significant_bits32(2, &mut value));
     }
 
+    /// `end_decoding` gives the words back: a decoder kept for the next stream
+    /// holds none of the last one's storage, and a read after the end is
+    /// refused like any read past the last bit.
+    #[test]
+    fn end_decoding_releases_the_stream() {
+        let mut decoder = DirectBitDecoder::new();
+        decoder.bits.extend_from_slice(&[0xffff_ffff; 4]);
+        assert_eq!(decoder.decode_next_bit(), Some(true));
+
+        decoder.end_decoding();
+
+        assert_eq!(decoder.bits.capacity(), 0);
+        assert_eq!(decoder.decode_next_bit(), None);
+        let mut value = 7;
+        assert!(!decoder.decode_least_significant_bits32(1, &mut value));
+        assert_eq!(value, 7);
+    }
+
     /// A read past the last bit is `None`, not a zero bit.
     ///
     /// This returned `false` through 1.x, which a caller could not tell from an
