@@ -238,10 +238,10 @@ fn bench_real_models() {
                 speed,
                 enc_cpp / 1000.0,
                 enc_rust / 1000.0,
-                enc_cpp / enc_rust,
+                enc.ratio(),
                 dec_cpp / 1000.0,
                 dec_rust / 1000.0,
-                dec_cpp / dec_rust,
+                dec.ratio(),
                 stream.len(),
                 mark,
             );
