@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-144 rounds: 99 landed, 19 diagnostic, 15 null, 8 retracted, 3 rejected.
+145 rounds: 99 landed, 19 diagnostic, 15 null, 8 retracted, 4 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -184,6 +184,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Fixed-Dimension KD-Tree Walks For Dims 7 And 8](#fixed-dimension-kd-tree-walks-for-dims-7-and-8) | landed | `raw 200k-point tree, cl 5-6: encode -39..-41% cycles, decode -28..-30%; dims 4/6 controls within 1%; not on wasm32, where it cost +9 KB gzip` |
 | [Binary rABS Refill Without A Branch](#binary-rabs-refill-without-a-branch) | landed | `rgbd decode s5 -5.4% / -3.6% (WSL / Windows), s0 -3.1% / -0.9%, s8 -0.7% / -1.0%; branch misses -23..-28%; mesh level on WSL, bunny s7 -4.4% on Windows; three fuller selects lost` |
 | [Outline Cold rABS Refill And Register-Local LSB32 Decode](#outline-cold-rabs-refill-and-register-local-lsb32-decode) | landed | `rgbd decode s8 -2.79% cyc (-7.69% ins), s5 -2.90% cyc (-5.08% ins, -3.46% brmiss), s0 -1.73% cyc (-3.55% ins); Windows s8 -1.14%, s5 -0.93%, s0 -4.17%; 32-byte & 31 window rejected (+1.36% s8, +2.36% s5)` |
+| [Two-Way Lockstep FoldedBit32Decoder](#two-way-lockstep-foldedbit32decoder) | rejected | `rgbd dec s5 +7.07% cyc (+12.97% brmiss), s0 +5.09% cyc (+9.33% brmiss); OoO already overlaps independent planes while odd-nbits/pair-loop branches hurt short KD-tree reads` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8258,3 +8259,34 @@ Windows CPU 0 (whole runs, 6 alternating rounds, against `211b305a`):
 Rejected 32-byte window branch: `probe/rabs-lsb32-window`.
 
 Verdict: **landed**.
+
+## Two-Way Lockstep FoldedBit32Decoder
+
+2026-12-16. Measured on top of `cd168628`. The probe was
+`probe/folded-2way-decode` at `01077792`. In
+`FoldedBit32Decoder::decode_least_significant_bits32`, each
+bit plane has its own independent `RAnsBitDecoder`. Tested pairing consecutive
+planes via `as_chunks_mut::<2>()` and `RAnsBitDecoder::decode_next_bit_pair`
+(combined `Some`/`Some` refill check and `xa.min(xb) < ANS_L_BASE` cold-path
+guard) to overlap two rABS dependency chains explicitly.
+
+WSL `perf stat` (`taskset -c 2`, 4 alternating pairs, against `cd168628`,
+streams byte-identical):
+
+| Cell | Cycles | Pairs | Instructions | Branch misses |
+| --- | ---: | --- | ---: | ---: |
+| rgbd dec s5 | `+7.07%` | `+5.7..+7.9` | `+3.34%` | `+12.97%` |
+| rgbd dec s0 | `+5.09%` | `+4.6..+5.3` | `+2.61%` | `+9.33%` |
+| control: rgbd dec s8 | `-0.43%` | `-1.1..+0.6` | `+0.00%` | `+1.03%` |
+| bunny s7 | `+0.92%` | `+0.2..+1.3` | `+0.01%` | `-0.52%` |
+| control: bunny s0 | `-0.26%` | `-0.5..-0.2` | `+0.00%` | `-0.43%` |
+
+The 1-bit loop already has no loop-carried dependency across planes other than
+the 1-cycle `result = (result << 1) | bit`, so Zen 5's out-of-order engine
+already overlaps consecutive bit planes. Pairing adds a pair-loop entry branch
+and an unpredictable odd-`nbits` remainder branch on short (`nbits` = 1-3)
+KD-tree numbers, adding `+9.3-13.0%` branch misses and `+5.1-7.1%` cycles.
+
+Probe branch: `probe/folded-2way-decode`.
+
+Verdict: **rejected**.
