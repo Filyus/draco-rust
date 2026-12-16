@@ -17,6 +17,20 @@ use crate::mesh_edgebreaker_shared::{EdgeFaceName, EdgebreakerSymbol, TopologySp
 use crate::rans_bit_decoder::RAnsBitDecoder;
 use crate::status::{error_status, DracoError, Status};
 
+/// Symbol id for each low-three-bit traversal pattern: C is `0`, a lone clear
+/// bit, and S, L, R and E are `1`, `3`, `5` and `7`. The even nonzero entries
+/// cannot be indexed, because a three-bit pattern always has its low bit set.
+const TOPOLOGY_PATTERN_TO_SYMBOL: [u32; 8] = [
+    EdgebreakerSymbol::Center as u32,
+    EdgebreakerSymbol::Split as u32,
+    EdgebreakerSymbol::Center as u32,
+    EdgebreakerSymbol::Left as u32,
+    EdgebreakerSymbol::Center as u32,
+    EdgebreakerSymbol::Right as u32,
+    EdgebreakerSymbol::Center as u32,
+    EdgebreakerSymbol::End as u32,
+];
+
 pub struct MeshEdgebreakerDecoder {
     data_to_corner_map: Option<Vec<u32>>,
     attribute_seam_corners: Vec<Vec<u32>>,
@@ -590,22 +604,6 @@ impl MeshEdgebreakerDecoder {
     // NOTE: Legacy (<2.2) split/hole event decoding is handled by
     // decode_hole_and_topology_split_events().
 
-    fn topology_bit_pattern_to_symbol_id(topology: u32) -> Result<u32, DracoError> {
-        // Draco topology bit patterns:
-        // C=0, S=1, L=3, R=5, E=7.
-        // Map them to our internal symbol IDs: C=0,S=1,L=2,R=3,E=4.
-        match topology {
-            0 => Ok(EdgebreakerSymbol::Center as u32),
-            1 => Ok(EdgebreakerSymbol::Split as u32),
-            3 => Ok(EdgebreakerSymbol::Left as u32),
-            5 => Ok(EdgebreakerSymbol::Right as u32),
-            7 => Ok(EdgebreakerSymbol::End as u32),
-            _ => Err(DracoError::general(format!(
-                "Invalid Edgebreaker topology bit pattern: {topology}"
-            ))),
-        }
-    }
-
     // Mesh reconstruction requires 8 parameters: symbols, topology split data, output mesh,
     // size constraints, attribute count, num_symbols for valence path, and decoder buffer. Each
     // parameter controls a different aspect of the complex topology reconstruction process.
@@ -1069,19 +1067,19 @@ impl MeshEdgebreakerDecoder {
                 }
                 v >> bit_shift
             };
-            let topology = if (raw & 1) == 0 {
-                bit_offset += 1;
-                0u32
-            } else {
-                if bit_offset + 3 > total_bits {
-                    return Err(DracoError::general(
-                        "Failed to read traversal symbol suffix".to_string(),
-                    ));
-                }
-                bit_offset += 3;
-                (raw & 7) as u32
-            };
-            symbols.push(Self::topology_bit_pattern_to_symbol_id(topology)?);
+            // A clear low bit is a one-bit C; a set one starts a three-bit
+            // pattern. Both the length and the pattern are formed without a
+            // branch on the symbol, which is as unpredictable as the mesh.
+            let is_long = raw & 1;
+            let length = 1 + 2 * is_long as usize;
+            if bit_offset + length > total_bits {
+                return Err(DracoError::general(
+                    "Failed to read traversal symbol suffix".to_string(),
+                ));
+            }
+            bit_offset += length;
+            let pattern = raw & (is_long.wrapping_neg() & 7);
+            symbols.push(TOPOLOGY_PATTERN_TO_SYMBOL[pattern as usize]);
         }
 
         // Skip to the end of the traversal symbol bit sequence so subsequent data
