@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-141 rounds: 96 landed, 19 diagnostic, 15 null, 8 retracted, 3 rejected.
+142 rounds: 97 landed, 19 diagnostic, 15 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -181,6 +181,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Where A Mesh Decode Spends Its Time Against C++](#where-a-mesh-decode-spends-its-time-against-c) | diagnostic | `bunny decode vs gcc 1.5.9: Rust +13% Ir yet 1.25x faster at speed 0; speed 7 (1.07x) +19k branch misses all in the EdgeBreaker symbol pre-decode, +118k L1 misses in connectivity` |
 | [Branchless EdgeBreaker Symbol Pre-Decode](#branchless-edgebreaker-symbol-pre-decode) | landed | `bunny speed 7 branch misses 100.2k -> 82.0k (C++ 81.4k), cycles -0.5..-2.5% per pair, valence control +-0.6%; byte-identical` |
 | [Fusing The Corner-Table Check Into The Face Copy](#fusing-the-corner-table-check-into-the-face-copy) | null | `connectivity L1 gap is is_index_consistent (26k misses, ceiling ~1.4%), not doubled writes; fused copy loses vectorisation: +0.43..0.78M Ir, cycles 0..+2.5% / -4.8..+2.2%` |
+| [Fixed-Dimension KD-Tree Walks For Dims 7 And 8](#fixed-dimension-kd-tree-walks-for-dims-7-and-8) | landed | `raw 200k-point tree, cl 5-6: encode -39..-41% cycles, decode -28..-30%; dims 4/6 controls within 1%; not on wasm32, where it cost +9 KB gzip` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8075,3 +8076,38 @@ Verdict: **null**. The connectivity L1 gap to C++ is the consistency scan, worth
 ~1.4% at most, and reading the map once instead of twice did not reach any
 of it. A fused loop that keeps the copy vectorised would be the next attempt;
 the probe branch is where to start.
+
+## Fixed-Dimension KD-Tree Walks For Dims 7 And 8
+
+2026-12-16. The KD-tree coders specialize their walk, partition and axis
+masks for a dimension known at compile time, and stopped at 6: dims 7 and 8
+took the generic walk and scalar partition, which the dimension sweep showed
+as a jump of about `1.9x` above dim 6. This round adds 7 and 8 to the
+`with_fixed_dim!` list and two axes to `partition_fixed`; nothing else needed
+to change, since every specialized path was already written over `DIM`.
+
+Raw KD-tree, `200k` random 14-bit points, 20 iterations per process, four
+pairs with the order rotated, WSL `perf stat` on one pinned core; streams
+identical (same FNV on both sides).
+
+| Cell | Cycles | Pairs | Instructions |
+| --- | ---: | --- | ---: |
+| encode dim 7, cl 6 | `-39.5%` | `-39.1..-39.7` | `-49.0%` |
+| encode dim 8, cl 6 | `-41.1%` | `-41.0..-41.3` | `-44.7%` |
+| encode dim 8, cl 5 | `-40.4%` | `-40.2..-40.7` | `-43.4%` |
+| decode dim 7, cl 6 | `-27.8%` | `-27.5..-28.7` | `-36.7%` |
+| decode dim 8, cl 6 | `-30.5%` | `-29.7..-31.4` | `-36.4%` |
+| control: encode dim 6 | `-0.9%` | `-0.4..-1.8` | `+0.1%` |
+| control: encode dim 4 | `-0.3%` | `0.0..-0.6` | `+0.1%` |
+| control: decode dim 6 | `+0.4%` | `-0.4..+2.7` | `0.0%` |
+
+The two instances cost the encoder module of `drc-wasm` `+42.8 KB` raw and
+`+9.0 KB` gzip (`+3.4%`), `+6.9 KB` of it on the encoder side alone, for
+dimensions a browser rarely encodes. The new arms are left out on `wasm32`,
+which brings the module back to the base size to five bytes of gzip.
+
+`fixed_walks_match_generic_walks_byte_and_order_for_dim_3_to_8` and the
+other dimension sweeps in the module now run 7 and 8; reading axis 7 for
+axis 6 in the partition fails three of them.
+
+Verdict: **landed**.
