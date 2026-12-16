@@ -7659,6 +7659,37 @@ round does change, and was not investigated.
 
 Verdict: **landed**.
 
+### Follow-up: rgbd decode at speeds 5 and 8 (task 893)
+
+2026-12-16, `ee916d25` against `7bf06c84` alone, through one small bench
+(`200k`-point rgbd cloud, one speed, decode or encode only, identical streams
+on both sides), six rounds with the order rotated.
+
+| | Linux (WSL, `perf stat`) | Windows (CPU 0, whole run) |
+| --- | ---: | ---: |
+| decode `a=ff` speed 8 | `-7.3%` cycles, `-5.0%` instructions | `+3.0%` |
+| decode `a=0` speed 8 | `-7.6%`, `-5.0%` | `+2.4%` |
+| decode `a=ff` speed 5 | `-4.9%`, `-4.8%` | `+1.8%` |
+| decode `a=ff` speed 0 | `-4.5%`, `-4.0%` | `-0.6%` |
+| encode `a=ff` speed 8 | `-5.6%` | `-3.6%` |
+
+The pairs agree within a cell on both systems, so both columns are real: the
+same rustc, the same source, faster on Linux and `2-3%` slower on Windows at
+speeds 5 and 8. Building both with `-C llvm-args=-align-loops=64` leaves the
+Windows figures where they were (`+2.2..+3.2%` at 5 and 8, `+2.0%` at 0), so
+loop placement is not it.
+
+Every leaf on this path holds one or two points -- `52,876` and `71,894` of
+them at speeds 5 and 8, against `16,407` and `22,169` at speed 0 -- so the
+per-leaf shift and mask tables looked like the cost. Reading leaves of up to
+two points field by field instead, the pre-round shape, measured worse:
+`+7.7%` cycles and `+3.5%` instructions at speed 8 on Linux, and on Windows
+`-0.6%` at speed 8 and `+1.3%` at speed 5 with the untouched encode moving
+`+1.8%` -- nothing. Built on `probe/small-leaf-field-by-field`; not taken.
+The tables pay even on two points, and what makes the Windows build slower
+remains open: it needs a profile of the Windows binary, not a further change
+made blind.
+
 ## Single-Component KD-Tree Unpack And 12-Byte CornerTable SinkSlot
 
 2026-12-15, WSL Callgrind (`--branch-sim=yes`, `opt-probe` release LTO, one
