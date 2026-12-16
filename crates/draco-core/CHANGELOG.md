@@ -34,8 +34,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   division in binary rANS encoding with precomputed reciprocal multiplication,
   reduced per-bit branches in both rANS and direct bit coders, encoded the
   bit planes of folded 32-bit values two at a time, sized rANS scratch
-  buffers from stream entropy with buffer reuse, and released
-  `DirectBitDecoder` scratch storage on stream end.
+  buffers from stream entropy with buffer reuse, released
+  `DirectBitDecoder` scratch storage on stream end, and refilled the binary
+  rANS state without a branch on whether the bit just read needs a byte.
 - **Faster mesh `CornerTable` and EdgeBreaker coding.** Populated
   `vertex_corners` in a single pass during non-manifold edge checks on clean
   manifold meshes, halved the scratch those checks index per vertex, walked
