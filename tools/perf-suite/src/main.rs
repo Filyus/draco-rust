@@ -439,10 +439,14 @@ fn run(options: Options) -> Result<ExitCode, String> {
         ));
     }
     let date = preflight::today();
-    let out = options
-        .out
-        .clone()
-        .unwrap_or_else(|| fresh_dir(&root, &date, &checkout.commit));
+    // Absolute, because the steps run in other directories: a test binary
+    // runs in its crate's, and a relative path there names nothing.
+    let out = match options.out.clone() {
+        Some(dir) => {
+            std::path::absolute(&dir).map_err(|error| format!("{}: {error}", dir.display()))?
+        }
+        None => fresh_dir(&root, &date, &checkout.commit),
+    };
 
     let builds = builds(zstd);
     let display = |args: &[String]| format!("cargo {}", args.join(" "));
