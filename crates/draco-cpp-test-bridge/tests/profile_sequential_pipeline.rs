@@ -1907,6 +1907,7 @@ fn profile_seeded_mesh_sweep() {
                     ("rust_us", rust_encode_us.into()),
                     ("ratio_lo", timing.round_ratio.q1.into()),
                     ("ratio_hi", timing.round_ratio.q3.into()),
+                    ("ratio_mid", timing.round_ratio.median.into()),
                     ("bytes_match", (rust_output_size == cpp_output_size).into()),
                 ],
             );
@@ -1989,6 +1990,7 @@ fn profile_seeded_mesh_sweep() {
                     ("rust_us", rust_decode_us.into()),
                     ("ratio_lo", timing.round_ratio.q1.into()),
                     ("ratio_hi", timing.round_ratio.q3.into()),
+                    ("ratio_mid", timing.round_ratio.median.into()),
                     (
                         "shapes_match",
                         (cpp_result.num_points as usize == rust_num_points
