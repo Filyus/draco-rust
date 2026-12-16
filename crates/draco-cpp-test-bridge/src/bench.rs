@@ -30,11 +30,13 @@ pub struct Spread {
 }
 
 impl Spread {
+    /// The median of an even count is the mean of the two middle samples, so
+    /// it lies between the quartiles as an odd count's middle sample does.
     fn of(mut samples: Vec<f64>) -> Spread {
         samples.sort_by(f64::total_cmp);
         let last = samples.len() - 1;
         Spread {
-            median: samples[samples.len() / 2],
+            median: (samples[last / 2] + samples[samples.len() / 2]) / 2.0,
             min: samples[0],
             max: samples[last],
             q1: samples[last / 4],
@@ -68,9 +70,11 @@ impl Paired {
 /// percent of a sample, short enough that small meshes still finish fast.
 pub const MIN_BATCH_US: f64 = 2_000.0;
 
-/// The default round count: an odd number, so the median is a sample, and
-/// enough that the quartiles are not the extremes.
-pub const ROUNDS: usize = 9;
+/// The default round count: even, so each side runs first in half the rounds
+/// (with an odd count one side leads once more, and whatever the second slot
+/// gains or loses lands on the ratio unevenly), and enough that the quartiles
+/// are not the extremes.
+pub const ROUNDS: usize = 10;
 
 /// How many repetitions make one batch of at least `min_batch_us`, given one
 /// repetition took `one_us`. Capped so a call the timer reads as zero cannot
@@ -189,6 +193,13 @@ mod tests {
         assert_eq!((spread.min, spread.max), (9.8, 30.0));
         // Sorted: 9.8 9.9 [10.0] 10.0 10.0 10.1 [10.2] 10.3 30.0.
         assert_eq!((spread.q1, spread.q3), (10.0, 10.2));
+    }
+
+    #[test]
+    fn an_even_count_takes_the_mean_of_the_middle_pair() {
+        let spread = Spread::of(vec![12.0, 9.0, 10.0, 11.0]);
+        assert_eq!(spread.median, 10.5);
+        assert_eq!((spread.q1, spread.q3), (9.0, 12.0));
     }
 
     #[test]

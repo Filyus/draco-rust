@@ -200,7 +200,7 @@ fn steps(sweep_runs: usize, zstd: bool) -> Vec<Step> {
                     "--example",
                     "model_matrix",
                     "--",
-                    "9",
+                    "10",
                     "20",
                     speed,
                     "10",
@@ -224,7 +224,7 @@ fn steps(sweep_runs: usize, zstd: bool) -> Vec<Step> {
                 "model_matrix",
                 "--",
                 "--table=large_sequential",
-                "9",
+                "10",
                 "5",
                 "10",
                 "10",
@@ -235,11 +235,11 @@ fn steps(sweep_runs: usize, zstd: bool) -> Vec<Step> {
         ),
         unavailable: None,
     });
-    // Nine rounds of three iterations at 200,000 points; the harness scales
+    // Ten rounds of three iterations at 200,000 points; the harness scales
     // the iterations up for the smaller clouds.
     steps.push(Step {
         name: "point_cloud_matrix".to_owned(),
-        args: bridge("run", &["--example", "point_cloud_matrix", "--", "9", "3"]),
+        args: bridge("run", &["--example", "point_cloud_matrix", "--", "10", "3"]),
         unavailable: None,
     });
     for (name, test, filter) in [
