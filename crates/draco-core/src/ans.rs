@@ -230,17 +230,37 @@ impl<'a> AnsDecoder<'a> {
     /// and `16 << 8 == l_base`. A state still below `l_base` after the select
     /// is one whose bytes have run out, or one built outside that window; the
     /// loop takes it from there, so the result is the loop's for any state.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn read_normalize_cold(&mut self) {
+        self.read_normalize();
+    }
+
     #[inline(always)]
-    fn read_normalize_one_byte(&mut self) {
+    fn rabs_desc_read_with_lbase(&mut self, p: u32, l_base: u32) -> bool {
+        let mut x = self.state;
         if let Some(&byte) = self.buf.get(self.buf_offset.wrapping_sub(1)) {
-            let need = self.state < self.l_base;
-            let refilled = (self.state << 8) | u32::from(byte);
-            self.state = if need { refilled } else { self.state };
+            let need = x < l_base;
+            let refilled = (x << 8) | u32::from(byte);
+            x = if need { refilled } else { x };
             self.buf_offset -= usize::from(need);
+            if x < l_base {
+                self.state = x;
+                self.read_normalize_cold();
+                x = self.state;
+            }
+        } else if x < l_base && self.buf_offset > 0 {
+            self.read_normalize_cold();
+            x = self.state;
         }
-        if self.state < self.l_base {
-            self.read_normalize();
-        }
+
+        let quot = x / ANS_P8_PRECISION;
+        let rem = x % ANS_P8_PRECISION;
+        let xn = quot * p;
+        let val = rem < p;
+
+        self.state = if val { xn + rem } else { x - xn - p };
+        val
     }
 
     /// Initialize the decoder state from the tail of the buffer.
@@ -315,20 +335,17 @@ impl<'a> AnsDecoder<'a> {
     /// the decoder as it was and returns `false`.
     #[inline]
     pub(crate) fn rabs_desc_read_p1(&mut self, p: u32) -> bool {
-        self.read_normalize_one_byte();
+        self.rabs_desc_read_with_lbase(p, self.l_base)
+    }
 
-        let x = self.state;
-        let quot = x / ANS_P8_PRECISION;
-        let rem = x % ANS_P8_PRECISION;
-        let xn = quot * p;
-        let val = rem < p;
-
-        if val {
-            self.state = xn + rem;
-        } else {
-            self.state = x - xn - p;
-        }
-        val
+    /// Specialized [`Self::rabs_desc_read_p1`] for `RAnsBitDecoder`, whose
+    /// `l_base` is always `ANS_L_BASE` when active (and `buf` is empty when
+    /// inactive, so the refill branch is not taken).
+    #[cfg(any(feature = "decoder", test))]
+    #[inline(always)]
+    pub(crate) fn rabs_desc_read_p1_default_lbase(&mut self, p: u32) -> bool {
+        debug_assert!(self.buf.is_empty() || self.l_base == ANS_L_BASE);
+        self.rabs_desc_read_with_lbase(p, ANS_L_BASE)
     }
 }
 
@@ -385,15 +402,23 @@ mod tests {
                 state,
                 l_base: ANS_L_BASE,
             };
+            let mut fast_const = AnsDecoder { ..fast };
             let mut slow = AnsDecoder { ..fast };
             for _ in 0..24 {
+                let expected = rabs_read_with_loop(&mut slow, p);
+                assert_eq!(fast.rabs_desc_read_p1(p), expected, "case {case}");
                 assert_eq!(
-                    fast.rabs_desc_read_p1(p),
-                    rabs_read_with_loop(&mut slow, p),
+                    fast_const.rabs_desc_read_p1_default_lbase(p),
+                    expected,
                     "case {case}"
                 );
                 assert_eq!(
                     (fast.state, fast.buf_offset),
+                    (slow.state, slow.buf_offset),
+                    "case {case}"
+                );
+                assert_eq!(
+                    (fast_const.state, fast_const.buf_offset),
                     (slow.state, slow.buf_offset),
                     "case {case}"
                 );

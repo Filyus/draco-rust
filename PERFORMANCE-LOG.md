@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-143 rounds: 98 landed, 19 diagnostic, 15 null, 8 retracted, 3 rejected.
+144 rounds: 99 landed, 19 diagnostic, 15 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -183,6 +183,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Fusing The Corner-Table Check Into The Face Copy](#fusing-the-corner-table-check-into-the-face-copy) | null | `connectivity L1 gap is is_index_consistent (26k misses, ceiling ~1.4%), not doubled writes; fused copy loses vectorisation: +0.43..0.78M Ir, cycles 0..+2.5% / -4.8..+2.2%` |
 | [Fixed-Dimension KD-Tree Walks For Dims 7 And 8](#fixed-dimension-kd-tree-walks-for-dims-7-and-8) | landed | `raw 200k-point tree, cl 5-6: encode -39..-41% cycles, decode -28..-30%; dims 4/6 controls within 1%; not on wasm32, where it cost +9 KB gzip` |
 | [Binary rABS Refill Without A Branch](#binary-rabs-refill-without-a-branch) | landed | `rgbd decode s5 -5.4% / -3.6% (WSL / Windows), s0 -3.1% / -0.9%, s8 -0.7% / -1.0%; branch misses -23..-28%; mesh level on WSL, bunny s7 -4.4% on Windows; three fuller selects lost` |
+| [Outline Cold rABS Refill And Register-Local LSB32 Decode](#outline-cold-rabs-refill-and-register-local-lsb32-decode) | landed | `rgbd decode s8 -2.79% cyc (-7.69% ins), s5 -2.90% cyc (-5.08% ins, -3.46% brmiss), s0 -1.73% cyc (-3.55% ins); Windows s8 -1.14%, s5 -0.93%, s0 -4.17%; 32-byte & 31 window rejected (+1.36% s8, +2.36% s5)` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8185,5 +8186,75 @@ D on Windows (CPU 0, whole runs, six rounds, against current main):
 Against the Windows loss of task 893 this more than recovers speed 5
 (`+1.8%` then) and a third of speed 8 (`+3.0%`); round 135's own layout
 effect on speed 8 stays.
+
+Verdict: **landed**.
+
+## Outline Cold rABS Refill And Register-Local LSB32 Decode
+
+Commit references in the following four entries identify the corresponding
+commits after the history rewrite.
+
+2026-12-16. Measured on top of `211b305a`. After round 143 landed variant D,
+disassembly of `decode_number` and `RAnsBitDecoder::decode_next_bit` showed
+why instruction count had jumped `+11..16%`: `read_normalize` was marked
+`#[inline(always)]`, pulling the 48-byte cold multi-byte loop into the middle
+of `decode_next_bit`, which in turn lacked `#[inline]` and stayed out-of-line
+behind a `call`/`ret` with two memory stores to `self.state` and a reload of
+`self.l_base` on every bit.
+
+First attempted a 32-byte `&[u8; 32]` window fast path in
+`decode_least_significant_bits32` with `pos.wrapping_sub(1) & 31` indexing
+(`probe/rabs-lsb32-window`, `820c54ab`). Despite cutting instructions on
+`rgbd s8` by `-4.83%`, it regressed cycles: `+1.36%` (`+0.7..+1.6`) on
+`rgbd s8` and `+2.36%` (`+1.9..+5.5`) on `rgbd s5` (control), with
+`bunny s7`/`s0` flat (`+0.01%`/`-0.04%`). Disassembly showed two causes:
+`pos.wrapping_sub(1) & 31` added `lea -1` + `and $0x1f` (2 cycles) onto the
+critical refill dependency chain, and the 12-instruction window prologue
+bloated `decode_number` for the ~75% of KD-tree calls that read only 1-2 bits.
+
+Instead, keeping the simple `buf.get(offset.wrapping_sub(1))` check and
+fixing the codegen directly won across all point-cloud speeds:
+1. Outlined `AnsDecoder::read_normalize_cold` (`#[cold] #[inline(never)]`) so
+   the hot path is ~15 instructions with no unconditional jump over the `None`
+   arm, and skipped the cold call when `buf_offset == 0`.
+2. Kept `x = self.state` in a local register inside
+   `rabs_desc_read_with_lbase` (one store to `self.state` per bit) and added
+   `rabs_desc_read_p1_default_lbase` with immediate `ANS_L_BASE` for
+   `RAnsBitDecoder`.
+3. Added `#[inline]` to `RAnsBitDecoder::decode_next_bit`, and kept `buf`,
+   `offset`, `state`, `p`, and `acc` in local registers across the `0..nbits`
+   loop of `decode_least_significant_bits32` so no `self` fields spill or
+   reload per bit.
+
+Differential tests (`ans::tests::rabs_read_matches_the_normalization_loop` and
+`rans_bit_decoder::tests::decode_least_significant_bits32_matches_bit_by_bit`)
+pin bit-for-bit, state-for-state, and offset-for-offset equivalence across
+widths `1..=32`, probabilities `1..=256`, boundary states, and out-of-range
+offsets; mutating `state < ANS_L_BASE` to `<=` fails immediately on
+`offset=1, prob_one=1, init_state=4096, nbits=1`.
+
+WSL `perf stat` (`taskset -c 2`, 4 alternating pairs, against `211b305a`,
+streams byte-identical):
+
+| Cell | Cycles | Pairs | Instructions | Branch misses |
+| --- | ---: | --- | ---: | ---: |
+| rgbd dec s8 | **`-2.79%`** | `-3.5..-2.5` | `-7.69%` | `+0.89%` |
+| rgbd dec s5 | **`-2.90%`** | `-3.1..-2.6` | `-5.08%` | `-3.46%` |
+| rgbd dec s0 | **`-1.73%`** | `-2.1..-1.5` | `-3.55%` | `-1.18%` |
+| bunny s7 | `+0.64%` | `+0.3..+1.0` | `+0.04%` | `+0.24%` |
+| control: bunny s0 | `+0.07%` | `-0.1..+0.6` | `+0.48%` | `-0.15%` |
+
+Windows CPU 0 (whole runs, 6 alternating rounds, against `211b305a`):
+
+| Cell | Median | Pairs |
+| --- | ---: | --- |
+| rgbd dec s8 | **`-1.14%`** | `-2.9..-0.3`, one `+0.0`, one `+8.5` (standalone 6-round check `-2.35%`) |
+| rgbd dec s5 | **`-0.93%`** | `-3.4..+2.1` |
+| rgbd dec s0 | **`-4.17%`** | `-4.6..-1.9`, plus one `-24.3/+23.4` thermal pair |
+| control: rgbd enc s8 | `-0.94%` | `-1.2..-0.9`, one `+3.2` |
+| bunny s7 | `-0.81%` | `-2.0..+2.8` |
+| bunny s0 | `+0.86%` | `-2.3..+3.0` |
+
+Rejected 32-byte window branch: `probe/rabs-lsb32-window`.
 
 Verdict: **landed**.
