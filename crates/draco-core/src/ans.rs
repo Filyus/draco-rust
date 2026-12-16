@@ -216,6 +216,33 @@ impl<'a> AnsDecoder<'a> {
         }
     }
 
+    /// [`Self::read_normalize`] for binary rABS, taking its one byte without a
+    /// branch on whether it is needed.
+    ///
+    /// Whether a bit read needs a byte depends on the bits themselves, so a
+    /// branch on it mispredicts about as often as it is taken; the byte is
+    /// loaded either way and kept by a select. Whether a byte is left at all
+    /// changes once per stream, so that branch is predicted.
+    ///
+    /// While bytes remain, one is always enough: a read starts from a state of
+    /// at least `l_base = 16 * ANS_P8_PRECISION` and leaves at least `16` of
+    /// it (with `quot >= 16`, both arms keep `quot * min(p, 256 - p) >= 16`),
+    /// and `16 << 8 == l_base`. A state still below `l_base` after the select
+    /// is one whose bytes have run out, or one built outside that window; the
+    /// loop takes it from there, so the result is the loop's for any state.
+    #[inline(always)]
+    fn read_normalize_one_byte(&mut self) {
+        if let Some(&byte) = self.buf.get(self.buf_offset.wrapping_sub(1)) {
+            let need = self.state < self.l_base;
+            let refilled = (self.state << 8) | u32::from(byte);
+            self.state = if need { refilled } else { self.state };
+            self.buf_offset -= usize::from(need);
+        }
+        if self.state < self.l_base {
+            self.read_normalize();
+        }
+    }
+
     /// Initialize the decoder state from the tail of the buffer.
     ///
     /// `allow_four_byte_state` selects between the two C++ variants: the
@@ -288,7 +315,7 @@ impl<'a> AnsDecoder<'a> {
     /// the decoder as it was and returns `false`.
     #[inline]
     pub(crate) fn rabs_desc_read_p1(&mut self, p: u32) -> bool {
-        self.read_normalize();
+        self.read_normalize_one_byte();
 
         let x = self.state;
         let quot = x / ANS_P8_PRECISION;
@@ -307,7 +334,72 @@ impl<'a> AnsDecoder<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AnsDecoder, ANS_L_BASE};
+    use super::{AnsDecoder, ANS_L_BASE, ANS_P8_PRECISION};
+
+    /// The binary rABS read with the normalization loop, as upstream has it.
+    fn rabs_read_with_loop(d: &mut AnsDecoder<'_>, p: u32) -> bool {
+        d.read_normalize();
+        let x = d.state;
+        let (quot, rem) = (x / ANS_P8_PRECISION, x % ANS_P8_PRECISION);
+        let val = rem < p;
+        d.state = if val {
+            quot * p + rem
+        } else {
+            x - quot * p - p
+        };
+        val
+    }
+
+    /// The one-byte refill reads what the loop reads, from any state: those
+    /// inside the rABS window, where one byte is always enough, and those
+    /// below it, which only a drained or hand-built decoder holds.
+    #[test]
+    fn rabs_read_matches_the_normalization_loop() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let bytes: Vec<u8> = (0..64).map(|_| next() as u8).collect();
+        for case in 0..4000u32 {
+            let len = (next() % 12) as usize;
+            let buf = &bytes[..len];
+            let state = match case % 5 {
+                0 => ANS_L_BASE + (next() % u64::from(ANS_L_BASE * 255)) as u32,
+                1 => (next() % 16) as u32,
+                2 => (next() % u64::from(ANS_L_BASE)) as u32,
+                3 => [15, 16, ANS_L_BASE - 1, ANS_L_BASE][(next() % 4) as usize],
+                _ => next() as u32 >> (next() % 32),
+            };
+            let p = match case % 7 {
+                0 => 1,
+                1 => ANS_P8_PRECISION,
+                _ => 1 + (next() % u64::from(ANS_P8_PRECISION)) as u32,
+            };
+            let offset = (next() % 14) as usize;
+            let mut fast = AnsDecoder {
+                buf,
+                buf_offset: offset,
+                state,
+                l_base: ANS_L_BASE,
+            };
+            let mut slow = AnsDecoder { ..fast };
+            for _ in 0..24 {
+                assert_eq!(
+                    fast.rabs_desc_read_p1(p),
+                    rabs_read_with_loop(&mut slow, p),
+                    "case {case}"
+                );
+                assert_eq!(
+                    (fast.state, fast.buf_offset),
+                    (slow.state, slow.buf_offset),
+                    "case {case}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn read_init_rejects_four_byte_final_state_tag_for_binary() {

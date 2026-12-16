@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-142 rounds: 97 landed, 19 diagnostic, 15 null, 8 retracted, 3 rejected.
+143 rounds: 98 landed, 19 diagnostic, 15 null, 8 retracted, 3 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -182,6 +182,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Branchless EdgeBreaker Symbol Pre-Decode](#branchless-edgebreaker-symbol-pre-decode) | landed | `bunny speed 7 branch misses 100.2k -> 82.0k (C++ 81.4k), cycles -0.5..-2.5% per pair, valence control +-0.6%; byte-identical` |
 | [Fusing The Corner-Table Check Into The Face Copy](#fusing-the-corner-table-check-into-the-face-copy) | null | `connectivity L1 gap is is_index_consistent (26k misses, ceiling ~1.4%), not doubled writes; fused copy loses vectorisation: +0.43..0.78M Ir, cycles 0..+2.5% / -4.8..+2.2%` |
 | [Fixed-Dimension KD-Tree Walks For Dims 7 And 8](#fixed-dimension-kd-tree-walks-for-dims-7-and-8) | landed | `raw 200k-point tree, cl 5-6: encode -39..-41% cycles, decode -28..-30%; dims 4/6 controls within 1%; not on wasm32, where it cost +9 KB gzip` |
+| [Binary rABS Refill Without A Branch](#binary-rabs-refill-without-a-branch) | landed | `rgbd decode s5 -5.4% / -3.6% (WSL / Windows), s0 -3.1% / -0.9%, s8 -0.7% / -1.0%; branch misses -23..-28%; mesh level on WSL, bunny s7 -4.4% on Windows; three fuller selects lost` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8133,5 +8134,56 @@ which brings the module back to the base size to five bytes of gzip.
 `fixed_walks_match_generic_walks_byte_and_order_for_dim_3_to_8` and the
 other dimension sweeps in the module now run 7 and 8; reading axis 7 for
 axis 6 in the partition fails three of them.
+
+Verdict: **landed**.
+
+## Binary rABS Refill Without A Branch
+
+2026-12-16. Follows task 893: uProf put the Windows loss after round 135 on
+mispredicted branches in `decode_number`, whose bits come from binary rABS.
+Each rABS bit read first refills the state with a byte when it has fallen
+below `l_base`, and whether it has depends on the bits decoded -- a branch
+taken about every eighth bit, at no pattern a predictor can learn. While
+bytes remain one byte always suffices (the state never falls below `16`
+from a state at or above `l_base`), so the refill can load the byte
+unconditionally and keep it by a select; the old loop stays behind a branch
+that runs only once the bytes are gone or for a state built outside the
+window, which keeps every result the loop's. A differential test against
+the loop over arbitrary buffers, offsets, probabilities and states,
+including the boundary states, pins it; dropping the fallback or making the
+refill condition `<=` fails it.
+
+The shape of the select decided the round. Four variants on
+`probe/branchless-rabs-refill`, against main on WSL (`perf stat`, four
+pairs, order rotated, streams identical):
+
+| Variant | rgbd s8 | rgbd s5 | rgbd s0 | bunny s0 | Instructions (rgbd) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A: clamp the offset, select byte and offset | `+13.0%` | `+5.5%` | `+6.8%` | `+1.4%` | `+24..+34%` |
+| B: one bounds compare, select | `+0.8%` | `-6.2%` | `-3.5%` | `+1.3%` | `+12..+18%` |
+| C: B with the compare folded into `get` | `+2.8%` | `-6.2%` | `-4.5%` | `+2.0%` | same as B |
+| **D: predicted bytes-left branch, then select** | **`-0.7%`** | **`-5.4%`** | **`-3.1%`** | **`-0.1%`** | `+11..+16%` |
+
+Branch misses fall `23-31%` in every variant; what separates them is how
+many instructions the select costs. A turned a 17-instruction bit into 34
+and lost everywhere; D moves the bounds question to a branch that changes
+once per stream and pays for the rest with the mispredicts it removes.
+Speeds 5 and 0 gain most because each bit plane of the folded coder is its
+own rABS decoder, where nothing else hides the refill branch. EdgeBreaker
+mesh decode (bunny s7) is level.
+
+D on Windows (CPU 0, whole runs, six rounds, against current main):
+
+| Cell | Median | Pairs |
+| --- | ---: | --- |
+| rgbd decode s8 | `-1.0%` | `-0.8..-1.5`, one `+19` outlier |
+| rgbd decode s5 | `-3.6%` | `-2.7..-5.3` |
+| rgbd decode s0 | `-0.9%` | `-0.8..-1.4`, two `+22` outliers |
+| bunny s7 decode | `-4.4%` | `-1.2..-4.7` |
+| bunny s0 decode | `-0.8%` | `-5.0..+1.6` |
+
+Against the Windows loss of task 893 this more than recovers speed 5
+(`+1.8%` then) and a third of speed 8 (`+3.0%`); round 135's own layout
+effect on speed 8 stays.
 
 Verdict: **landed**.
