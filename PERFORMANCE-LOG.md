@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-153 rounds: 106 landed, 19 diagnostic, 15 null, 8 retracted, 5 rejected.
+154 rounds: 107 landed, 19 diagnostic, 15 null, 8 retracted, 5 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -193,6 +193,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Batched DirectBitDecoder Leaf Reads (total_bits > 32)](#batched-directbitdecoder-leaf-reads-total_bits--32) | landed | `raw 200k random dim=4..8 decode -3.2..-6.7%, point_cloud_matrix 200k pos+rgb (dim=6) decode 2-4% faster (6.47-8.88 ms vs 6.65-9.08 ms); drc-wasm -85 B gzip` |
 | [Inline Folded Number Coding In KD-Tree Internal Walks](#inline-folded-number-coding-in-kd-tree-internal-walks) | landed | `raw 200k -1.0..-2.6% encode (structured -1.6..-3.1%), -2.6..-9.5% decode combined with batch_read; point_cloud_matrix kd-tree @0/5/8 decode 25.7/26.7/25.8 -> 24.0/24.5/25.5 us/1k (2.43x/2.65x/2.31x vs C++ 1.5.9); drc-wasm +582 B gzip; shallowest_axis_fixed null (-0.01..-0.59%)` |
 | [One Window Helper For DirectBitDecoder Reads](#one-window-helper-for-directbitdecoder-reads) | rejected | `shared window_64 for peek_window_64 / decode_leaf_rotated_32 / DirectBitReadBatch::read_bits: decode +0.5..+1.3% instructions, +0.5..+2.3% cycles at dim 3/4/6 (dim 8 -3.3..-4.3% at +0.1% instructions); probe/direct-bit-window-helper` |
+| [Constant-Axis Short-Circuit Via 8-Point Probe In best_axis_fixed](#constant-axis-short-circuit-via-8-point-probe-in-best_axis_fixed) | landed | `point_cloud_matrix kd-tree @0 73.3 -> 72.4 us/1k (2.58x -> 2.71x vs C++ 1.5.9; pos+rgb @0 2.88x–3.08x), volume pos+rgb @0 -6.8% isolated; drc-wasm +442 B gzip; full-scan branchy early exit rejected (+16% surface pos+rgb @0)` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8665,3 +8666,36 @@ effect as in round 152's follow-up, and is not a reason to take the helper.
 
 Verdict: **rejected**. The three loads stay written out. Both variants are on
 `probe/direct-bit-window-helper`.
+
+## Constant-Axis Short-Circuit Via 8-Point Probe In best_axis_fixed
+
+2026-12-17. Measured on top of `fecdfc7e` / `acd2d340` (Windows, release
+`lto = "fat"`, `codegen-units = 1`, `unsafe_code = "forbid"` in `draco-core`,
+pinned to CPU core 0, release harnesses, bitstreams byte-identical).
+
+When `first_const == Some(fc)` (e.g. upper zero bit-planes of 8-bit color
+attributes in `pos+rgb` clouds), any active axis `i < fc` can beat `fc` only if
+it is locally constant (`dev == size`). Instead of unconditionally scanning up
+to `200,000` points with `count_splits_fixed`, `best_axis_fixed` checks 8
+spread indices `[0, 1, n / 4, n / 2 - 1, n / 2, (3 * n) / 4, n - 2, n - 1]`:
+if every active axis `< fc` has both `< split[i]` and `>= split[i]` among those
+8 points, `fc` wins in `O(1)` time; otherwise it falls back to the branchless
+`count_splits_fixed` (or single-axis `c0` loop when `fc == 1`).
+
+- Isolated `200k` 14-bit (`kdtree_probe2`, 15 rounds): `volume pos+rgb @0`
+  `15.70 -> 14.63 ms` (`-6.8%`), `surface pos @0` `13.82 -> 13.60 ms`,
+  `surface pos+rgb @0` `17.73 -> 17.74 ms`.
+- `point_cloud_matrix` against stock C++ Draco 1.5.9 (CPU 0, 32/32 cells
+  byte-identical):
+  - `kd-tree @0` encode: `73.3 -> 72.4 us/1k` (`2.58x -> 2.71x`), with
+    `pos+rgb @0` moving `2.65–2.81x -> 2.88–3.08x`.
+- `drc-wasm` (`wasm-opt version_133`, `web/wasm-sizes.md`): `735,262 -> 736,645 B`
+  raw, `263,986 -> 264,428 B` gzip (`+442 B`).
+
+Rejected alternative:
+- Full-node branchy early exit over all points (`if p[i] < split[i]` per point):
+  `volume pos+rgb @0` reached `14.54 ms`, but broke auto-vectorization and
+  branch prediction on ordered `surface` clouds (`surface pos+rgb @0` regressed
+  `+16%`, `17.73 -> 20.56 ms`).
+
+Verdict: **landed**.

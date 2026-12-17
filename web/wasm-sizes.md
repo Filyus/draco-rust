@@ -8,13 +8,13 @@ A row whose profile ends in `glue` is the module's JavaScript glue as shipped, m
 
 | module | profile | raw | gzip |
 | --- | --- | ---: | ---: |
-| drc-wasm | release | 735262 | 263986 |
+| drc-wasm | release | 736645 | 264428 |
 | drc-wasm | release glue | 9932 | 3257 |
 | fbx-wasm | release | 593327 | 243077 |
 | fbx-wasm | release glue | 8990 | 3047 |
 | gltf-wasm | accessors,draco-encode,point-cloud-decode,raw-resources,strict-validation | 687053 | 261243 |
 | gltf-wasm | accessors,draco-encode,point-cloud-decode,raw-resources,strict-validation glue | 21658 | 4320 |
-| gltf-wasm | release | 404317 | 163963 |
+| gltf-wasm | release | 404317 | 163959 |
 | gltf-wasm | release glue | 18107 | 4270 |
 | ktx2-wasm | release | 405633 | 184565 |
 | ktx2-wasm | release glue | 7087 | 2340 |

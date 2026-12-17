@@ -723,7 +723,6 @@ impl DynamicIntegerPointsKdTreeEncoder {
         let size = (end - begin) as u32;
         let mut rem = [0u32; DIM];
         let mut split = [0u32; DIM];
-        let mut is_const = [false; DIM];
         let mut any_remaining = false;
         let mut first_const: Option<usize> = None;
 
@@ -733,29 +732,55 @@ impl DynamicIntegerPointsKdTreeEncoder {
             if r > 0 {
                 any_remaining = true;
                 let bit = 1u32 << (r - 1);
-                let cb = bit_is_constant(
-                    self.all_fit_in_bit_length,
-                    self.axis_or[i],
-                    self.axis_and[i],
-                    bit,
-                );
-                is_const[i] = cb;
-                if cb && first_const.is_none() {
+                if first_const.is_none()
+                    && bit_is_constant(
+                        self.all_fit_in_bit_length,
+                        self.axis_or[i],
+                        self.axis_and[i],
+                        bit,
+                    )
+                {
                     first_const = Some(i);
                 }
                 split[i] = old_base[i] + bit;
             }
         }
 
-        if !any_remaining || first_const == Some(0) {
+        if !any_remaining || first_const == Some(0) || begin == end {
             return 0;
         }
 
         let pts = &points.as_slice().as_chunks::<DIM>().0[begin..end];
-        let counts = if first_const == Some(1) {
-            if rem[0] == 0 {
-                return 1;
+        if let Some(fc) = first_const {
+            let mut active_mask = 0u32;
+            for i in 0..fc {
+                if rem[i] != 0 {
+                    active_mask |= 1u32 << i;
+                }
             }
+            if active_mask == 0 {
+                return fc as u32;
+            }
+            let n = pts.len();
+            if n >= 8 {
+                let mut seen_lt = 0u32;
+                let mut seen_ge = 0u32;
+                for idx in [0, 1, n / 4, n / 2 - 1, n / 2, (3 * n) / 4, n - 2, n - 1] {
+                    let p = &pts[idx];
+                    for i in 0..fc {
+                        let bit = 1u32 << i;
+                        let is_lt = p[i] < split[i];
+                        seen_lt |= if is_lt { bit } else { 0 };
+                        seen_ge |= if is_lt { 0 } else { bit };
+                    }
+                }
+                if (seen_lt & seen_ge & active_mask) == active_mask {
+                    return fc as u32;
+                }
+            }
+        }
+
+        let counts = if first_const == Some(1) {
             let s0 = split[0];
             let mut c0 = 0u32;
             for p in pts {
@@ -773,7 +798,7 @@ impl DynamicIntegerPointsKdTreeEncoder {
         let mut best_axis = 0u32;
         for i in 0..limit {
             if rem[i] != 0 {
-                let dev = if is_const[i] {
+                let dev = if first_const == Some(i) {
                     size
                 } else {
                     let cnt = counts[i];
@@ -2074,6 +2099,60 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+
+        // Exercise `first_const >= 2` with a locally-constant earlier axis and a
+        // probe miss (a single differing point off the 8 sampled indices).
+        for dim in [4usize, 6, 8] {
+            let mut pts = PointDVector::new(96, dim);
+            for (idx, v) in pts.as_mut_slice().iter_mut().enumerate() {
+                let comp = idx % dim;
+                let p = idx / dim;
+                *v = if comp == 3 {
+                    0x80 | (next() & 0x7F)
+                } else if comp == 1 {
+                    if p < 8 || p >= 72 {
+                        0x80
+                    } else {
+                        0x10
+                    }
+                } else {
+                    next()
+                };
+            }
+            let base = vec![0u32; dim];
+            let levels = vec![0u32; dim];
+
+            // Subrange 8..72 has comp 1 locally constant (< 0x80), so best_axis is 1.
+            let mut enc = DynamicIntegerPointsKdTreeEncoder::new(6, dim as u32);
+            enc.bit_length = 8;
+            enc.compute_axis_masks(&pts, 8);
+            enc.axis_encoder.start_encoding();
+            let got_local = enc.get_and_encode_axis(&pts, 8, 72, &base, &levels, 0);
+            let want_local = reference_best_axis(&pts, 8, 72, &base, &levels, 8);
+            assert_eq!(got_local, 1);
+            assert_eq!(want_local, 1);
+            if let Some(fixed) = with_fixed_dim!(
+                dim,
+                |D| Some(enc.best_axis_fixed::<D>(&pts, 8, 72, &base, &levels)),
+                _ => None,
+            ) {
+                assert_eq!(fixed, want_local);
+            }
+
+            // Put a single differing point on comp 1 at p = 13 (missed by the 8-point probe).
+            pts.as_mut_slice()[13 * dim + 1] = 0x80;
+            let got_miss = enc.get_and_encode_axis(&pts, 8, 72, &base, &levels, 0);
+            let want_miss = reference_best_axis(&pts, 8, 72, &base, &levels, 8);
+            assert_eq!(got_miss, 3);
+            assert_eq!(want_miss, 3);
+            if let Some(fixed) = with_fixed_dim!(
+                dim,
+                |D| Some(enc.best_axis_fixed::<D>(&pts, 8, 72, &base, &levels)),
+                _ => None,
+            ) {
+                assert_eq!(fixed, want_miss);
             }
         }
     }
