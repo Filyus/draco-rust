@@ -113,15 +113,6 @@ impl DirectBitDecoder {
     /// Reads `count` leaf points of `DIM` rotated bit fields (total width
     /// `1..=32`) using precomputed `(shift, mask)` tables and a local bit
     /// cursor, ORing each component with `base` and appending to `out`.
-    ///
-    /// `total_bits` must equal `nbits.iter().sum::<u32>()`. Callers
-    /// (`DynamicIntegerPointsKdTreeDecoder::decode_leaf_fixed`) compute each
-    /// `nbits[j] = bit_length - levels[j]` with `bit_length <= 32` and sum them
-    /// before taking this path only when `total_bits <= 32`, which guarantees
-    /// every `nbits[j] <= 32` without per-field runtime checks.
-    ///
-    /// Returns `false` when the stream runs out mid-leaf. The points read
-    /// before that stay in `out`, and the cursor stays after them.
     #[inline]
     pub(crate) fn decode_leaf_rotated_32<const DIM: usize>(
         &mut self,
@@ -135,6 +126,42 @@ impl DirectBitDecoder {
         if total_bits == 0 || total_bits > 32 || start_axis >= DIM {
             return false;
         }
+        self.decode_leaf_rotated_with::<DIM, false>(count, start_axis, nbits, total_bits, base, out)
+    }
+
+    /// Reads `count` leaf points of `DIM` rotated bit fields (total width
+    /// `33..=64`) using precomputed `(shift, mask)` tables and a local bit
+    /// cursor, ORing each component with `base` and appending to `out`.
+    #[inline]
+    pub(crate) fn decode_leaf_rotated_64<const DIM: usize>(
+        &mut self,
+        count: u32,
+        start_axis: usize,
+        nbits: &[u32; DIM],
+        total_bits: u32,
+        base: &[u32; DIM],
+        out: &mut Vec<u32>,
+    ) -> bool {
+        if total_bits <= 32
+            || total_bits > 64
+            || start_axis >= DIM
+            || nbits.iter().any(|&nb| nb > 32)
+        {
+            return false;
+        }
+        self.decode_leaf_rotated_with::<DIM, true>(count, start_axis, nbits, total_bits, base, out)
+    }
+
+    #[inline(always)]
+    fn decode_leaf_rotated_with<const DIM: usize, const WIDE: bool>(
+        &mut self,
+        count: u32,
+        start_axis: usize,
+        nbits: &[u32; DIM],
+        total_bits: u32,
+        base: &[u32; DIM],
+        out: &mut Vec<u32>,
+    ) -> bool {
         debug_assert_eq!(nbits.iter().sum::<u32>(), total_bits);
 
         let mut shifts = [0u32; DIM];
@@ -143,8 +170,8 @@ impl DirectBitDecoder {
         let mut j = start_axis;
         for _ in 0..DIM {
             let nb = nbits[j];
-            // `sum(nbits) == total_bits <= 32`, so `top` stays in `32..=64`:
-            // when `nb > 0`, `top` is in `32..=63` (`top & 63 == top`); when
+            // `sum(nbits) == total_bits <= 64`, so `top` stays in `0..=64`:
+            // when `nb > 0`, `top` is in `0..=63` (`top & 63 == top`); when
             // `nb == 0`, `masks[j] == 0` and `top & 63` keeps the shift < 64.
             top -= nb;
             shifts[j] = top & 63;
@@ -156,23 +183,40 @@ impl DirectBitDecoder {
         let mut pos = self.pos;
         let mut used = self.num_used_bits;
         for _ in 0..count {
-            let acc = match bits.get(pos..) {
-                Some([word_l, word_r, ..]) => {
-                    ((u64::from(*word_l) << 32) | u64::from(*word_r)) << used
-                }
-                Some([word]) => {
-                    if total_bits > 32 - used {
+            let acc = if !WIDE {
+                match bits.get(pos..) {
+                    Some([word_l, word_r, ..]) => {
+                        ((u64::from(*word_l) << 32) | u64::from(*word_r)) << used
+                    }
+                    Some([word]) => {
+                        if total_bits > 32 - used {
+                            self.pos = pos;
+                            self.num_used_bits = used;
+                            return false;
+                        }
+                        u64::from(*word) << (32 + used)
+                    }
+                    _ => {
                         self.pos = pos;
                         self.num_used_bits = used;
                         return false;
                     }
-                    u64::from(*word) << (32 + used)
                 }
-                _ => {
+            } else if used + total_bits <= 64 {
+                let Some([w0, w1, ..]) = bits.get(pos..) else {
                     self.pos = pos;
                     self.num_used_bits = used;
                     return false;
-                }
+                };
+                ((u64::from(*w0) << 32) | u64::from(*w1)) << used
+            } else {
+                let Some([w0, w1, w2, ..]) = bits.get(pos..) else {
+                    self.pos = pos;
+                    self.num_used_bits = used;
+                    return false;
+                };
+                (((u64::from(*w0) << 32) | u64::from(*w1)) << used)
+                    | (u64::from(*w2) >> (32 - used))
             };
             let next_used = used + total_bits;
             pos += (next_used >> 5) as usize;
@@ -503,5 +547,58 @@ mod tests {
         assert!(dec32.decode_least_significant_bits32(16, &mut tail));
         assert_eq!(tail, 0xBABE);
         assert_eq!((dec32.pos, dec32.num_used_bits), (3, 0));
+    }
+
+    #[test]
+    fn decode_leaf_rotated_64_handles_boundaries_and_truncation() {
+        let mut dec = DirectBitDecoder::new();
+        let mut out = Vec::new();
+        let zero6 = [0u32; 6];
+        let zero3 = [0u32; 3];
+
+        // Validation guards.
+        assert!(!dec.decode_leaf_rotated_64(1, 0, &[16, 16, 0], 32, &zero3, &mut out));
+        assert!(!dec.decode_leaf_rotated_64(1, 0, &[32, 32, 1], 65, &zero3, &mut out));
+        assert!(!dec.decode_leaf_rotated_64(1, 3, &[16, 16, 16], 48, &zero3, &mut out));
+        assert!(!dec.decode_leaf_rotated_64(1, 0, &[33, 1, 0], 34, &zero3, &mut out));
+
+        // Two-word exact boundary (total_bits = 64, used = 0, base ORing, rotated start_axis).
+        dec.bits.extend_from_slice(&[0x1234_5678, 0x9ABC_DEF0]);
+        assert!(dec.decode_leaf_rotated_64(
+            1,
+            1,
+            &[32, 8, 24],
+            64,
+            &[0x8000_0000, 0x100, 0],
+            &mut out
+        ));
+        assert_eq!(out, [0x8000_0000 | 0x9ABC_DEF0, 0x100 | 0x12, 0x34_5678]);
+        assert_eq!((dec.pos, dec.num_used_bits), (2, 0));
+
+        // Truncated second point preserves cursor after first point.
+        let mut dec_trunc = DirectBitDecoder::new();
+        dec_trunc
+            .bits
+            .extend_from_slice(&[0xAAAA_BBBB, 0xCCCC_0000]);
+        out.clear();
+        assert!(!dec_trunc.decode_leaf_rotated_64(2, 0, &[8, 8, 8, 8, 8, 8], 48, &zero6, &mut out));
+        assert_eq!(out, [0xAA, 0xAA, 0xBB, 0xBB, 0xCC, 0xCC]);
+        assert_eq!((dec_trunc.pos, dec_trunc.num_used_bits), (1, 16));
+
+        // Three-word span (used = 16, total_bits = 52 -> used + total_bits = 68 > 64).
+        let mut dec3 = DirectBitDecoder::new();
+        dec3.bits
+            .extend_from_slice(&[0xF00D_1234, 0x5678_9ABC, 0xDEF1_2345]);
+        let mut prefix = 0u32;
+        assert!(dec3.decode_least_significant_bits32(16, &mut prefix));
+        assert_eq!(prefix, 0xF00D);
+        out.clear();
+        assert!(dec3.decode_leaf_rotated_64(1, 0, &[12, 20, 20], 52, &zero3, &mut out));
+        assert_eq!(out, [0x123, 0x45678, 0x9ABCD]);
+        assert_eq!((dec3.pos, dec3.num_used_bits), (2, 4));
+        let mut tail = 0u32;
+        assert!(dec3.decode_least_significant_bits32(28, &mut tail));
+        assert_eq!(tail, 0xEF1_2345);
+        assert_eq!((dec3.pos, dec3.num_used_bits), (3, 0));
     }
 }

@@ -917,21 +917,26 @@ impl DynamicIntegerPointsKdTreeEncoder {
         let (nbits, total_bits) = leaf_widths(self.bit_length, levels);
         debug_assert!(total_bits > 0);
         let pts = &points.as_slice().as_chunks::<DIM>().0[begin..end];
-        if total_bits <= 32 {
-            for pt in pts {
-                let mut acc = 0u64;
-                let mut j = axis_start;
-                for _ in 0..DIM {
-                    let nb = nbits[j];
-                    if nb != 0 {
-                        let mask = u32::MAX >> (32 - nb);
+        if total_bits <= 64 {
+            self.remaining_bits_encoder.batch(|b| {
+                for pt in pts {
+                    let mut acc = 0u64;
+                    let mut j = axis_start;
+                    for _ in 0..DIM {
+                        let nb = nbits[j];
+                        let mask = ((1u64 << nb) - 1) as u32;
                         acc = (acc << nb) | u64::from(pt[j] & mask);
+                        j = next_axis::<DIM>(j);
                     }
-                    j = next_axis::<DIM>(j);
+                    if total_bits <= 32 {
+                        b.encode_bits(total_bits, acc as u32);
+                    } else {
+                        let low_bits = total_bits - 32;
+                        b.encode_bits(32, (acc >> low_bits) as u32);
+                        b.encode_bits(low_bits, acc as u32);
+                    }
                 }
-                self.remaining_bits_encoder
-                    .encode_bits_valid_width(total_bits, acc as u32);
-            }
+            });
             return;
         }
         self.remaining_bits_encoder.batch(|b| {
@@ -1440,6 +1445,20 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
         debug_assert!(total_bits > 0);
         if total_bits <= 32 {
             if !self.remaining_bits_decoder.decode_leaf_rotated_32(
+                num_remaining_points,
+                axis,
+                &nbits,
+                total_bits,
+                base,
+                out,
+            ) {
+                return false;
+            }
+            self.num_decoded_points += num_remaining_points;
+            return true;
+        }
+        if total_bits <= 64 {
+            if !self.remaining_bits_decoder.decode_leaf_rotated_64(
                 num_remaining_points,
                 axis,
                 &nbits,
