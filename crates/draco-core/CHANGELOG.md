@@ -26,7 +26,8 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and batched leaf bit coding, preserving byte-identical bitstreams.
 - **Faster KD-tree point-cloud decoding.** The decoder specializes tree
   traversal and leaf unpacking for `dim = 3..=8` (`3..=6` on wasm32),
-  bulk-loads bit streams from 64-bit windows, reads each leaf's points through
+  bulk-loads bit streams from 64-bit windows (and batches `DirectBitDecoder`
+  state in locals across multi-word leaves), reads each leaf's points through
   shift and mask tables computed once per leaf, unpacks single-component
   integer attributes without a copy call per value, and dequantizes `Float32`
   attributes directly from decoded integer columns into deferred output buffers.

@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-150 rounds: 104 landed, 19 diagnostic, 15 null, 8 retracted, 4 rejected.
+151 rounds: 105 landed, 19 diagnostic, 15 null, 8 retracted, 4 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -190,6 +190,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [KD-Tree Specialization Alternatives (SoA, Generic Walk, Dropping Const Axis)](#kd-tree-specialization-alternatives-soa-generic-walk-dropping-const-axis) | landed | `dropping const AXIS in partition_fixed: cl=6 -4.1..-5.8% across dims 3-8, structured dim=8 -4.7%, drc-wasm -3.3 KB gzip; SoA +12..25% slower; GenericOpt +26..48% cl=6 / +10% cl=5 / +0.3..12% dec (-11.7 KB gzip)` |
 | [KD-Tree Medium Block Partition (32–127) And Leaf Bit-Encoder Batching](#kd-tree-medium-block-partition-32127-and-leaf-bit-encoder-batching) | landed | `raw 200k random -5.9..-9.8% (structured -0.4..-1.1%), point_cloud_matrix 24/24 kd-tree cells faster (2.44/2.29/2.31x -> 2.51/2.40/2.38x vs C++ 1.5.9); drc-wasm +1.9 KB gzip (wasm-opt); BLOCK=64 and WalkSlice rejected` |
 | [KD-Tree Small-Node U32 Bitmask Partition (12–31)](#kd-tree-small-node-u32-bitmask-partition-1231) | landed | `raw 200k random -3.7..-5.5% encode (structured -0.03..-0.05%), point_cloud_matrix kd-tree @0/5/8 75.7/64.3/63.7 -> 73.8/62.2/61.8 us/1k (2.58x/2.47x/2.45x vs C++ 1.5.9); drc-wasm +966 B gzip; ungated U32Mask, U32Gated8, U64Mask32, CountSplits2x rejected` |
+| [Batched DirectBitDecoder Leaf Reads (total_bits > 32)](#batched-directbitdecoder-leaf-reads-total_bits--32) | landed | `raw 200k random dim=4..8 decode -3.2..-6.7%, point_cloud_matrix 200k pos+rgb (dim=6) decode 2-4% faster (6.47-8.88 ms vs 6.65-9.08 ms); drc-wasm -85 B gzip` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8550,5 +8551,28 @@ Rejected probes:
   `partition_fixed_medium`.
 - `CountSplits2x` (2x unrolled `count_splits_fixed`): regressed `dim=6` by
   `+5.09%` and `structured dim=8` by `+2.63%`.
+
+Verdict: **landed**.
+
+## Batched DirectBitDecoder Leaf Reads (total_bits > 32)
+
+2026-12-17. Measured on top of `25cd7b8f` (Windows, release `lto = "fat"`,
+`codegen-units = 1`, `unsafe_code = "forbid"` in `draco-core`, pinned to CPU
+core 0, release harnesses, decoded outputs identical).
+
+Added `DirectBitDecoder::batch_read` (`DirectBitReadBatch`) and switched the
+`total_bits > 32` loop in `decode_leaf_fixed` to read component bitfields
+while keeping the slice pointer, word index (`pos`), and bit offset (`used`)
+in local registers instead of reloading `self` per component. Leaves with
+`total_bits <= 32` continue to take `decode_leaf_rotated_32`.
+
+- Isolated raw 200k 14-bit trees: `-3.2..-6.7%` decode across `dim = 4..8`.
+- `point_cloud_matrix` against stock C++ Draco 1.5.9 (CPU 0, 32/32 cells
+  identical; 200k `pos+rgb` `dim = 6` hits `total_bits > 32` leaves while 3D
+  `position` uses `decode_leaf_rotated_32`):
+  - `surface pos+rgb 200k` `@0/5/8`: `8.31/9.08/9.03 -> 8.13/8.88/8.65 ms`
+  - `volume pos+rgb 200k` `@0/5/8`: `6.65/7.49/7.43 -> 6.47/7.32/7.12 ms`
+- `drc-wasm` (`wasm-opt version_133`, `web/wasm-sizes.md`): `733,642 -> 733,460 B`
+  raw, `263,489 -> 263,404 B` gzip (`-85 B`).
 
 Verdict: **landed**.
