@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-152 rounds: 106 landed, 19 diagnostic, 15 null, 8 retracted, 4 rejected.
+153 rounds: 106 landed, 19 diagnostic, 15 null, 8 retracted, 5 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -192,6 +192,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [KD-Tree Small-Node U32 Bitmask Partition (12–31)](#kd-tree-small-node-u32-bitmask-partition-1231) | landed | `raw 200k random -3.7..-5.5% encode (structured -0.03..-0.05%), point_cloud_matrix kd-tree @0/5/8 75.7/64.3/63.7 -> 73.8/62.2/61.8 us/1k (2.58x/2.47x/2.45x vs C++ 1.5.9); drc-wasm +966 B gzip; ungated U32Mask, U32Gated8, U64Mask32, CountSplits2x rejected` |
 | [Batched DirectBitDecoder Leaf Reads (total_bits > 32)](#batched-directbitdecoder-leaf-reads-total_bits--32) | landed | `raw 200k random dim=4..8 decode -3.2..-6.7%, point_cloud_matrix 200k pos+rgb (dim=6) decode 2-4% faster (6.47-8.88 ms vs 6.65-9.08 ms); drc-wasm -85 B gzip` |
 | [Inline Folded Number Coding In KD-Tree Internal Walks](#inline-folded-number-coding-in-kd-tree-internal-walks) | landed | `raw 200k -1.0..-2.6% encode (structured -1.6..-3.1%), -2.6..-9.5% decode combined with batch_read; point_cloud_matrix kd-tree @0/5/8 decode 25.7/26.7/25.8 -> 24.0/24.5/25.5 us/1k (2.43x/2.65x/2.31x vs C++ 1.5.9); drc-wasm +582 B gzip; shallowest_axis_fixed null (-0.01..-0.59%)` |
+| [One Window Helper For DirectBitDecoder Reads](#one-window-helper-for-directbitdecoder-reads) | rejected | `shared window_64 for peek_window_64 / decode_leaf_rotated_32 / DirectBitReadBatch::read_bits: decode +0.5..+1.3% instructions, +0.5..+2.3% cycles at dim 3/4/6 (dim 8 -3.3..-4.3% at +0.1% instructions); probe/direct-bit-window-helper` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8606,3 +8607,61 @@ Null probe:
   `-0.01..-0.59%`, within run noise; left out.
 
 Verdict: **landed**.
+
+### Follow-up: per-commit cells under `perf stat` (rounds 150-152)
+
+Re-measured on WSL (`perf stat`, `taskset -c 2`, 200k random 14-bit points,
+four builds `c580a2de` / `25cd7b8f` / `b6c4e1c7` / `fecdfc7e` in four rotated
+orders; encode streams FNV-identical across all four). Median of 4 rounds,
+cycles, with instructions after the slash; each commit is the control for the
+other two, since the partition is encode-only and the leaf batch decode-only:
+
+| Cell | `25cd7b8f` small partition | `b6c4e1c7` leaf batch | `fecdfc7e` inline Folded | All three |
+| --- | ---: | ---: | ---: | ---: |
+| enc dim 3 cl 6 | `-3.3%` / `+1.8%` | `-1.3%` / `0.0%` | `-0.5%` / `-2.8%` | `-5.1%` |
+| enc dim 8 cl 6 | `-3.9%` / `+1.5%` | `-1.0%` / `0.0%` | `-0.2%` / `-1.2%` | `-5.0%` |
+| dec dim 3 cl 6 | `-1.1%` / `+0.2%` | **`+1.4%`** / `+0.1%` | `-6.1%` / `-6.1%` | `-5.7%` |
+| dec dim 4 cl 6 | `-0.5%` / `+0.3%` | `-3.2%` / `-5.3%` | `-2.8%` / `-4.6%` | `-6.4%` |
+| dec dim 6 cl 6 | `-1.0%` / `+0.2%` | `-1.4%` / `-6.3%` | `-3.7%` / `-3.9%` | `-6.1%` |
+| dec dim 8 cl 6 | `+0.5%` / `+0.1%` | `-5.2%` / `-6.6%` | **`+3.1%`** / `-2.6%` | `-1.8%` |
+
+Two cells lose cycles while their instruction count falls or holds: the leaf
+batch on dim 3 decode (`+1.4..+1.9%`, where no leaf is wider than 32 bits and
+the batch path does not run) and the inline `Folded` path on dim 8 decode
+(`+2.8..+3.2%` across the rounds, at `-2.6%` instructions). Both have the shape
+of the code-placement effect in round 135's follow-up rather than added work,
+and each is outweighed by its neighbours in the combined column, so both
+commits stay. The encode gain of the inline `Folded` path measures smaller
+here than on Windows (`-0.2..-1.3%` against `-1.0..-2.6%`), and the
+`point_cloud_matrix` row above already shows `kd-tree @8` decode barely moving.
+
+## One Window Helper For DirectBitDecoder Reads
+
+2026-12-17. Measured on top of `fecdfc7e` (WSL, `perf stat`, `taskset -c 2`,
+200k random 14-bit points, base and candidate in alternating order over 4
+rounds, `draco-core` tests green on both).
+
+`DirectBitDecoder` loads a left-aligned `u64` window of the next bits in three
+places with the same `match` on the remaining words: `peek_window_64`,
+`decode_leaf_rotated_32` and `DirectBitReadBatch::read_bits` (round 151). The
+round tried one free `window_64(bits, pos, used, width) -> Option<u64>` for all
+of them.
+
+| Cell | A: all three share it | B: `rotated_32` keeps its own |
+| --- | ---: | ---: |
+| dec dim 3 cl 5 | `+0.5%` / `+1.2%` | `+1.3%` / `+1.2%` |
+| dec dim 3 cl 6 | `+1.4%` / `+0.9%` | `+2.3%` / `+0.9%` |
+| dec dim 4 cl 6 | `+1.0%` / `+0.5%` | `+1.5%` / `+0.5%` |
+| dec dim 6 cl 6 | `+1.7%` / `+1.3%` | `+0.5%` / `+1.3%` |
+| dec dim 8 cl 6 | `-3.3%` / `+0.1%` | `-4.3%` / `+0.1%` |
+| enc dim 3 cl 6 (control) | `0.0%` / `0.0%` | `+0.7%` / `0.0%` |
+| enc dim 8 cl 6 (control) | `-0.7%` / `0.0%` | `-0.1%` / `0.0%` |
+
+Cycles, then instructions, median of the 4 rounds. B costs what A costs, so the
+added instructions come from `read_bits` itself: returning the window through an
+`Option` compiles worse than its own `match` that returns `false` from inside
+the arm. The dim 8 drop moves cycles at flat instructions, the same placement
+effect as in round 152's follow-up, and is not a reason to take the helper.
+
+Verdict: **rejected**. The three loads stay written out. Both variants are on
+`probe/direct-bit-window-helper`.
