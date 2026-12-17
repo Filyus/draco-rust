@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-147 rounds: 101 landed, 19 diagnostic, 15 null, 8 retracted, 4 rejected.
+148 rounds: 102 landed, 19 diagnostic, 15 null, 8 retracted, 4 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -187,6 +187,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Two-Way Lockstep FoldedBit32Decoder](#two-way-lockstep-foldedbit32decoder) | rejected | `rgbd dec s5 +7.07% cyc (+12.97% brmiss), s0 +5.09% cyc (+9.33% brmiss); OoO already overlaps independent planes while odd-nbits/pair-loop branches hurt short KD-tree reads` |
 | [L1-Chunked Vectorized Corner-Table Check And Face Copy](#l1-chunked-vectorized-corner-table-check-and-face-copy) | landed | `bunny s7 -0.36% cyc (-0.54% ins, -15.2k L1 misses/dec), bunny s0 -0.73% cyc (-0.28% ins, -13.7k L1 misses/dec); 4/4 pairs negative, rgbd controls flat` |
 | [Branchless One-Byte Refill In Multi-Symbol rANS Runs](#branchless-one-byte-refill-in-multi-symbol-rans-runs) | landed | `bunny s7 -3.18% cyc / -3.29% Win (-36.01% brmiss), bunny s0 -0.68% cyc / -1.55% Win (-19.82% brmiss); 4-byte leading_zeros refill rejected (+0.15% / +2.34% cyc)` |
+| [KD-Tree Specialization Alternatives (SoA, Generic Walk, Dropping Const Axis)](#kd-tree-specialization-alternatives-soa-generic-walk-dropping-const-axis) | landed | `dropping const AXIS in partition_fixed: cl=6 -4.1..-5.8% across dims 3-8, structured dim=8 -4.7%, drc-wasm -3.3 KB gzip; SoA +12..25% slower; GenericOpt +26..48% cl=6 / +10% cl=5 / +0.3..12% dec (-11.7 KB gzip)` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8387,3 +8388,77 @@ on `l_base=16384, offset=1, state=16384`.
 Rejected 4-byte `leading_zeros` branch: `probe/rans-symbol-lz-refill`.
 
 Verdict: **landed**.
+
+## KD-Tree Specialization Alternatives (SoA, Generic Walk, Dropping Const Axis)
+
+2026-12-17. Measured on top of `4be7f534` (Windows, release `lto = "fat"`,
+`codegen-units = 1`, `unsafe_code = "forbid"` in `draco-core`, pinned to CPU
+core 0, 15 alternating rotated rounds per cell inside one process, streams
+byte-identical across all variants). Tested four alternatives to the
+`<DIM, AXIS>` specialization in `dynamic_integer_points_kd_tree.rs`:
+
+1. **SoA (`SoaNoTransp` / `Soa+Transp`):** single flat `dim * num_points`
+   buffer with contiguous per-axis planes, block bitmask `partition_soa` over
+   stride-1 `&[u32]`, plane-by-plane batched swaps (direct swap on `n <= 32`),
+   and `Frame8` (`[u32; 8]`) walk without `const DIM` or `const AXIS`.
+2. **Generic without `const` (`GenericOpt`):** AoS `PointDVector`, `Frame8`
+   stack (no `row` + `undo` log), block bitmask `partition_generic_large` and
+   `chunks_exact_mut(dim)` scalar partition, dynamic `best_axis`, and
+   `decode_leaf_rotated_32_dyn`.
+3. **Hybrid (`GenOpt+FixB` and `GenWalkFixP`):** `GenericOpt` keeping
+   `const DIM` only for `best_axis_fixed` (`GenOpt+FixB`) or only for
+   `partition_fixed` (`GenWalkFixP`).
+4. **Drop `const AXIS` only (`NoConstAxis`):** keep `const DIM` on walks,
+   `best_axis_fixed`, and `partition_fixed::<DIM>`, but pass `axis: usize` at
+   runtime instead of generating up to 8 `partition_fixed_axis::<DIM, AXIS>`
+   copies per dimension (33 instantiations total).
+
+Raw KD-tree, `200k` 14-bit points (random and low-transition structured),
+encode medians in ms (`%` vs `FixedFull` baseline):
+
+| Case (`200k`, 14b) | `FixedFull` | `GenericCur` | `GenericOpt` | `GenOpt+FixB` | `GenWalkFixP` | `SoaNoTransp` | `Soa+Transp` | `NoConstAxis` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `cl=6 dim=3` rand | `11.98` | `23.73` (`+98.0%`) | `16.07` (`+34.1%`) | `13.48` (`+12.5%`) | `15.13` (`+26.3%`) | `13.47` (`+12.4%`) | `14.17` (`+18.3%`) | **`11.31` (`-5.6%`)** |
+| `cl=6 dim=4` rand | `12.90` | `25.48` (`+97.6%`) | `18.87` (`+46.4%`) | `14.77` (`+14.6%`) | `18.15` (`+40.8%`) | `14.62` (`+13.4%`) | `15.45` (`+19.8%`) | **`12.36` (`-4.1%`)** |
+| `cl=6 dim=6` rand | `14.19` | `28.09` (`+98.0%`) | `21.02` (`+48.1%`) | `16.56` (`+16.7%`) | `19.88` (`+40.1%`) | `17.76` (`+25.2%`) | `18.93` (`+33.4%`) | **`13.58` (`-4.3%`)** |
+| `cl=6 dim=7` rand | `15.50` | `28.92` (`+86.5%`) | `20.98` (`+35.3%`) | `16.85` (`+8.7%`) | `20.37` (`+31.4%`) | `18.29` (`+18.0%`) | `19.64` (`+26.7%`) | **`14.61` (`-5.8%`)** |
+| `cl=6 dim=8` rand | `17.54` | `31.19` (`+77.8%`) | `22.13` (`+26.2%`) | `19.02` (`+8.4%`) | `21.25` (`+21.2%`) | `19.79` (`+12.8%`) | `21.55` (`+22.9%`) | **`16.61` (`-5.3%`)** |
+| `cl=5 dim=8` rand | `14.04` | `23.81` (`+69.6%`) | `15.47` (`+10.2%`) | `15.40` (`+9.7%`) | `14.35` (`+2.2%`) | `17.40` (`+24.0%`) | `19.12` (`+36.2%`) | **`13.64` (`-2.8%`)** |
+| `cl=6 dim=4` struct | `16.06` | `24.33` (`+51.5%`) | `27.43` (`+70.8%`) | `17.60` (`+9.6%`) | `27.13` (`+68.9%`) | `17.59` (`+9.5%`) | `18.61` (`+15.9%`) | `16.08` (`+0.1%`) |
+| `cl=6 dim=8` struct | `37.52` | `54.21` (`+44.5%`) | `51.52` (`+37.3%`) | `39.02` (`+4.0%`) | `49.91` (`+33.0%`) | `36.84` (`-1.8%`) | `38.53` (`+2.7%`) | **`35.76` (`-4.7%`)** |
+
+Decode medians (ms):
+
+| Case (`200k`, 14b) | `FixedFull` | `GenericCur` | `GenericOpt` |
+| --- | ---: | ---: | ---: |
+| `cl=6 dim=3` | `3.97` | `5.69` (`+43.4%`) | `4.45` (`+12.2%`) |
+| `cl=6 dim=4` | `4.47` | `6.24` (`+39.5%`) | `4.75` (`+6.3%`) |
+| `cl=6 dim=6` | `5.86` | `7.16` (`+22.1%`) | `6.32` (`+7.8%`) |
+| `cl=6 dim=7` | `6.32` | `7.64` (`+20.9%`) | `6.76` (`+6.9%`) |
+| `cl=6 dim=8` | `6.94` | `8.41` (`+21.2%`) | `7.40` (`+6.7%`) |
+| `cl=5 dim=8` | `6.50` | `7.62` (`+17.2%`) | `6.52` (`+0.3%`) |
+
+`drc_wasm.wasm` sizes (`wasm32-unknown-unknown --release`, pre-`wasm-opt`,
+`gzip -9`):
+- `FixedFull` `3..=6` (base): `1,061,938 B` raw / `318,580 B` gzip
+- `FixedFull` `3..=8`: `1,109,648 B` raw / `326,651 B` gzip (`+8,071 B` gzip)
+- `NoConstAxis` `3..=8`: `1,058,647 B` raw / `320,493 B` gzip (`+1,913 B` gzip vs base)
+- **`NoConstAxis` `3..=6` (kept on `wasm32`)**: **`1,036,678 B` raw (`-25,260 B`) / `315,274 B` gzip (`-3,306 B`)**
+- `GenericOpt` `<=8` (no `const`): `1,002,782 B` raw / `306,844 B` gzip (`-11,736 B` gzip)
+
+Conclusions:
+- **SoA loses to AoS** on `200k` trees even without transpose cost: >85% of
+  nodes are small (`3..15` points) and leaves, where AoS fits all components in
+  1–4 adjacent L1 cache lines while SoA scatters each swap and leaf across
+  `dim` `800 KB`-apart planes.
+- **`GenericOpt` closes most of the fallback gap** without any `const`
+  specialization (decode within `0.3–7.8%` for `dim=4..8`, `cl=5` encode
+  within `10.2%`), while `cl=6` `best_axis` (`count_splits_fixed`) and fixed
+  `[u32; DIM]` swaps still account for the remaining `~8–16%` encode gap.
+- **Dropping `const AXIS` (`NoConstAxis`) wins both speed and size:** with
+  `const DIM` already known, `p[axis]` is a single indexed load, and removing
+  the 33-way `<DIM, AXIS>` code explosion cuts I-cache pressure (`-4.1..-5.8%`
+  on `cl=6`, `-2.8%` on `cl=5 dim=8`, `-4.7%` on structured `dim=8`) and
+  shrinks `drc-wasm` by `3.3 KB` gzip.
+
+Verdict: **landed** (`NoConstAxis` kept; `SoA` and replacing `const DIM` with `GenericOpt` rejected).
