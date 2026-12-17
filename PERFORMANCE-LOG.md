@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-148 rounds: 102 landed, 19 diagnostic, 15 null, 8 retracted, 4 rejected.
+149 rounds: 103 landed, 19 diagnostic, 15 null, 8 retracted, 4 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -188,6 +188,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [L1-Chunked Vectorized Corner-Table Check And Face Copy](#l1-chunked-vectorized-corner-table-check-and-face-copy) | landed | `bunny s7 -0.36% cyc (-0.54% ins, -15.2k L1 misses/dec), bunny s0 -0.73% cyc (-0.28% ins, -13.7k L1 misses/dec); 4/4 pairs negative, rgbd controls flat` |
 | [Branchless One-Byte Refill In Multi-Symbol rANS Runs](#branchless-one-byte-refill-in-multi-symbol-rans-runs) | landed | `bunny s7 -3.18% cyc / -3.29% Win (-36.01% brmiss), bunny s0 -0.68% cyc / -1.55% Win (-19.82% brmiss); 4-byte leading_zeros refill rejected (+0.15% / +2.34% cyc)` |
 | [KD-Tree Specialization Alternatives (SoA, Generic Walk, Dropping Const Axis)](#kd-tree-specialization-alternatives-soa-generic-walk-dropping-const-axis) | landed | `dropping const AXIS in partition_fixed: cl=6 -4.1..-5.8% across dims 3-8, structured dim=8 -4.7%, drc-wasm -3.3 KB gzip; SoA +12..25% slower; GenericOpt +26..48% cl=6 / +10% cl=5 / +0.3..12% dec (-11.7 KB gzip)` |
+| [KD-Tree Medium Block Partition (32–127) And Leaf Bit-Encoder Batching](#kd-tree-medium-block-partition-32127-and-leaf-bit-encoder-batching) | landed | `raw 200k random -5.9..-9.8% (structured -0.4..-1.1%), point_cloud_matrix 24/24 kd-tree cells faster (2.44/2.29/2.31x -> 2.51/2.40/2.38x vs C++ 1.5.9); drc-wasm +1.9 KB gzip (wasm-opt); BLOCK=64 and WalkSlice rejected` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8462,3 +8463,57 @@ Conclusions:
   shrinks `drc-wasm` by `3.3 KB` gzip.
 
 Verdict: **landed** (`NoConstAxis` kept; `SoA` and replacing `const DIM` with `GenericOpt` rejected).
+
+## KD-Tree Medium Block Partition (32–127) And Leaf Bit-Encoder Batching
+
+2026-12-17. Measured on top of `c5559b12` / `1730c847` (Windows, release
+`lto = "fat"`, `codegen-units = 1`, `unsafe_code = "forbid"` in `draco-core`,
+pinned to CPU core 0, 15 alternating rotated rounds per cell, streams
+byte-identical). Two landed changes plus two rejected probes:
+
+1. **Medium-node `BLOCK = 16` bitmask partition (`32..127` points):**
+   `partition_fixed_medium` shares `partition_fixed_block<DIM, BLOCK, PROBE>`
+   with `partition_fixed_large` (`BLOCK = 32`, `PROBE = 8`), using `BLOCK = 16`
+   and a `4+4`-point transition probe (`MIN_MEDIUM_TRANSITIONS = 2` out of 6
+   adjacent pairs) so structured clouds stay on `partition_fixed_scalar` while
+   unpredictable `32..127` nodes avoid scalar branch misses. Earlier
+   `LARGE_NODE = 64` and `2-pass 16..127` rejections in round 134 rested on
+   Callgrind `Ir`; on CPU clocks, `BLOCK = 16` at `>= 32` beats both `>= 64`
+   (`-4.2..-7.4%` vs `-1.9..-2.7%`) and `>= 48`.
+2. **Leaf bit-encoder register batching (`DirectBitEncoder::batch`):** for
+   `total_bits > 32` in `encode_leaf_fixed`, keeps `local_bits` and
+   `num_local_bits` in locals across the leaf's 1–2 points instead of reloading
+   from `self` on every component (`-1.8..-2.9%` on `cl=6` `dim=4..8`, `-6.2%`
+   on `cl=5 dim=8`, neutral on `dim=3` where `total_bits <= 32`).
+
+Raw KD-tree, `200k` 14-bit points (before unifying `partition_fixed_block`):
+
+| Case (`200k`, 14b) | `c5559b12` | `LeafBatch` | `Leaf+Blk16@32p8` |
+| --- | ---: | ---: | ---: |
+| `cl=6 dim=3` rand | `11.55 ms` | `11.49 ms` (`-0.50%`) | **`10.84 ms` (`-6.12%`)** |
+| `cl=6 dim=4` rand | `12.43 ms` | `12.20 ms` (`-1.84%`) | **`11.53 ms` (`-7.27%`)** |
+| `cl=6 dim=6` rand | `13.77 ms` | `13.58 ms` (`-1.34%`) | **`12.91 ms` (`-6.21%`)** |
+| `cl=6 dim=8` rand | `16.99 ms` | `16.51 ms` (`-2.82%`) | **`15.85 ms` (`-6.70%`)** |
+| `cl=5 dim=3` rand | `10.43 ms` | `10.42 ms` (`-0.10%`) | **`9.82 ms` (`-5.86%`)** |
+| `cl=5 dim=8` rand | `13.89 ms` | `13.09 ms` (`-5.71%`) | **`12.52 ms` (`-9.80%`)** |
+| `cl=6 dim=4` struct | `15.48 ms` | `15.42 ms` (`-0.41%`) | **`15.42 ms` (`-0.44%`)** |
+| `cl=6 dim=8` struct | `36.14 ms` | `35.94 ms` (`-0.54%`) | **`35.74 ms` (`-1.10%`)** |
+
+`point_cloud_matrix` against stock C++ Draco 1.5.9 (final unified
+`partition_fixed_block` + `DirectBitEncoder::batch`, pinned CPU 0, 24/24
+kd-tree encode cells faster than `c5559b12`):
+- `kd-tree @0`: `77.7 -> 75.7 us/1k` (`2.44x -> 2.51x`)
+- `kd-tree @5`: `66.9 -> 64.3 us/1k` (`2.29x -> 2.40x`)
+- `kd-tree @8`: `65.8 -> 63.7 us/1k` (`2.31x -> 2.38x`)
+
+`drc-wasm` (`wasm-opt version_133`, `web/wasm-sizes.md`): `724,635 -> 730,318 B`
+raw, `260,596 -> 262,523 B` gzip (`+1,927 B`).
+
+Rejected probes:
+- `BLOCK = 64` (`u64` masks in `partition_fixed_large`): `+1.77..+2.84%` slower
+  across all random cases.
+- Hoisting `as_chunks_mut::<DIM>()` and `axis_or`/`axis_and` to locals in
+  `encode_walk_fixed` (`WalkSlice`): `-0.1..-0.9%` on `dim=4..8` but regressed
+  `dim=3` by `+2.31%` (`cl=6`) and `+2.90%` (`cl=5`) from register pressure.
+
+Verdict: **landed**.
