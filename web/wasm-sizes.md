@@ -8,19 +8,19 @@ A row whose profile ends in `glue` is the module's JavaScript glue as shipped, m
 
 | module | profile | raw | gzip |
 | --- | --- | ---: | ---: |
-| drc-wasm | release | 592860 | 206223 |
-| drc-wasm | release glue | 9744 | 3203 |
-| fbx-wasm | release | 545911 | 223436 |
+| drc-wasm | release | 724635 | 260596 |
+| drc-wasm | release glue | 9932 | 3257 |
+| fbx-wasm | release | 593327 | 243076 |
 | fbx-wasm | release glue | 8990 | 3047 |
 | gltf-wasm | accessors,draco-encode,point-cloud-decode,raw-resources,strict-validation | 687053 | 261243 |
 | gltf-wasm | accessors,draco-encode,point-cloud-decode,raw-resources,strict-validation glue | 21658 | 4320 |
-| gltf-wasm | release | 287035 | 114867 |
-| gltf-wasm | release glue | 15184 | 3665 |
-| ktx2-wasm | release | 379879 | 175036 |
+| gltf-wasm | release | 404317 | 163959 |
+| gltf-wasm | release glue | 18107 | 4270 |
+| ktx2-wasm | release | 405633 | 184565 |
 | ktx2-wasm | release glue | 7087 | 2340 |
-| obj-wasm | release | 59067 | 35763 |
+| obj-wasm | release | 76800 | 42594 |
 | obj-wasm | release glue | 7604 | 2764 |
-| ply-wasm | release | 176790 | 81044 |
+| ply-wasm | release | 204684 | 92628 |
 | ply-wasm | release glue | 8140 | 2870 |
-| stl-wasm | release | 72263 | 42546 |
+| stl-wasm | release | 91223 | 49133 |
 | stl-wasm | release glue | 7540 | 2724 |
