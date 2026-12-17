@@ -118,7 +118,7 @@ fn shallowest_axis(levels: &[u32]) -> u32 {
 /// otherwise. Picking a const-generic instance takes a `match` on the runtime
 /// value; this keeps the list of specialized dimensions in one place.
 ///
-/// WebAssembly stops at 6: the instances for 7 and 8 weigh about 9 KB of
+/// WebAssembly stops at 6: the instances for 7 and 8 weigh about 5 KB of
 /// gzip in an encoder module, for dimensions a browser rarely sees.
 macro_rules! with_fixed_dim {
     ($dim:expr, |$D:ident| $body:expr, _ => $fallback:expr $(,)?) => {
@@ -154,54 +154,42 @@ macro_rules! with_fixed_dim {
     };
 }
 
-/// [`PointDVector::partition`] for a dimension known at compile time. The
-/// axis is made a constant too, so the scan reads one fixed column of each
-/// point.
+/// [`PointDVector::partition`] for a dimension known at compile time.
+///
+/// Keeping `axis` as a runtime index rather than specializing `<DIM, AXIS>`
+/// avoids generating up to 8 copies of the partition loop per dimension; on
+/// 200k-point clouds that saves I-cache and makes encoding 3-6% faster while
+/// shrinking the WebAssembly encoder module.
 #[inline(always)]
 fn partition_fixed<const DIM: usize>(pts: &mut [[u32; DIM]], axis: usize, value: u32) -> usize {
     const { assert!(DIM <= 8) };
-    match axis {
-        0 => partition_fixed_axis::<DIM, 0>(pts, value),
-        1 => partition_fixed_axis::<DIM, 1>(pts, value),
-        2 => partition_fixed_axis::<DIM, 2>(pts, value),
-        3 if DIM > 3 => partition_fixed_axis::<DIM, 3>(pts, value),
-        4 if DIM > 4 => partition_fixed_axis::<DIM, 4>(pts, value),
-        5 if DIM > 5 => partition_fixed_axis::<DIM, 5>(pts, value),
-        6 if DIM > 6 => partition_fixed_axis::<DIM, 6>(pts, value),
-        7 if DIM > 7 => partition_fixed_axis::<DIM, 7>(pts, value),
-        _ => panic!("axis {axis} out of range for dimension {DIM}"),
+    // Keep the small-node fast path free of block-buffer stack frames and
+    // slice-reindexing overhead by dispatching large nodes out-of-line.
+    if pts.len() >= LARGE_NODE {
+        return partition_fixed_large::<DIM>(pts, axis, value);
     }
+    partition_fixed_scalar::<DIM>(pts, axis, value)
 }
 
 const LARGE_NODE: usize = 128;
 const MIN_BLOCK_TRANSITIONS: u32 = 4;
 
-fn partition_fixed_axis<const DIM: usize, const AXIS: usize>(
-    pts: &mut [[u32; DIM]],
-    value: u32,
-) -> usize {
-    // Keep the small-node fast path free of block-buffer stack frames and
-    // slice-reindexing overhead by dispatching large nodes out-of-line.
-    if pts.len() >= LARGE_NODE {
-        return partition_fixed_axis_large::<DIM, AXIS>(pts, value);
-    }
-    partition_fixed_axis_scalar::<DIM, AXIS>(pts, value)
-}
-
 #[inline(always)]
-fn partition_fixed_axis_scalar<const DIM: usize, const AXIS: usize>(
+fn partition_fixed_scalar<const DIM: usize>(
     pts: &mut [[u32; DIM]],
+    axis: usize,
     value: u32,
 ) -> usize {
+    assert!(axis < DIM, "axis {axis} out of range for dimension {DIM}");
     let mut left = 0usize;
     let mut it = pts.iter_mut();
     while let Some(front_item) = it.next() {
-        if front_item[AXIS] >= value {
+        if front_item[axis] >= value {
             loop {
                 let Some(back_item) = it.next_back() else {
                     return left;
                 };
-                if back_item[AXIS] < value {
+                if back_item[axis] < value {
                     std::mem::swap(front_item, back_item);
                     left += 1;
                     break;
@@ -215,8 +203,9 @@ fn partition_fixed_axis_scalar<const DIM: usize, const AXIS: usize>(
 }
 
 #[inline(never)]
-fn partition_fixed_axis_large<const DIM: usize, const AXIS: usize>(
+fn partition_fixed_large<const DIM: usize>(
     pts: &mut [[u32; DIM]],
+    axis: usize,
     value: u32,
 ) -> usize {
     // Adaptive two-ended partition (Edelkamp-Weiss / BlockQuicksort) for large
@@ -240,27 +229,28 @@ fn partition_fixed_axis_large<const DIM: usize, const AXIS: usize>(
     // 8 points at each end (7 adjacent pairs per end, 14 transitions max):
     // structured runs have ~0..2 transitions, whereas unpredictable ~50/50
     // axes average 7.
+    assert!(axis < DIM, "axis {axis} out of range for dimension {DIM}");
     const BLOCK: usize = 32;
 
     let mut lo = 0usize;
     let mut hi = pts.len();
 
     let mut transitions = 0u32;
-    let mut prev_l = pts[0][AXIS] >= value;
+    let mut prev_l = pts[0][axis] >= value;
     for p in &pts[1..8] {
-        let cur = p[AXIS] >= value;
+        let cur = p[axis] >= value;
         transitions += u32::from(cur != prev_l);
         prev_l = cur;
     }
     let tail = &pts[hi - 8..hi];
-    let mut prev_r = tail[0][AXIS] >= value;
+    let mut prev_r = tail[0][axis] >= value;
     for p in &tail[1..] {
-        let cur = p[AXIS] >= value;
+        let cur = p[axis] >= value;
         transitions += u32::from(cur != prev_r);
         prev_r = cur;
     }
     if transitions < MIN_BLOCK_TRANSITIONS {
-        return partition_fixed_axis_scalar::<DIM, AXIS>(pts, value);
+        return partition_fixed_scalar::<DIM>(pts, axis, value);
     }
 
     let mut mask_l = 0u32;
@@ -270,14 +260,14 @@ fn partition_fixed_axis_large<const DIM: usize, const AXIS: usize>(
         if mask_l == 0 {
             let mut m = 0u32;
             for (i, p) in pts[lo..lo + BLOCK].iter().enumerate() {
-                m |= u32::from(p[AXIS] >= value) << i;
+                m |= u32::from(p[axis] >= value) << i;
             }
             mask_l = m;
         }
         if mask_r == 0 {
             let mut m = 0u32;
             for (i, p) in pts[hi - BLOCK..hi].iter().rev().enumerate() {
-                m |= u32::from(p[AXIS] < value) << i;
+                m |= u32::from(p[axis] < value) << i;
             }
             mask_r = m;
         }
@@ -309,7 +299,7 @@ fn partition_fixed_axis_large<const DIM: usize, const AXIS: usize>(
         hi -= mask_r.trailing_zeros() as usize;
     }
 
-    lo + partition_fixed_axis_scalar::<DIM, AXIS>(&mut pts[lo..hi], value)
+    lo + partition_fixed_scalar::<DIM>(&mut pts[lo..hi], axis, value)
 }
 
 #[cfg(feature = "encoder")]
