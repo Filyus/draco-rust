@@ -20,14 +20,16 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Faster KD-tree point-cloud encoding.** Added constant-bit partition
   short-circuits, fixed-dimension (`dim = 3..=8`; `3..=6` on WebAssembly) tree
-  traversal, bitmask adaptive block partitioning of nodes from 12 points up
-  (single-`u32` mask for 12–31, 16/32-point blocks from 32 up), direct `Float32`
-  quantization and dense integer packing without intermediate portable buffers,
-  and batched leaf bit coding, preserving byte-identical bitstreams.
+  traversal with inlined folded internal-node number coding, bitmask adaptive
+  block partitioning of nodes from 12 points up (single-`u32` mask for 12–31,
+  16/32-point blocks from 32 up), direct `Float32` quantization and dense
+  integer packing without intermediate portable buffers, and batched leaf bit
+  coding, preserving byte-identical bitstreams.
 - **Faster KD-tree point-cloud decoding.** The decoder specializes tree
-  traversal and leaf unpacking for `dim = 3..=8` (`3..=6` on wasm32),
-  bulk-loads bit streams from 64-bit windows (and batches `DirectBitDecoder`
-  state in locals across multi-word leaves), reads each leaf's points through
+  traversal and leaf unpacking for `dim = 3..=8` (`3..=6` on wasm32), inlines
+  folded internal-node number decoding, bulk-loads bit streams from 64-bit
+  windows (and batches `DirectBitDecoder` state in locals across multi-word
+  leaves), reads each leaf's points through shift and mask tables computed once
   shift and mask tables computed once per leaf, unpacks single-component
   integer attributes without a copy call per value, and dequantizes `Float32`
   attributes directly from decoded integer columns into deferred output buffers.
