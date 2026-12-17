@@ -113,18 +113,18 @@ its measurement date and commit.
 
 Point clouds, from [`point_cloud_matrix`](#point-clouds-both-operations-one-process):
 eight generated clouds, 14-bit positions, `us` per 1,000 points, the median
-over the clouds. Measured 2026-12-17 at `4f9b9a8a`, pinned, against stock C++
+over the clouds. Measured 2026-12-17 at `8f64d8ab`, pinned, against stock C++
 Draco 1.5.9:
 
 | Coder | Encode C++ / Rust | Encode | Decode C++ / Rust | Decode |
 | --- | ---: | ---: | ---: | ---: |
-| sequential, speed 5 | `119.1` / `38.0` | `3.13x` | `53.0` / `17.2` | `3.08x` |
-| kd-tree, speed 0 | `189.7` / `77.7` | `2.44x` | `58.2` / `26.1` | `2.23x` |
-| kd-tree, speed 5 | `153.1` / `66.9` | `2.29x` | `61.6` / `26.3` | `2.34x` |
-| kd-tree, speed 8 | `151.9` / `65.8` | `2.31x` | `58.1` / `26.3` | `2.21x` |
+| sequential, speed 5 | `119.2` / `38.0` | `3.13x` | `52.7` / `17.2` | `3.07x` |
+| kd-tree, speed 0 | `190.3` / `75.7` | `2.51x` | `59.2` / `25.5` | `2.32x` |
+| kd-tree, speed 5 | `154.5` / `64.3` | `2.40x` | `62.4` / `26.4` | `2.36x` |
+| kd-tree, speed 8 | `151.6` / `63.7` | `2.38x` | `59.9` / `26.4` | `2.26x` |
 
 Every one of the 32 cells favors Rust and wrote the same bytes on both sides:
-`2.16x`-`2.57x` on kd-tree encode, `1.79x`-`2.89x` on kd-tree decode.
+`2.25x`-`2.72x` on kd-tree encode, `1.87x`-`3.00x` on kd-tree decode.
 
 ## Benchmarks
 
@@ -258,24 +258,24 @@ DRACO_CPP_BUILD_DIR=... DRACO_CPP_SOURCE_DIR=.../src cargo run --release \
 ```
 
 The arguments are rounds and iterations at 200,000 points; the smaller clouds
-take ten times the iterations. Measured 2026-12-17 at `4f9b9a8a`, Ryzen AI 7
+take ten times the iterations. Measured 2026-12-17 at `8f64d8ab`, Ryzen AI 7
 350, pinned to one core, C++ Draco 1.5.9, medians of nine rounds; C++ time over
 Rust time, encode / decode, every cell byte-identical:
 
 | cloud | points | sequential @5 | kd-tree @0 | kd-tree @5 | kd-tree @8 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| surface, position | 20,000 | `2.75x` / `4.12x` | `2.22x` / `2.57x` | `2.18x` / `2.86x` | `2.16x` / `2.52x` |
-| surface, position | 200,000 | `3.39x` / `3.37x` | `2.28x` / `2.11x` | `2.27x` / `2.29x` | `2.26x` / `2.10x` |
-| surface, pos+rgb | 20,000 | `3.33x` / `2.82x` | `2.55x` / `2.44x` | `2.22x` / `2.42x` | `2.28x` / `2.22x` |
-| surface, pos+rgb | 200,000 | `3.28x` / `2.49x` | `2.57x` / `1.90x` | `2.28x` / `1.92x` | `2.33x` / `1.82x` |
-| volume, position | 20,000 | `3.69x` / `4.65x` | `2.28x` / `2.69x` | `2.31x` / `2.89x` | `2.32x` / `2.74x` |
-| volume, position | 200,000 | `3.76x` / `3.34x` | `2.35x` / `2.06x` | `2.32x` / `2.12x` | `2.31x` / `1.95x` |
-| volume, pos+rgb | 20,000 | `3.65x` / `3.05x` | `2.59x` / `2.37x` | `2.31x` / `2.39x` | `2.35x` / `2.31x` |
-| volume, pos+rgb | 200,000 | `3.51x` / `2.60x` | `2.65x` / `1.88x` | `2.35x` / `1.82x` | `2.40x` / `1.79x` |
+| surface, position | 20,000 | `2.78x` / `4.05x` | `2.29x` / `2.53x` | `2.31x` / `2.87x` | `2.25x` / `2.63x` |
+| surface, position | 200,000 | `3.59x` / `3.30x` | `2.34x` / `2.12x` | `2.39x` / `2.32x` | `2.33x` / `2.12x` |
+| surface, pos+rgb | 20,000 | `3.33x` / `2.82x` | `2.61x` / `2.38x` | `2.30x` / `2.38x` | `2.32x` / `2.31x` |
+| surface, pos+rgb | 200,000 | `3.38x` / `2.49x` | `2.60x` / `1.99x` | `2.36x` / `1.97x` | `2.36x` / `1.87x` |
+| volume, position | 20,000 | `3.65x` / `4.61x` | `2.36x` / `2.78x` | `2.41x` / `3.00x` | `2.39x` / `2.82x` |
+| volume, position | 200,000 | `3.76x` / `3.44x` | `2.44x` / `2.08x` | `2.43x` / `2.25x` | `2.42x` / `2.11x` |
+| volume, pos+rgb | 20,000 | `3.58x` / `3.04x` | `2.68x` / `2.56x` | `2.42x` / `2.39x` | `2.44x` / `2.42x` |
+| volume, pos+rgb | 200,000 | `3.54x` / `2.62x` | `2.72x` / `1.91x` | `2.47x` / `1.93x` | `2.47x` / `1.87x` |
 
-At 200,000 points the kd-tree encodes POSITION alone in 11.2-14.9 ms on the Rust
-side and 25.9-33.9 ms on the C++ side; the sequential coder in 5.2-5.6 ms
-against 19.0-19.4 ms. The suite's report carries every cell in microseconds
+At 200,000 points the kd-tree encodes POSITION alone in 10.7-14.5 ms on the Rust
+side and 26.0-33.9 ms on the C++ side; the sequential coder in 5.2-5.3 ms
+against 19.1-19.4 ms. The suite's report carries every cell in microseconds
 with its range.
 
 ### Large Sequential Meshes, Varint Indices
