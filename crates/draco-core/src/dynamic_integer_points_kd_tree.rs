@@ -164,14 +164,19 @@ macro_rules! with_fixed_dim {
 fn partition_fixed<const DIM: usize>(pts: &mut [[u32; DIM]], axis: usize, value: u32) -> usize {
     const { assert!(DIM <= 8) };
     // Keep the small-node fast path free of block-buffer stack frames and
-    // slice-reindexing overhead by dispatching large nodes out-of-line.
+    // slice-reindexing overhead by dispatching medium/large nodes out-of-line.
     if pts.len() >= LARGE_NODE {
         return partition_fixed_large::<DIM>(pts, axis, value);
+    }
+    if pts.len() >= MEDIUM_NODE {
+        return partition_fixed_medium::<DIM>(pts, axis, value);
     }
     partition_fixed_scalar::<DIM>(pts, axis, value)
 }
 
+const MEDIUM_NODE: usize = 32;
 const LARGE_NODE: usize = 128;
+const MIN_MEDIUM_TRANSITIONS: u32 = 2;
 const MIN_BLOCK_TRANSITIONS: u32 = 4;
 
 #[inline(always)]
@@ -202,6 +207,93 @@ fn partition_fixed_scalar<const DIM: usize>(
     left
 }
 
+#[inline(always)]
+fn partition_fixed_block<const DIM: usize, const BLOCK: usize, const PROBE: usize>(
+    pts: &mut [[u32; DIM]],
+    axis: usize,
+    value: u32,
+    min_transitions: u32,
+) -> usize {
+    const { assert!(BLOCK == 16 || BLOCK == 32) };
+    assert!(axis < DIM, "axis {axis} out of range for dimension {DIM}");
+
+    let Some(head) = pts.first_chunk::<PROBE>() else {
+        return partition_fixed_scalar::<DIM>(pts, axis, value);
+    };
+    let Some(tail) = pts.last_chunk::<PROBE>() else {
+        return partition_fixed_scalar::<DIM>(pts, axis, value);
+    };
+
+    let mut transitions = 0u32;
+    let mut prev_l = head[0][axis] >= value;
+    for p in &head[1..] {
+        let cur = p[axis] >= value;
+        transitions += u32::from(cur != prev_l);
+        prev_l = cur;
+    }
+    let mut prev_r = tail[0][axis] >= value;
+    for p in &tail[1..] {
+        let cur = p[axis] >= value;
+        transitions += u32::from(cur != prev_r);
+        prev_r = cur;
+    }
+    if transitions < min_transitions {
+        return partition_fixed_scalar::<DIM>(pts, axis, value);
+    }
+
+    let mut lo = 0usize;
+    let mut hi = pts.len();
+    let mut mask_l = 0u32;
+    let mut mask_r = 0u32;
+
+    while hi - lo >= 2 * BLOCK {
+        let Some((left_block, rest)) = pts[lo..hi].split_first_chunk_mut::<BLOCK>() else {
+            break;
+        };
+        let Some(right_block) = rest.last_chunk_mut::<BLOCK>() else {
+            break;
+        };
+
+        if mask_l == 0 {
+            let mut m = 0u32;
+            for (i, p) in left_block.iter().enumerate() {
+                m |= u32::from(p[axis] >= value) << i;
+            }
+            mask_l = m;
+        }
+        if mask_r == 0 {
+            let mut m = 0u32;
+            for (i, p) in right_block.iter().rev().enumerate() {
+                m |= u32::from(p[axis] < value) << i;
+            }
+            mask_r = m;
+        }
+
+        while mask_l != 0 && mask_r != 0 {
+            let li = (mask_l.trailing_zeros() as usize) & (BLOCK - 1);
+            let ri = (BLOCK - 1) - ((mask_r.trailing_zeros() as usize) & (BLOCK - 1));
+            std::mem::swap(&mut left_block[li], &mut right_block[ri]);
+            mask_l &= mask_l - 1;
+            mask_r &= mask_r - 1;
+        }
+
+        if mask_l == 0 {
+            lo += BLOCK;
+        }
+        if mask_r == 0 {
+            hi -= BLOCK;
+        }
+    }
+
+    if mask_l != 0 {
+        lo += mask_l.trailing_zeros() as usize;
+    } else if mask_r != 0 {
+        hi -= mask_r.trailing_zeros() as usize;
+    }
+
+    lo + partition_fixed_scalar::<DIM>(&mut pts[lo..hi], axis, value)
+}
+
 #[inline(never)]
 fn partition_fixed_large<const DIM: usize>(
     pts: &mut [[u32; DIM]],
@@ -229,77 +321,18 @@ fn partition_fixed_large<const DIM: usize>(
     // 8 points at each end (7 adjacent pairs per end, 14 transitions max):
     // structured runs have ~0..2 transitions, whereas unpredictable ~50/50
     // axes average 7.
-    assert!(axis < DIM, "axis {axis} out of range for dimension {DIM}");
-    const BLOCK: usize = 32;
+    partition_fixed_block::<DIM, 32, 8>(pts, axis, value, MIN_BLOCK_TRANSITIONS)
+}
 
-    let mut lo = 0usize;
-    let mut hi = pts.len();
-
-    let mut transitions = 0u32;
-    let mut prev_l = pts[0][axis] >= value;
-    for p in &pts[1..8] {
-        let cur = p[axis] >= value;
-        transitions += u32::from(cur != prev_l);
-        prev_l = cur;
-    }
-    let tail = &pts[hi - 8..hi];
-    let mut prev_r = tail[0][axis] >= value;
-    for p in &tail[1..] {
-        let cur = p[axis] >= value;
-        transitions += u32::from(cur != prev_r);
-        prev_r = cur;
-    }
-    if transitions < MIN_BLOCK_TRANSITIONS {
-        return partition_fixed_scalar::<DIM>(pts, axis, value);
-    }
-
-    let mut mask_l = 0u32;
-    let mut mask_r = 0u32;
-
-    while hi - lo >= 2 * BLOCK {
-        if mask_l == 0 {
-            let mut m = 0u32;
-            for (i, p) in pts[lo..lo + BLOCK].iter().enumerate() {
-                m |= u32::from(p[axis] >= value) << i;
-            }
-            mask_l = m;
-        }
-        if mask_r == 0 {
-            let mut m = 0u32;
-            for (i, p) in pts[hi - BLOCK..hi].iter().rev().enumerate() {
-                m |= u32::from(p[axis] < value) << i;
-            }
-            mask_r = m;
-        }
-
-        if mask_l != 0 && mask_r != 0 {
-            let (left_block, rest) = pts[lo..hi].split_at_mut(BLOCK);
-            let right_start = rest.len() - BLOCK;
-            let right_block = &mut rest[right_start..];
-            while mask_l != 0 && mask_r != 0 {
-                let li = mask_l.trailing_zeros() as usize;
-                let ri = BLOCK - 1 - mask_r.trailing_zeros() as usize;
-                std::mem::swap(&mut left_block[li], &mut right_block[ri]);
-                mask_l &= mask_l - 1;
-                mask_r &= mask_r - 1;
-            }
-        }
-
-        if mask_l == 0 {
-            lo += BLOCK;
-        }
-        if mask_r == 0 {
-            hi -= BLOCK;
-        }
-    }
-
-    if mask_l != 0 {
-        lo += mask_l.trailing_zeros() as usize;
-    } else if mask_r != 0 {
-        hi -= mask_r.trailing_zeros() as usize;
-    }
-
-    lo + partition_fixed_scalar::<DIM>(&mut pts[lo..hi], axis, value)
+#[inline(never)]
+fn partition_fixed_medium<const DIM: usize>(
+    pts: &mut [[u32; DIM]],
+    axis: usize,
+    value: u32,
+) -> usize {
+    // 16-element block counterpart of `partition_fixed_large` for `32..127`-point
+    // nodes, gated by a 4+4-point end-transition probe (`6` adjacent pairs max).
+    partition_fixed_block::<DIM, 16, 4>(pts, axis, value, MIN_MEDIUM_TRANSITIONS)
 }
 
 #[cfg(feature = "encoder")]
@@ -821,17 +854,18 @@ impl DynamicIntegerPointsKdTreeEncoder {
             }
             return;
         }
-        for pt in pts {
-            let mut j = axis_start;
-            for _ in 0..DIM {
-                let nb = nbits[j];
-                if nb != 0 {
-                    self.remaining_bits_encoder
-                        .encode_bits_valid_width(nb, pt[j]);
+        self.remaining_bits_encoder.batch(|b| {
+            for pt in pts {
+                let mut j = axis_start;
+                for _ in 0..DIM {
+                    let nb = nbits[j];
+                    if nb != 0 {
+                        b.encode_bits(nb, pt[j]);
+                    }
+                    j = next_axis::<DIM>(j);
                 }
-                j = next_axis::<DIM>(j);
             }
-        }
+        });
     }
 
     fn encode_internal(&mut self, points: &mut PointDVector) {
@@ -1784,7 +1818,8 @@ mod tests {
 
         for dim in [3usize, 4, 5, 6, 7, 8] {
             for len in [
-                0usize, 1, 2, 3, 7, 16, 65, 127, 128, 129, 191, 192, 257, 512,
+                0usize, 1, 2, 3, 7, 16, 31, 32, 33, 47, 63, 64, 65, 127, 128, 129, 191, 192, 257,
+                512,
             ] {
                 let mut base = PointDVector::new(len, dim);
                 for v in base.as_mut_slice() {
@@ -1826,7 +1861,7 @@ mod tests {
         // and take the block path.
         let extremes = [0u32, 1, 0x7fff_ffff, 0x8000_0000, u32::MAX - 1, u32::MAX];
         for dim in [3usize, 4, 5, 6, 7, 8] {
-            for len in [128usize, 129, 257] {
+            for len in [32usize, 33, 64, 128, 129, 257] {
                 for pattern in 0..3 {
                     let mut base = PointDVector::new(len, dim);
                     for (i, v) in base.as_mut_slice().iter_mut().enumerate() {

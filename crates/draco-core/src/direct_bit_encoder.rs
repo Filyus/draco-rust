@@ -64,11 +64,43 @@ impl DirectBitEncoder {
         }
     }
 
+    #[inline(always)]
+    pub(crate) fn batch(&mut self, f: impl FnOnce(&mut DirectBitBatch<'_>)) {
+        let mut b = DirectBitBatch {
+            bits: &mut self.bits,
+            local_bits: self.local_bits,
+            num_local_bits: self.num_local_bits,
+        };
+        f(&mut b);
+        self.local_bits = b.local_bits;
+        self.num_local_bits = b.num_local_bits;
+    }
+
     pub fn end_encoding(&mut self, target_buffer: &mut EncoderBuffer) {
         self.bits.push((self.local_bits >> 32) as u32);
         let size_in_bytes = (self.bits.len() as u32) * 4;
         target_buffer.encode_u32(size_in_bytes);
         target_buffer.encode_u32_slice(&self.bits);
         self.clear();
+    }
+}
+
+pub(crate) struct DirectBitBatch<'a> {
+    bits: &'a mut Vec<u32>,
+    local_bits: u64,
+    num_local_bits: u32,
+}
+
+impl DirectBitBatch<'_> {
+    #[inline(always)]
+    pub(crate) fn encode_bits(&mut self, nbits: u32, value: u32) {
+        debug_assert!(nbits > 0 && nbits <= 32);
+        self.local_bits |= ((value as u64) << (64 - nbits)) >> self.num_local_bits;
+        self.num_local_bits += nbits;
+        if self.num_local_bits >= 32 {
+            self.bits.push((self.local_bits >> 32) as u32);
+            self.local_bits <<= 32;
+            self.num_local_bits -= 32;
+        }
     }
 }
