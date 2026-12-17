@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-149 rounds: 103 landed, 19 diagnostic, 15 null, 8 retracted, 4 rejected.
+150 rounds: 104 landed, 19 diagnostic, 15 null, 8 retracted, 4 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -189,6 +189,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Branchless One-Byte Refill In Multi-Symbol rANS Runs](#branchless-one-byte-refill-in-multi-symbol-rans-runs) | landed | `bunny s7 -3.18% cyc / -3.29% Win (-36.01% brmiss), bunny s0 -0.68% cyc / -1.55% Win (-19.82% brmiss); 4-byte leading_zeros refill rejected (+0.15% / +2.34% cyc)` |
 | [KD-Tree Specialization Alternatives (SoA, Generic Walk, Dropping Const Axis)](#kd-tree-specialization-alternatives-soa-generic-walk-dropping-const-axis) | landed | `dropping const AXIS in partition_fixed: cl=6 -4.1..-5.8% across dims 3-8, structured dim=8 -4.7%, drc-wasm -3.3 KB gzip; SoA +12..25% slower; GenericOpt +26..48% cl=6 / +10% cl=5 / +0.3..12% dec (-11.7 KB gzip)` |
 | [KD-Tree Medium Block Partition (32–127) And Leaf Bit-Encoder Batching](#kd-tree-medium-block-partition-32127-and-leaf-bit-encoder-batching) | landed | `raw 200k random -5.9..-9.8% (structured -0.4..-1.1%), point_cloud_matrix 24/24 kd-tree cells faster (2.44/2.29/2.31x -> 2.51/2.40/2.38x vs C++ 1.5.9); drc-wasm +1.9 KB gzip (wasm-opt); BLOCK=64 and WalkSlice rejected` |
+| [KD-Tree Small-Node U32 Bitmask Partition (12–31)](#kd-tree-small-node-u32-bitmask-partition-1231) | landed | `raw 200k random -3.7..-5.5% encode (structured -0.03..-0.05%), point_cloud_matrix kd-tree @0/5/8 75.7/64.3/63.7 -> 73.8/62.2/61.8 us/1k (2.58x/2.47x/2.45x vs C++ 1.5.9); drc-wasm +966 B gzip; ungated U32Mask, U32Gated8, U64Mask32, CountSplits2x rejected` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8515,5 +8516,39 @@ Rejected probes:
 - Hoisting `as_chunks_mut::<DIM>()` and `axis_or`/`axis_and` to locals in
   `encode_walk_fixed` (`WalkSlice`): `-0.1..-0.9%` on `dim=4..8` but regressed
   `dim=3` by `+2.31%` (`cl=6`) and `+2.90%` (`cl=5`) from register pressure.
+
+Verdict: **landed**.
+
+## KD-Tree Small-Node U32 Bitmask Partition (12–31)
+
+2026-12-17. Measured on top of `db2fd61f` / `bf9d0ecf` (Windows, release
+`lto = "fat"`, `codegen-units = 1`, `unsafe_code = "forbid"` in `draco-core`,
+pinned to CPU core 0, release harnesses, streams byte-identical).
+
+Added `partition_fixed_small` for `12..31`-point nodes (`SMALL_NODE = 12`):
+samples 6 increasing positions across the slice and falls back to
+`partition_fixed_scalar` when transitions `< 2` (`MIN_SMALL_TRANSITIONS = 2`),
+otherwise computes a single `u32` `ge_mask` across all `n < 32` points and
+executes exact misplaced-element swaps in place via `split_at_mut(k)`.
+
+- Isolated raw 200k 14-bit trees (`U32Gated12`, 15 rotated rounds): `-3.7..-5.5%`
+  encode on `random` clouds, `-0.03..-0.05%` (flat) on `structured` clouds.
+- `point_cloud_matrix` against stock C++ Draco 1.5.9 (CPU 0, 32/32 cells
+  byte-identical):
+  - `kd-tree @0`: `75.7 -> 73.8 us/1k` (`2.51x -> 2.58x`)
+  - `kd-tree @5`: `64.3 -> 62.2 us/1k` (`2.40x -> 2.47x`)
+  - `kd-tree @8`: `63.7 -> 61.8 us/1k` (`2.38x -> 2.45x`)
+- `drc-wasm` (`wasm-opt version_133`, `web/wasm-sizes.md`): `730,318 -> 733,642 B`
+  raw, `262,523 -> 263,489 B` gzip (`+966 B`).
+
+Rejected probes:
+- Ungated `U32Mask` (`8..31`, `12..31`, `16..31`) without transition probe:
+  regressed `structured` clouds by `+1.0..+3.1%`.
+- `U32Gated8` (`8..31` threshold): faster on `random` (`-4.8..-8.1%`) but
+  regressed `structured` by `+0.37..+0.99%`.
+- `U64Mask32` (`32..63` via single `u64` mask): slower than `BLOCK = 16`
+  `partition_fixed_medium`.
+- `CountSplits2x` (2x unrolled `count_splits_fixed`): regressed `dim=6` by
+  `+5.09%` and `structured dim=8` by `+2.63%`.
 
 Verdict: **landed**.
