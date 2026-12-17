@@ -2131,7 +2131,7 @@ mod tests {
                 *v = if comp == 3 {
                     0x80 | (next() & 0x7F)
                 } else if comp == 1 {
-                    if p < 8 || p >= 72 {
+                    if !(8..72).contains(&p) {
                         0x80
                     } else {
                         0x10

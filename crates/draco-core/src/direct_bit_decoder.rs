@@ -152,6 +152,18 @@ impl DirectBitDecoder {
         self.decode_leaf_rotated_with::<DIM, true>(count, start_axis, nbits, total_bits, base, out)
     }
 
+    /// The body of [`Self::decode_leaf_rotated_32`] (`WIDE = false`, one or two
+    /// words per point) and [`Self::decode_leaf_rotated_64`] (`WIDE = true`,
+    /// two or three).
+    ///
+    /// `total_bits` must equal `nbits.iter().sum::<u32>()`. Callers
+    /// (`DynamicIntegerPointsKdTreeDecoder::decode_leaf_fixed`) compute each
+    /// `nbits[j] = bit_length - levels[j]` with `bit_length <= 32` and sum
+    /// them, so no field is wider than 32 bits without a per-field check on
+    /// the 32-bit path; the 64-bit entry checks it, as its sum alone does not.
+    ///
+    /// Returns `false` when the stream runs out mid-leaf. The points read
+    /// before that stay in `out`, and the cursor stays after them.
     #[inline(always)]
     fn decode_leaf_rotated_with<const DIM: usize, const WIDE: bool>(
         &mut self,
