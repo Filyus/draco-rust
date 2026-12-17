@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-154 rounds: 107 landed, 19 diagnostic, 15 null, 8 retracted, 5 rejected.
+155 rounds: 108 landed, 19 diagnostic, 15 null, 8 retracted, 5 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -194,6 +194,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Inline Folded Number Coding In KD-Tree Internal Walks](#inline-folded-number-coding-in-kd-tree-internal-walks) | landed | `raw 200k -1.0..-2.6% encode (structured -1.6..-3.1%), -2.6..-9.5% decode combined with batch_read; point_cloud_matrix kd-tree @0/5/8 decode 25.7/26.7/25.8 -> 24.0/24.5/25.5 us/1k (2.43x/2.65x/2.31x vs C++ 1.5.9); drc-wasm +582 B gzip; shallowest_axis_fixed null (-0.01..-0.59%)` |
 | [One Window Helper For DirectBitDecoder Reads](#one-window-helper-for-directbitdecoder-reads) | rejected | `shared window_64 for peek_window_64 / decode_leaf_rotated_32 / DirectBitReadBatch::read_bits: decode +0.5..+1.3% instructions, +0.5..+2.3% cycles at dim 3/4/6 (dim 8 -3.3..-4.3% at +0.1% instructions); probe/direct-bit-window-helper` |
 | [Constant-Axis Short-Circuit Via 8-Point Probe In best_axis_fixed](#constant-axis-short-circuit-via-8-point-probe-in-best_axis_fixed) | landed | `point_cloud_matrix kd-tree @0 73.3 -> 72.4 us/1k (2.58x -> 2.71x vs C++ 1.5.9; pos+rgb @0 2.88x–3.08x), volume pos+rgb @0 -6.8% isolated; drc-wasm +442 B gzip; full-scan branchy early exit rejected (+16% surface pos+rgb @0)` |
+| [64-Bit Leaf Rotation Decode And ≤64-Bit Batched Leaf Encode](#64-bit-leaf-rotation-decode-and-64-bit-batched-leaf-encode) | landed | `point_cloud_matrix kd-tree @0/5/8 encode 2.83/2.57/2.51x, decode 2.48/2.68/2.37x vs C++ 1.5.9; pos+rgb decode -2.5..-7.7% isolated (volume pos+rgb @0 6.68 -> 6.16 ms), struct dim=8 dec -9.0%; drc-wasm +472 B gzip; shift-chain decode_leaf_rotated_64 rejected` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8697,5 +8698,40 @@ Rejected alternative:
   `volume pos+rgb @0` reached `14.54 ms`, but broke auto-vectorization and
   branch prediction on ordered `surface` clouds (`surface pos+rgb @0` regressed
   `+16%`, `17.73 -> 20.56 ms`).
+
+Verdict: **landed**.
+
+## 64-Bit Leaf Rotation Decode And ≤64-Bit Batched Leaf Encode
+
+2026-12-17. Measured on top of `b8659c56` (Windows, release `lto = "fat"`,
+`codegen-units = 1`, `unsafe_code = "forbid"` in `draco-core`, pinned to CPU
+core 0, release harnesses, bitstreams and decoded outputs byte-identical).
+
+1. **`DirectBitDecoder::decode_leaf_rotated_64` (unified via `decode_leaf_rotated_with<DIM, WIDE>`):**
+   extends the precomputed `(shifts, masks)` 64-bit window decoder from
+   `total_bits <= 32` to `33..=64` (loading 2 or 3 `u32` words once per leaf
+   point instead of calling `DirectBitReadBatch::read_bits` per component).
+2. **`encode_leaf_fixed` (`total_bits <= 64`):** unifies `<= 32` and `33..=64`
+   leaves inside `remaining_bits_encoder.batch(...)` without `if nb != 0`,
+   writing `33..=64`-bit points in two `encode_bits` calls (`32` high bits +
+   `total_bits - 32` low bits).
+
+- Isolated `200k` 14-bit (`kdtree_probe2`, 15 rounds vs `1dea9ef3`, combined with
+  `b8659c56`): `volume pos+rgb @0/5/8` decode `6.68/7.36/7.61 -> 6.16/7.01/7.22 ms`
+  (`-4.7..-7.7%`), `surface pos+rgb @5/8` decode `-2.5..-2.6%`, `pos+rgb @5/8`
+  encode `-4.7..-6.1%`, `struct dim=8 cl=6` encode `-5.4%` / decode `-9.0%`.
+- `point_cloud_matrix` against stock C++ Draco 1.5.9 (CPU 0, 32/32 cells
+  byte-identical):
+  - `kd-tree @0`: encode `72.4 -> 68.6 us/1k` (`2.71x -> 2.83x`), decode `24.8 -> 24.0 us/1k` (`2.40x -> 2.48x`)
+  - `kd-tree @5`: encode `64.7 -> 61.2 us/1k` (`2.50x -> 2.57x`), decode `25.3 -> 24.7 us/1k` (`2.54x -> 2.68x`)
+  - `kd-tree @8`: encode `63.6 -> 61.4 us/1k` (`2.43x -> 2.51x`), decode `25.8 -> 25.4 us/1k` (`2.31x -> 2.37x`)
+- `drc-wasm` (`wasm-opt version_133`, `web/wasm-sizes.md`): `736,645 -> 740,394 B`
+  raw, `264,428 -> 264,900 B` gzip (`+472 B`).
+
+Rejected variant:
+- Serial shift-chain extraction (`acc <<= nb`) without `(shifts, masks)`
+  tables in `decode_leaf_rotated_64`: created a loop-carried dependency chain
+  per component (`struct dim=8` decode `6.195 ms` vs `5.916 ms` with tables;
+  `rand dim=6 cl=2` `5.892 ms` vs `5.522 ms`).
 
 Verdict: **landed**.

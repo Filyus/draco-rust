@@ -8,7 +8,7 @@ A row whose profile ends in `glue` is the module's JavaScript glue as shipped, m
 
 | module | profile | raw | gzip |
 | --- | --- | ---: | ---: |
-| drc-wasm | release | 736645 | 264428 |
+| drc-wasm | release | 740394 | 264900 |
 | drc-wasm | release glue | 9932 | 3257 |
 | fbx-wasm | release | 593327 | 243077 |
 | fbx-wasm | release glue | 8990 | 3047 |
