@@ -8735,3 +8735,31 @@ Rejected variant:
   `rand dim=6 cl=2` `5.892 ms` vs `5.522 ms`).
 
 Verdict: **landed**.
+
+### Follow-up: rounds 154-155 on random 14-bit clouds
+
+Re-measured on WSL (`perf stat`, `taskset -c 2`, 200k random 14-bit points,
+builds `1342b57c` / `b8659c56` / `7d4365d9` in four rotated orders; encode
+streams FNV-identical across the three). Median of 4 rounds, cycles, with
+instructions after the slash:
+
+| Cell (total point width) | `b8659c56` probe | `7d4365d9` 64-bit leaves |
+| --- | ---: | ---: |
+| enc dim 3 cl 6 | `+0.6%` / `+2.3%` | `-0.8%` / `-0.5%` |
+| enc dim 8 cl 6 | `-0.3%` / `+0.2%` | `+0.3%` / `+0.1%` |
+| dec dim 3 cl 6 (42 bits) | `-0.7%` / `+0.3%` | **`+1.7%`** / `+1.2%` |
+| dec dim 4 cl 6 (56 bits) | `+0.2%` / `0.0%` | `-0.4%` / **`-11.5%`** |
+| dec dim 6 cl 6 (84 bits) | `0.0%` / `0.0%` | `+2.2%` / `+0.2%` |
+| dec dim 8 cl 6 (112 bits) | `-0.5%` / `0.0%` | `-3.2%` / `+0.4%` |
+
+A random cloud has no constant axis, so round 154's probe has nothing to
+short-circuit here and moves no cell; its gain is on the structured clouds
+`point_cloud_matrix` measures. Round 155's decode path reaches only leaves of
+33-64 remaining bits after ~17-18 tree splits: at 14 bits per axis on 200k
+points, dim 3 leaves drop below 32 bits (`decode_leaf_rotated_32`, no win) and
+dim 4 leaves land in 33-64 bits (`decode_leaf_rotated_64`, 11.5% fewer
+instructions for no cycles). The dim 6 and dim 8 cells stay above 64 bits per
+leaf and move by placement alone. The `pos+rgb` decode gain the round reports
+comes from clouds whose leaves fit 64 bits, which this bench does not build; it
+is not reproduced here, and not contradicted.
+
