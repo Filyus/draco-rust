@@ -1281,12 +1281,13 @@ fn references_are_indices_when_present() {
     );
 }
 
-/// The shortest of two timings of `run(count)`, for growth tests that compare
+/// The shortest of five timings of `run(count)`, for growth tests that compare
 /// four times the input with one: linear work takes about four times as long,
-/// quadratic sixteen.
+/// quadratic sixteen. Five, because a shared CI runner can stretch the best of
+/// two past the eightfold bound the tests draw between them.
 #[cfg(any(feature = "draco-decode", feature = "write", feature = "resources"))]
 fn quadrupled(run: impl Fn(usize) -> std::time::Duration, few: usize) -> (u32, u32) {
-    let time = |count| (0..2).map(|_| run(count)).min().unwrap();
+    let time = |count| (0..5).map(|_| run(count)).min().unwrap();
     let (few, many) = (time(few), time(few * 4));
     (
         u32::try_from(few.as_micros()).unwrap(),
