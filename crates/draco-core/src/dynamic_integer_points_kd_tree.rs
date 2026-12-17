@@ -1027,10 +1027,12 @@ impl DynamicIntegerPointsKdTreeEncoder {
                 self.half_encoder.encode_bit(left);
             }
 
-            self.encode_number(
-                required_bits,
-                num_remaining_points / 2 - first_half.min(second_half),
-            );
+            let num_val = num_remaining_points / 2 - first_half.min(second_half);
+            if let NumbersEncoder::Folded(f) = &mut self.numbers_encoder {
+                f.encode_least_significant_bits32(required_bits, num_val);
+            } else {
+                self.encode_number(required_bits, num_val);
+            }
 
             let mut child_levels = cur.levels;
             child_levels[axis_index] += 1;
@@ -1565,7 +1567,12 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
 
             let incoming_bits = most_significant_bit(num_remaining_points);
             let mut number = 0u32;
-            if !self.decode_number(incoming_bits, &mut number) {
+            let dec_ok = if let NumbersDecoder::Folded(f) = &mut self.numbers_decoder {
+                f.decode_least_significant_bits32(incoming_bits, &mut number)
+            } else {
+                self.decode_number(incoming_bits, &mut number)
+            };
+            if !dec_ok {
                 return false;
             }
 
@@ -1763,7 +1770,12 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
 
             let incoming_bits = most_significant_bit(num_remaining_points);
             let mut number = 0u32;
-            if !self.decode_number(incoming_bits, &mut number) {
+            let dec_ok = if let NumbersDecoder::Folded(f) = &mut self.numbers_decoder {
+                f.decode_least_significant_bits32(incoming_bits, &mut number)
+            } else {
+                self.decode_number(incoming_bits, &mut number)
+            };
+            if !dec_ok {
                 return false;
             }
 

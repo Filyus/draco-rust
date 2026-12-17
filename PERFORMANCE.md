@@ -113,18 +113,18 @@ its measurement date and commit.
 
 Point clouds, from [`point_cloud_matrix`](#point-clouds-both-operations-one-process):
 eight generated clouds, 14-bit positions, `us` per 1,000 points, the median
-over the clouds. Measured 2026-12-17 after `DirectBitDecoder::batch_read` on top
-of `25cd7b8f`, pinned, against stock C++ Draco 1.5.9:
+over the clouds. Measured 2026-12-17 after inline `Folded` internal-node walks on
+top of `b6c4e1c7`, pinned, against stock C++ Draco 1.5.9:
 
 | Coder | Encode C++ / Rust | Encode | Decode C++ / Rust | Decode |
 | --- | ---: | ---: | ---: | ---: |
-| sequential, speed 5 | `120.1` / `37.5` | `3.20x` | `52.8` / `17.1` | `3.08x` |
-| kd-tree, speed 0 | `189.0` / `74.2` | `2.55x` | `58.9` / `25.7` | `2.29x` |
-| kd-tree, speed 5 | `154.3` / `62.7` | `2.46x` | `62.6` / `26.7` | `2.34x` |
-| kd-tree, speed 8 | `151.7` / `62.0` | `2.45x` | `59.2` / `25.8` | `2.30x` |
+| sequential, speed 5 | `119.7` / `37.7` | `3.17x` | `53.4` / `17.1` | `3.12x` |
+| kd-tree, speed 0 | `189.2` / `73.3` | `2.58x` | `58.2` / `24.0` | `2.43x` |
+| kd-tree, speed 5 | `151.7` / `61.3` | `2.47x` | `64.9` / `24.5` | `2.65x` |
+| kd-tree, speed 8 | `150.8` / `62.1` | `2.43x` | `58.8` / `25.5` | `2.31x` |
 
 Every one of the 32 cells favors Rust and wrote the same bytes on both sides:
-`2.30x`-`2.76x` on kd-tree encode, `1.88x`-`2.92x` on kd-tree decode.
+`2.27x`-`2.81x` on kd-tree encode, `1.83x`-`3.37x` on kd-tree decode.
 
 ## Benchmarks
 
@@ -258,25 +258,25 @@ DRACO_CPP_BUILD_DIR=... DRACO_CPP_SOURCE_DIR=.../src cargo run --release \
 ```
 
 The arguments are rounds and iterations at 200,000 points; the smaller clouds
-take ten times the iterations. Measured 2026-12-17 after
-`DirectBitDecoder::batch_read` on top of `25cd7b8f`, Ryzen AI 7 350, pinned to
-one core, C++ Draco 1.5.9, medians across rounds; C++ time over Rust time,
-encode / decode, every cell byte-identical:
+take ten times the iterations. Measured 2026-12-17 after inline `Folded`
+internal-node walks on top of `b6c4e1c7`, Ryzen AI 7 350, pinned to one core,
+C++ Draco 1.5.9, medians across rounds; C++ time over Rust time, encode /
+decode, every cell byte-identical:
 
 | cloud | points | sequential @5 | kd-tree @0 | kd-tree @5 | kd-tree @8 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| surface, position | 20,000 | `2.80x` / `4.20x` | `2.34x` / `2.42x` | `2.36x` / `2.76x` | `2.30x` / `2.56x` |
-| surface, position | 200,000 | `3.40x` / `3.32x` | `2.36x` / `2.04x` | `2.43x` / `2.24x` | `2.38x` / `2.11x` |
-| surface, pos+rgb | 20,000 | `3.40x` / `2.80x` | `2.61x` / `2.50x` | `2.33x` / `2.37x` | `2.35x` / `2.34x` |
-| surface, pos+rgb | 200,000 | `3.28x` / `2.50x` | `2.61x` / `1.99x` | `2.39x` / `1.98x` | `2.37x` / `1.91x` |
-| volume, position | 20,000 | `3.66x` / `4.57x` | `2.50x` / `2.66x` | `2.54x` / `2.92x` | `2.53x` / `2.80x` |
-| volume, position | 200,000 | `3.62x` / `3.46x` | `2.54x` / `2.03x` | `2.57x` / `2.23x` | `2.55x` / `2.11x` |
-| volume, pos+rgb | 20,000 | `3.70x` / `3.04x` | `2.72x` / `2.59x` | `2.51x` / `2.44x` | `2.50x` / `2.50x` |
-| volume, pos+rgb | 200,000 | `3.65x` / `2.60x` | `2.76x` / `1.97x` | `2.54x` / `1.92x` | `2.56x` / `1.88x` |
+| surface, position | 20,000 | `2.79x` / `4.20x` | `2.36x` / `2.66x` | `2.36x` / `3.07x` | `2.27x` / `2.55x` |
+| surface, position | 200,000 | `3.42x` / `3.39x` | `2.38x` / `2.19x` | `2.41x` / `2.46x` | `2.35x` / `2.10x` |
+| surface, pos+rgb | 20,000 | `3.34x` / `2.82x` | `2.65x` / `2.67x` | `2.35x` / `2.67x` | `2.37x` / `2.37x` |
+| surface, pos+rgb | 200,000 | `3.31x` / `2.52x` | `2.65x` / `1.99x` | `2.38x` / `2.15x` | `2.38x` / `1.90x` |
+| volume, position | 20,000 | `3.65x` / `4.66x` | `2.50x` / `3.03x` | `2.54x` / `3.37x` | `2.48x` / `2.80x` |
+| volume, position | 200,000 | `3.71x` / `3.51x` | `2.55x` / `2.17x` | `2.53x` / `2.38x` | `2.49x` / `2.10x` |
+| volume, pos+rgb | 20,000 | `3.67x` / `3.04x` | `2.77x` / `2.71x` | `2.54x` / `2.84x` | `2.51x` / `2.51x` |
+| volume, pos+rgb | 200,000 | `3.64x` / `2.62x` | `2.81x` / `2.01x` | `2.55x` / `2.03x` | `2.57x` / `1.83x` |
 
-At 200,000 points the kd-tree encodes POSITION alone in 10.2-14.2 ms on the Rust
-side and 25.9-33.6 ms on the C++ side; the sequential coder in 5.4-5.6 ms
-against 19.1-19.6 ms. The suite's report carries every cell in microseconds
+At 200,000 points the kd-tree encodes POSITION alone in 10.1-14.1 ms on the Rust
+side and 25.6-33.5 ms on the C++ side; the sequential coder in 5.2-5.6 ms
+against 19.1-19.3 ms. The suite's report carries every cell in microseconds
 with its range.
 
 ### Large Sequential Meshes, Varint Indices
