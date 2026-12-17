@@ -163,19 +163,24 @@ macro_rules! with_fixed_dim {
 #[inline(always)]
 fn partition_fixed<const DIM: usize>(pts: &mut [[u32; DIM]], axis: usize, value: u32) -> usize {
     const { assert!(DIM <= 8) };
-    // Keep the small-node fast path free of block-buffer stack frames and
-    // slice-reindexing overhead by dispatching medium/large nodes out-of-line.
+    // Keep the tiny-node fast path free of block-buffer stack frames and
+    // probe overhead by dispatching 12+ nodes out-of-line.
     if pts.len() >= LARGE_NODE {
         return partition_fixed_large::<DIM>(pts, axis, value);
     }
     if pts.len() >= MEDIUM_NODE {
         return partition_fixed_medium::<DIM>(pts, axis, value);
     }
+    if pts.len() >= SMALL_NODE {
+        return partition_fixed_small::<DIM>(pts, axis, value);
+    }
     partition_fixed_scalar::<DIM>(pts, axis, value)
 }
 
+const SMALL_NODE: usize = 12;
 const MEDIUM_NODE: usize = 32;
 const LARGE_NODE: usize = 128;
+const MIN_SMALL_TRANSITIONS: u32 = 2;
 const MIN_MEDIUM_TRANSITIONS: u32 = 2;
 const MIN_BLOCK_TRANSITIONS: u32 = 4;
 
@@ -333,6 +338,56 @@ fn partition_fixed_medium<const DIM: usize>(
     // 16-element block counterpart of `partition_fixed_large` for `32..127`-point
     // nodes, gated by a 4+4-point end-transition probe (`6` adjacent pairs max).
     partition_fixed_block::<DIM, 16, 4>(pts, axis, value, MIN_MEDIUM_TRANSITIONS)
+}
+
+#[inline(never)]
+fn partition_fixed_small<const DIM: usize>(
+    pts: &mut [[u32; DIM]],
+    axis: usize,
+    value: u32,
+) -> usize {
+    // Single-pass `u32` bitmask exact-permutation partition for `12..31`-point
+    // nodes, gated by 6 increasing sample points so monotone runs stay scalar.
+    assert!(axis < DIM, "axis {axis} out of range for dimension {DIM}");
+    let n = pts.len();
+    debug_assert!((SMALL_NODE..MEDIUM_NODE).contains(&n));
+
+    let s0 = pts[0][axis] >= value;
+    let s1 = pts[1][axis] >= value;
+    let s2 = pts[n / 3][axis] >= value;
+    let s3 = pts[(2 * n) / 3][axis] >= value;
+    let s4 = pts[n - 2][axis] >= value;
+    let s5 = pts[n - 1][axis] >= value;
+    let transitions = u32::from(s0 != s1)
+        + u32::from(s1 != s2)
+        + u32::from(s2 != s3)
+        + u32::from(s3 != s4)
+        + u32::from(s4 != s5);
+    if transitions < MIN_SMALL_TRANSITIONS {
+        return partition_fixed_scalar::<DIM>(pts, axis, value);
+    }
+
+    let mut ge_mask = 0u32;
+    for (i, p) in pts.iter().enumerate() {
+        ge_mask |= u32::from(p[axis] >= value) << i;
+    }
+    let k = n - ge_mask.count_ones() as usize;
+    if k == 0 || k == n {
+        return k;
+    }
+    let all_mask = u32::MAX >> (32 - n as u32);
+    let left_mask = u32::MAX >> (32 - k as u32);
+    let mut mask_l = ge_mask & left_mask;
+    let mut mask_r = ((!ge_mask) & (all_mask ^ left_mask)) >> k;
+    let (left, right) = pts.split_at_mut(k);
+    while mask_l != 0 {
+        let li = (mask_l.trailing_zeros() as usize) & 31;
+        let ri = (31 - mask_r.leading_zeros() as usize) & 31;
+        std::mem::swap(&mut left[li], &mut right[ri]);
+        mask_l &= mask_l - 1;
+        mask_r ^= 1u32 << ri;
+    }
+    k
 }
 
 #[cfg(feature = "encoder")]
@@ -1818,8 +1873,8 @@ mod tests {
 
         for dim in [3usize, 4, 5, 6, 7, 8] {
             for len in [
-                0usize, 1, 2, 3, 7, 16, 31, 32, 33, 47, 63, 64, 65, 127, 128, 129, 191, 192, 257,
-                512,
+                0usize, 1, 2, 3, 7, 11, 12, 13, 16, 24, 31, 32, 33, 47, 63, 64, 65, 127, 128, 129,
+                191, 192, 257, 512,
             ] {
                 let mut base = PointDVector::new(len, dim);
                 for v in base.as_mut_slice() {
@@ -1861,15 +1916,22 @@ mod tests {
         // and take the block path.
         let extremes = [0u32, 1, 0x7fff_ffff, 0x8000_0000, u32::MAX - 1, u32::MAX];
         for dim in [3usize, 4, 5, 6, 7, 8] {
-            for len in [32usize, 33, 64, 128, 129, 257] {
-                for pattern in 0..3 {
+            for len in [12usize, 13, 24, 32, 33, 64, 128, 129, 257] {
+                for pattern in 0..4 {
                     let mut base = PointDVector::new(len, dim);
                     for (i, v) in base.as_mut_slice().iter_mut().enumerate() {
                         let point = i / dim;
                         *v = match pattern {
                             0 => [0, u32::MAX][point % 2],
                             1 => [0x7fff_ffff, 0x8000_0000][point % 2],
-                            _ => 0x8000_0000,
+                            2 => 0x8000_0000,
+                            _ => {
+                                if point < len / 2 {
+                                    0
+                                } else {
+                                    u32::MAX
+                                }
+                            }
                         };
                     }
                     for axis in 0..dim {
