@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-151 rounds: 105 landed, 19 diagnostic, 15 null, 8 retracted, 4 rejected.
+152 rounds: 106 landed, 19 diagnostic, 15 null, 8 retracted, 4 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -191,6 +191,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [KD-Tree Medium Block Partition (32–127) And Leaf Bit-Encoder Batching](#kd-tree-medium-block-partition-32127-and-leaf-bit-encoder-batching) | landed | `raw 200k random -5.9..-9.8% (structured -0.4..-1.1%), point_cloud_matrix 24/24 kd-tree cells faster (2.44/2.29/2.31x -> 2.51/2.40/2.38x vs C++ 1.5.9); drc-wasm +1.9 KB gzip (wasm-opt); BLOCK=64 and WalkSlice rejected` |
 | [KD-Tree Small-Node U32 Bitmask Partition (12–31)](#kd-tree-small-node-u32-bitmask-partition-1231) | landed | `raw 200k random -3.7..-5.5% encode (structured -0.03..-0.05%), point_cloud_matrix kd-tree @0/5/8 75.7/64.3/63.7 -> 73.8/62.2/61.8 us/1k (2.58x/2.47x/2.45x vs C++ 1.5.9); drc-wasm +966 B gzip; ungated U32Mask, U32Gated8, U64Mask32, CountSplits2x rejected` |
 | [Batched DirectBitDecoder Leaf Reads (total_bits > 32)](#batched-directbitdecoder-leaf-reads-total_bits--32) | landed | `raw 200k random dim=4..8 decode -3.2..-6.7%, point_cloud_matrix 200k pos+rgb (dim=6) decode 2-4% faster (6.47-8.88 ms vs 6.65-9.08 ms); drc-wasm -85 B gzip` |
+| [Inline Folded Number Coding In KD-Tree Internal Walks](#inline-folded-number-coding-in-kd-tree-internal-walks) | landed | `raw 200k -1.0..-2.6% encode (structured -1.6..-3.1%), -2.6..-9.5% decode combined with batch_read; point_cloud_matrix kd-tree @0/5/8 decode 25.7/26.7/25.8 -> 24.0/24.5/25.5 us/1k (2.43x/2.65x/2.31x vs C++ 1.5.9); drc-wasm +582 B gzip; shallowest_axis_fixed null (-0.01..-0.59%)` |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8574,5 +8575,34 @@ in local registers instead of reloading `self` per component. Leaves with
   - `volume pos+rgb 200k` `@0/5/8`: `6.65/7.49/7.43 -> 6.47/7.32/7.12 ms`
 - `drc-wasm` (`wasm-opt version_133`, `web/wasm-sizes.md`): `733,642 -> 733,460 B`
   raw, `263,489 -> 263,404 B` gzip (`-85 B`).
+
+Verdict: **landed**.
+
+## Inline Folded Number Coding In KD-Tree Internal Walks
+
+2026-12-17. Measured on top of `4d5a563e` (Windows, release `lto = "fat"`,
+`codegen-units = 1`, `unsafe_code = "forbid"` in `draco-core`, pinned to CPU
+core 0, release harnesses, bitstreams and decoded outputs byte-identical).
+
+Matched `NumbersEncoder::Folded(f)` in `encode_walk_fixed` and
+`NumbersDecoder::Folded(f)` in `decode_walk_fixed` and `decode_walk_generic`
+directly on every internal node instead of routing through the cold
+`encode_number` / `decode_number` enum helpers (`rABS` / non-folded fallback
+stays unchanged).
+
+- Isolated raw 200k 14-bit trees: `-1.0..-2.6%` encode (`-1.6..-3.1%` on
+  `structured`), and combined with `DirectBitDecoder::batch_read` `-2.62..-9.47%`
+  decode (`random cl=6 dim=3..8`).
+- `point_cloud_matrix` against stock C++ Draco 1.5.9 (CPU 0, 32/32 cells
+  byte-identical):
+  - `kd-tree @0` decode: `25.7 -> 24.0 us/1k` (`2.29x -> 2.43x`), encode `74.2 -> 73.3 us/1k` (`2.58x`)
+  - `kd-tree @5` decode: `26.7 -> 24.5 us/1k` (`2.34x -> 2.65x`), encode `62.7 -> 61.3 us/1k` (`2.47x`)
+  - `kd-tree @8` decode: `25.8 -> 25.5 us/1k` (`2.30x -> 2.31x`), encode `62.0 -> 62.1 us/1k` (`2.43x`)
+- `drc-wasm` (`wasm-opt version_133`, `web/wasm-sizes.md`): `733,460 -> 735,262 B`
+  raw, `263,404 -> 263,986 B` gzip (`+582 B`).
+
+Null probe:
+- `shallowest_axis_fixed` (specializing `shallowest_axis` per `DIM`): measured
+  `-0.01..-0.59%`, within run noise; left out.
 
 Verdict: **landed**.
