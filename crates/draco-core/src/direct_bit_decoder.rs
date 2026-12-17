@@ -189,11 +189,57 @@ impl DirectBitDecoder {
         true
     }
 
+    #[inline(always)]
+    pub(crate) fn batch_read(
+        &mut self,
+        f: impl FnOnce(&mut DirectBitReadBatch<'_>) -> bool,
+    ) -> bool {
+        let mut b = DirectBitReadBatch {
+            bits: self.bits.as_slice(),
+            pos: self.pos,
+            used: self.num_used_bits,
+        };
+        let ok = f(&mut b);
+        self.pos = b.pos;
+        self.num_used_bits = b.used;
+        ok
+    }
+
     pub fn end_decoding(&mut self) {
         self.bits.clear();
         self.bits.shrink_to_fit();
         self.pos = 0;
         self.num_used_bits = 0;
+    }
+}
+
+pub(crate) struct DirectBitReadBatch<'a> {
+    bits: &'a [u32],
+    pos: usize,
+    used: u32,
+}
+
+impl DirectBitReadBatch<'_> {
+    #[inline(always)]
+    pub(crate) fn read_bits(&mut self, nbits: u32, value: &mut u32) -> bool {
+        debug_assert!(nbits > 0 && nbits <= 32);
+        let window = match self.bits.get(self.pos..) {
+            Some([word_l, word_r, ..]) => {
+                ((u64::from(*word_l) << 32) | u64::from(*word_r)) << self.used
+            }
+            Some([word]) => {
+                if nbits > 32 - self.used {
+                    return false;
+                }
+                u64::from(*word) << (32 + self.used)
+            }
+            _ => return false,
+        };
+        *value = (window >> (64 - nbits)) as u32;
+        let next_used = self.used + nbits;
+        self.pos += (next_used >> 5) as usize;
+        self.used = next_used & 31;
+        true
     }
 }
 

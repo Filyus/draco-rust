@@ -1425,26 +1425,27 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
             self.num_decoded_points += num_remaining_points;
             return true;
         }
-        for _ in 0..num_remaining_points {
-            let mut pt = [0u32; DIM];
-            let mut j = axis;
-            for _ in 0..DIM {
-                let nb = nbits[j];
-                let mut value = 0u32;
-                if nb != 0
-                    && !self
-                        .remaining_bits_decoder
-                        .decode_least_significant_bits32(nb, &mut value)
-                {
-                    return false;
+        let ok = self.remaining_bits_decoder.batch_read(|b| {
+            for _ in 0..num_remaining_points {
+                let mut pt = [0u32; DIM];
+                let mut j = axis;
+                for _ in 0..DIM {
+                    let nb = nbits[j];
+                    let mut value = 0u32;
+                    if nb != 0 && !b.read_bits(nb, &mut value) {
+                        return false;
+                    }
+                    pt[j] = value | base[j];
+                    j = next_axis::<DIM>(j);
                 }
-                pt[j] = value | base[j];
-                j = next_axis::<DIM>(j);
+                out.extend_from_slice(&pt);
             }
-            out.extend_from_slice(&pt);
-            self.num_decoded_points += 1;
+            true
+        });
+        if ok {
+            self.num_decoded_points += num_remaining_points;
         }
-        true
+        ok
     }
 
     fn decode_internal(&mut self, num_points: u32, out: &mut Vec<u32>) -> bool {
