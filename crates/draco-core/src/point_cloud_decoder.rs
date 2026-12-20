@@ -332,6 +332,24 @@ impl PointCloudDecoder {
         self.version_minor = minor;
     }
 
+    /// Decodes a Draco byte slice with the given limits into a new point cloud.
+    ///
+    /// Uses this decoder's settings and the stream support of [`Self::decode`].
+    /// Use that method to reuse a cloud or inspect the input cursor after decoding.
+    #[cfg(feature = "point_cloud_decode")]
+    pub fn decode_bytes(
+        &mut self,
+        bytes: &[u8],
+        limits: crate::DecodeLimits,
+    ) -> Result<PointCloud, DracoError> {
+        let mut cloud = PointCloud::new();
+        self.decode(
+            &mut DecoderBuffer::new(bytes).with_limits(limits),
+            &mut cloud,
+        )?;
+        Ok(cloud)
+    }
+
     #[cfg(feature = "point_cloud_decode")]
     /// Decodes a Draco point cloud from `in_buffer` into `out_pc`.
     ///

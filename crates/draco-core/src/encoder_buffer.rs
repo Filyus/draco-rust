@@ -285,6 +285,11 @@ impl EncoderBuffer {
         &self.buffer
     }
 
+    /// Returns the encoded bytes by taking ownership of the buffer's storage.
+    pub fn into_vec(self) -> Vec<u8> {
+        self.buffer
+    }
+
     /// Returns the encoded byte length.
     pub fn size(&self) -> usize {
         self.buffer.len()

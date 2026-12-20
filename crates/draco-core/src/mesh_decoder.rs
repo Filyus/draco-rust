@@ -236,6 +236,23 @@ impl MeshDecoder {
         self.threads = threads;
     }
 
+    /// Decodes a Draco byte slice with the given limits into a new mesh.
+    ///
+    /// Uses this decoder's settings and the stream support of [`Self::decode`].
+    /// Use that method to reuse a mesh or inspect the input cursor after decoding.
+    pub fn decode_bytes(
+        &mut self,
+        bytes: &[u8],
+        limits: crate::DecodeLimits,
+    ) -> Result<Mesh, DracoError> {
+        let mut mesh = Mesh::new();
+        self.decode(
+            &mut DecoderBuffer::new(bytes).with_limits(limits),
+            &mut mesh,
+        )?;
+        Ok(mesh)
+    }
+
     /// Decodes a Draco mesh from `in_buffer` into `out_mesh`.
     ///
     /// Reads the header, optional metadata, connectivity, and attributes,

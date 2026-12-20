@@ -28,17 +28,36 @@
 //! The typed helpers on [`Metadata`] write the same bytes used by C++ Draco
 //! convenience APIs for `int32`, `double`, arrays, and strings.
 //!
-//! # Example
+//! # Working with a complete bitstream
 //!
 //! ```no_run
-//! use draco_core::{DecoderBuffer, Mesh, MeshDecoder};
+//! # #[cfg(all(feature = "encoder", feature = "decoder"))]
+//! # fn example() -> Result<(), Box<dyn std::error::Error>> {
+//! use draco_core::{DecodeLimits, EncoderOptions, MeshDecoder, MeshEncoder};
 //!
 //! let bytes = std::fs::read("mesh.drc")?;
-//! let mut buffer = DecoderBuffer::new(&bytes);
+//! let mesh = MeshDecoder::new().decode_bytes(&bytes, DecodeLimits::default())?;
+//! let encoded = MeshEncoder::encode_to_vec(mesh, &EncoderOptions::new())?;
+//! std::fs::write("reencoded.drc", encoded)?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Keep the buffer path when reusing the destination or working with the input
+//! cursor directly.
+//!
+//! ```no_run
+//! # #[cfg(feature = "decoder")]
+//! # fn example() -> Result<(), Box<dyn std::error::Error>> {
+//! use draco_core::{DecodeLimits, DecoderBuffer, Mesh, MeshDecoder};
+//!
+//! let bytes = std::fs::read("mesh.drc")?;
+//! let mut buffer = DecoderBuffer::new(&bytes).with_limits(DecodeLimits::default());
 //! let mut mesh = Mesh::new();
 //! MeshDecoder::new().decode(&mut buffer, &mut mesh)?;
 //! println!("decoded {} faces", mesh.num_faces());
-//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! # Ok(())
+//! # }
 //! ```
 
 #![cfg_attr(docsrs, feature(doc_cfg))]

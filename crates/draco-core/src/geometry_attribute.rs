@@ -243,6 +243,74 @@ impl PointAttribute {
         Self::default()
     }
 
+    /// Takes ownership of tightly packed little-endian attribute values.
+    ///
+    /// Each point initially maps to the value at the same index. The stride is
+    /// the size of one complete value and the byte offset is zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid semantic or scalar type, zero components,
+    /// a value count outside the index range, or a byte length that does not
+    /// match the specified layout and value count.
+    ///
+    /// ```
+    /// use draco_core::{DataType, GeometryAttributeType, PointAttribute};
+    ///
+    /// let attribute = PointAttribute::from_packed_bytes(
+    ///     GeometryAttributeType::Generic, 1, DataType::Uint16, false, 2,
+    ///     vec![10, 0, 20, 0],
+    /// )?;
+    /// assert_eq!(attribute.read_values_strict::<u16>(2)?, vec![10, 20]);
+    /// # Ok::<(), draco_core::DracoError>(())
+    /// ```
+    pub fn from_packed_bytes(
+        attribute_type: GeometryAttributeType,
+        num_components: u8,
+        data_type: DataType,
+        normalized: bool,
+        num_attribute_values: usize,
+        bytes: Vec<u8>,
+    ) -> Result<Self, DracoError> {
+        let stride = usize::from(num_components) * data_type.byte_length();
+        if attribute_type == GeometryAttributeType::Invalid || stride == 0 {
+            return Err(DracoError::invalid_parameter(
+                "A packed attribute needs a valid semantic, scalar type, and component count",
+            ));
+        }
+        if u32::try_from(num_attribute_values).is_err() {
+            return Err(DracoError::invalid_parameter(
+                "Packed attribute value count exceeds the index range",
+            ));
+        }
+        let expected = num_attribute_values.checked_mul(stride).ok_or_else(|| {
+            DracoError::invalid_parameter("Packed attribute byte length overflow")
+        })?;
+        if bytes.len() != expected {
+            return Err(DracoError::invalid_parameter(format!(
+                "Packed attribute needs {expected} bytes, got {}",
+                bytes.len()
+            )));
+        }
+
+        let mut base = GeometryAttribute::default();
+        base.init(
+            attribute_type,
+            None,
+            num_components,
+            data_type,
+            normalized,
+            stride as i64,
+            0,
+        );
+        Ok(Self {
+            base,
+            buffer: DataBuffer::from_bytes(bytes),
+            num_unique_entries: num_attribute_values,
+            ..Self::default()
+        })
+    }
+
     /// Initializes the attribute and allocates storage for its values.
     pub fn init(
         &mut self,
@@ -633,26 +701,10 @@ impl PointAttribute {
     /// # Ok::<(), draco_core::DracoError>(())
     /// ```
     pub fn read_values<T: AttributeScalar>(&self, num_points: usize) -> Result<Vec<T>, DracoError> {
-        if self.data_type() != T::DATA_TYPE {
-            return Err(DracoError::invalid_parameter(format!(
-                "PointAttribute has data type {:?}, cannot read as {:?}",
-                self.data_type(),
-                T::DATA_TYPE
-            )));
-        }
+        let total_scalars = self.read_scalar_count::<T>(num_points)?;
         let components = self.num_components() as usize;
         let width = T::BYTE_WIDTH;
-        let total_scalars = num_points.checked_mul(components).ok_or_else(|| {
-            DracoError::invalid_parameter("PointAttribute read_values length overflow".to_string())
-        })?;
-        let total_bytes = total_scalars
-            .checked_mul(width)
-            .filter(|&bytes| bytes <= isize::MAX as usize)
-            .ok_or_else(|| {
-                DracoError::invalid_parameter(
-                    "PointAttribute read_values byte size overflow".to_string(),
-                )
-            })?;
+        let total_bytes = total_scalars * width;
         if total_scalars == 0 {
             return Ok(Vec::new());
         }
@@ -711,6 +763,68 @@ impl PointAttribute {
             }
         }
         Ok(values)
+    }
+
+    /// Reads the stored numeric values in point order, following the attribute map.
+    ///
+    /// A missing, out-of-range, or truncated value returns an error identifying
+    /// the point. Use [`Self::read_values`] to fill missing components with zero.
+    ///
+    /// # Errors
+    ///
+    /// Also returns an error for a type mismatch, an invalid layout, an
+    /// unrepresentable output length, or an allocation failure.
+    pub fn read_values_strict<T: AttributeScalar>(
+        &self,
+        num_points: usize,
+    ) -> Result<Vec<T>, DracoError> {
+        let total_scalars = self.read_scalar_count::<T>(num_points)?;
+        let value_size = i64::from(self.num_components()) * T::BYTE_WIDTH as i64;
+        if value_size == 0 || self.byte_stride() < value_size || self.byte_offset() < 0 {
+            return Err(DracoError::invalid_parameter(
+                "Invalid attribute value layout",
+            ));
+        }
+        let point_count = u32::try_from(num_points).map_err(|_| {
+            DracoError::invalid_parameter("Attribute point count exceeds the index range")
+        })?;
+        let mut values = Vec::new();
+        values.try_reserve_exact(total_scalars).map_err(|_| {
+            DracoError::general("Failed to allocate PointAttribute read_values buffer")
+        })?;
+        for point in 0..point_count {
+            let bytes = self.value_bytes(PointIndex(point)).ok_or_else(|| {
+                DracoError::invalid_parameter(format!(
+                    "Attribute value for point {point} is missing, out of range, or truncated"
+                ))
+            })?;
+            values.extend(bytes.chunks_exact(T::BYTE_WIDTH).map(T::from_le_slice));
+        }
+        Ok(values)
+    }
+
+    fn read_scalar_count<T: AttributeScalar>(
+        &self,
+        num_points: usize,
+    ) -> Result<usize, DracoError> {
+        if self.data_type() != T::DATA_TYPE {
+            return Err(DracoError::invalid_parameter(format!(
+                "PointAttribute has data type {:?}, cannot read as {:?}",
+                self.data_type(),
+                T::DATA_TYPE
+            )));
+        }
+        let total_scalars = num_points
+            .checked_mul(usize::from(self.num_components()))
+            .ok_or_else(|| {
+                DracoError::invalid_parameter("PointAttribute read_values length overflow")
+            })?;
+        if total_scalars > isize::MAX as usize / T::BYTE_WIDTH {
+            return Err(DracoError::invalid_parameter(
+                "PointAttribute read_values byte size overflow",
+            ));
+        }
+        Ok(total_scalars)
     }
 
     /// Resizes the unique attribute value storage.
@@ -1271,6 +1385,66 @@ mod tests {
     }
 
     #[test]
+    fn packed_attribute_takes_ownership_and_validates_layout() {
+        let bytes = vec![1, 0, 2, 0, 3, 0, 4, 0];
+        let storage = bytes.as_ptr();
+        let attr = PointAttribute::from_packed_bytes(
+            GeometryAttributeType::Generic,
+            2,
+            DataType::Uint16,
+            true,
+            2,
+            bytes,
+        )
+        .unwrap();
+        assert_eq!(attr.buffer().data().as_ptr(), storage);
+        assert_eq!(attr.size(), 2);
+        assert!(attr.normalized());
+        assert_eq!(attr.byte_stride(), 4);
+        assert_eq!(attr.byte_offset(), 0);
+        assert_eq!(attr.read_values_strict::<u16>(2).unwrap(), [1, 2, 3, 4]);
+        assert!(attr.read_values_strict::<i16>(2).is_err());
+
+        for (semantic, components, data_type, count, byte_count) in [
+            (GeometryAttributeType::Invalid, 2, DataType::Uint16, 1, 4),
+            (GeometryAttributeType::Generic, 0, DataType::Uint16, 0, 0),
+            (GeometryAttributeType::Generic, 2, DataType::Invalid, 0, 0),
+            (GeometryAttributeType::Generic, 2, DataType::Uint16, 2, 7),
+            (GeometryAttributeType::Generic, 2, DataType::Uint16, 2, 9),
+            (
+                GeometryAttributeType::Generic,
+                2,
+                DataType::Uint16,
+                usize::MAX,
+                0,
+            ),
+        ] {
+            let err = PointAttribute::from_packed_bytes(
+                semantic,
+                components,
+                data_type,
+                false,
+                count,
+                vec![0; byte_count],
+            )
+            .unwrap_err();
+            assert_eq!(err.kind(), crate::ErrorKind::InvalidParameter);
+        }
+
+        let empty = PointAttribute::from_packed_bytes(
+            GeometryAttributeType::Generic,
+            1,
+            DataType::Uint8,
+            false,
+            0,
+            Vec::new(),
+        )
+        .unwrap();
+        assert!(empty.read_values_strict::<u8>(0).unwrap().is_empty());
+        assert!(empty.read_values_strict::<u8>(1).is_err());
+    }
+
+    #[test]
     fn value_bytes_and_readers_follow_explicit_mapping_stride_and_offset() {
         // Interleaved buffer: 4 leading pad bytes, then two entries with stride 8:
         // entry 0: [10u16, 20u16] + 4 pad bytes
@@ -1306,6 +1480,10 @@ mod tests {
         assert_eq!(attr.value_bytes(PointIndex(2)), None);
         assert_eq!(attr.value_bytes(PointIndex(99)), None);
 
+        assert_eq!(attr.read_values_strict::<u16>(2).unwrap(), [30, 40, 10, 20]);
+        let err = attr.read_values_strict::<u16>(3).unwrap_err();
+        assert!(err.message().contains("point 2"));
+
         assert_eq!(
             attr.read_values::<u16>(3).unwrap(),
             vec![30, 40, 10, 20, 0, 0]
@@ -1329,6 +1507,8 @@ mod tests {
 
         assert_eq!(attr.value_bytes(PointIndex(0)), Some(&raw[0..6]));
         assert_eq!(attr.value_bytes(PointIndex(1)), None);
+        let err = attr.read_values_strict::<i16>(2).unwrap_err();
+        assert!(err.message().contains("point 1"));
         assert_eq!(attr.read_values::<i16>(2).unwrap(), vec![1, -2, 3, 4, 0, 0]);
         let mut expected_packed = vec![0u8; 12];
         expected_packed[0..8].copy_from_slice(&raw[0..8]);
@@ -1346,6 +1526,7 @@ mod tests {
             1,
         );
         attr.buffer_mut().update(&[1, 0, 2, 0, 9, 0, 9, 0], Some(0));
+        assert!(attr.read_values_strict::<u16>(2).is_err());
         assert_eq!(attr.read_values::<u16>(2).unwrap(), vec![1, 2, 0, 0]);
         assert_eq!(
             attr.read_packed_bytes(2).unwrap(),

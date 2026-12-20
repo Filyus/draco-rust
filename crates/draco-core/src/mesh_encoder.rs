@@ -526,6 +526,18 @@ impl MeshEncoder {
         self.corner_table.as_ref()
     }
 
+    /// Encodes a mesh into an owned Draco bitstream.
+    ///
+    /// Use [`Self::encode`] to reuse an output buffer or [`Self::encode_with_info`]
+    /// to also obtain the encode description.
+    pub fn encode_to_vec(mesh: Mesh, options: &EncoderOptions) -> Result<Vec<u8>, DracoError> {
+        let mut encoder = Self::new();
+        encoder.set_mesh(mesh);
+        let mut buffer = EncoderBuffer::new();
+        encoder.encode(options, &mut buffer)?;
+        Ok(buffer.into_vec())
+    }
+
     /// Encodes the assigned mesh into an output buffer.
     ///
     /// A mesh must have been provided with [`set_mesh`](MeshEncoder::set_mesh)
