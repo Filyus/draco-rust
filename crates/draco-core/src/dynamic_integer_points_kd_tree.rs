@@ -1392,9 +1392,14 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
         out.try_reserve(reserve)
             .map_err(|_| DracoError::allocation_exceeds_input(reserve * 4, buffer.size()))?;
         if !self.decode_internal(self.num_points, &mut out) {
+            let decoded_points = if self.dimension > 0 {
+                out.len() / self.dimension as usize
+            } else {
+                self.num_decoded_points as usize
+            };
             return Err(DracoError::general(format!(
                 "KD-tree traversal failed after {} of {} points",
-                self.num_decoded_points, self.num_points
+                decoded_points, self.num_points
             )));
         }
 
@@ -2440,5 +2445,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(all(feature = "encoder", feature = "decoder"))]
+    #[test]
+    fn decode_error_counts_points_of_a_partial_leaf() {
+        let mut buf = EncoderBuffer::new();
+        // Header: bit_length = 8, num_points = 2 (dim = 3 -> 24 bits/point <= 32).
+        buf.encode_u32(8);
+        buf.encode_u32(2);
+        // numbers, remaining_bits, axis, half DirectBitDecoder streams (cl = 0):
+        // each starts with byte length (multiple of 4) followed by u32 words.
+        for stream_words in [
+            &[0u32][..],           // numbers (unused for 2-point leaf)
+            &[0x1234_5600u32][..], // remaining_bits: 32b fits point 1 (24b), truncates point 2 (needs 48b)
+            &[0u32][..],           // axis (unused for cl = 0)
+            &[0u32][..],           // half (unused for 2-point leaf)
+        ] {
+            buf.encode_u32((stream_words.len() * 4) as u32);
+            buf.encode_u32_slice(stream_words);
+        }
+
+        let mut decoder = DynamicIntegerPointsKdTreeDecoder::new(0, 3);
+        let mut db = DecoderBuffer::new(buf.data());
+        let err = decoder.decode_points(&mut db, 2).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("KD-tree traversal failed after 1 of 2 points"),
+            "unexpected error: {err}"
+        );
     }
 }
