@@ -257,6 +257,11 @@ DRACO_CPP_BUILD_DIR=... DRACO_CPP_SOURCE_DIR=.../src cargo run --release \
   --example point_cloud_matrix -- 9 3
 ```
 
+To reproduce the single-core figures below when running outside
+`tools/perf-suite`, pin the compiled binary to logical CPU 0 (`taskset -c 0` on
+Linux, or `cmd /c start /b /wait /affinity 1 crates\target\release\examples\point_cloud_matrix.exe 9 3`
+on Windows).
+
 The arguments are rounds and iterations at 200,000 points; the smaller clouds
 take ten times the iterations. Measured 2026-12-17 after 64-bit leaf
 encoding/decoding on top of `b8659c56`, Ryzen AI 7 350, pinned to one core,
