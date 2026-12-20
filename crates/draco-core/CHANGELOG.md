@@ -8,6 +8,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `PointAttribute::read_f32s` returns an empty vector when the requested output
+  length overflows or its storage cannot be reserved, including on wasm32.
+
 ## [2.7.0](https://github.com/Filyus/draco-rust/compare/draco-core-v2.6.0...draco-core-v2.7.0) - 2026-12-23
 
 ### API

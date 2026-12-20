@@ -438,7 +438,7 @@ impl PointAttribute {
     /// value index mapping is followed, so an attribute with fewer unique
     /// values than points still lands on the right one.
     ///
-    /// The output is always `num_points * components` long, zero-filled where
+    /// On success the output is `num_points * components` long, zero-filled where
     /// the attribute has nothing to give. That matters because the result is a
     /// channel addressed by vertex index: returning a short row for an
     /// attribute with fewer components than asked for would shift every vertex
@@ -447,23 +447,44 @@ impl PointAttribute {
     /// The ordinary case -- float32, tightly packed, identity mapping, asking
     /// for exactly what the attribute has -- is converted in one pass rather
     /// than one bounds-checked read per point.
+    ///
+    /// Returns an empty vector if the output size overflows or reservation fails.
     pub fn read_f32s(&self, num_points: usize, components: usize) -> Vec<f32> {
-        let mut values = vec![0.0f32; num_points * components];
+        self.try_read_f32s(num_points, components)
+            .unwrap_or_default()
+    }
+
+    fn try_read_f32s(
+        &self,
+        num_points: usize,
+        components: usize,
+    ) -> Result<Vec<f32>, crate::ErrorKind> {
+        let len = num_points
+            .checked_mul(components)
+            .filter(|&count| count <= isize::MAX as usize / size_of::<f32>())
+            .ok_or(crate::ErrorKind::InvalidParameter)?;
+        let output_bytes = len * size_of::<f32>();
+        // Reporting a failed reservation must not allocate another buffer.
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(len)
+            .map_err(|_| crate::ErrorKind::General)?;
+        values.resize(len, 0.0f32);
         if components == 0 || num_points == 0 {
-            return values;
+            return Ok(values);
         }
         let Ok(stride) = usize::try_from(self.byte_stride()) else {
-            return values;
+            return Ok(values);
         };
         let Ok(base_offset) = usize::try_from(self.byte_offset()) else {
-            return values;
+            return Ok(values);
         };
         let Some(data) = self.buffer.data().get(base_offset..) else {
-            return values;
+            return Ok(values);
         };
         let width = self.data_type().byte_length();
         if width == 0 {
-            return values;
+            return Ok(values);
         }
 
         if self.identity_mapping
@@ -471,13 +492,13 @@ impl PointAttribute {
             && components == self.num_components() as usize
             && stride == components * 4
             && num_points <= self.num_unique_entries
-            && data.len() >= num_points * stride
+            && data.len() >= output_bytes
         {
-            let packed = &data[..num_points * stride];
+            let packed = &data[..output_bytes];
             for (out, bytes) in values.iter_mut().zip(packed.as_chunks::<4>().0) {
                 *out = f32::from_le_bytes(*bytes);
             }
-            return values;
+            return Ok(values);
         }
 
         let available = (self.num_components() as usize).min(components);
@@ -523,7 +544,7 @@ impl PointAttribute {
                     }
                 }
             }
-            return values;
+            return Ok(values);
         }
         for point in 0..num_points {
             let Ok(point_u32) = u32::try_from(point) else {
@@ -543,7 +564,7 @@ impl PointAttribute {
                 }
             }
         }
-        values
+        Ok(values)
     }
 
     /// Returns the raw little-endian bytes for one point's attribute value,
@@ -1249,6 +1270,28 @@ mod tests {
         );
         attribute.buffer_mut().update_f32s_le(0, values);
         attribute
+    }
+
+    #[test]
+    fn read_f32s_rejects_scalar_count_overflow() {
+        let attribute = float_attribute(3, &[1.0, 2.0, 3.0]);
+        assert!(attribute.read_f32s(usize::MAX / 2 + 1, 2).is_empty());
+    }
+
+    #[test]
+    fn read_f32s_rejects_unrepresentable_byte_size() {
+        let attribute = float_attribute(1, &[1.0]);
+        let too_many = isize::MAX as usize / size_of::<f32>() + 1;
+        assert!(attribute.read_f32s(too_many, 1).is_empty());
+        for (points, components) in [(too_many, 1), (1, too_many), (usize::MAX, 2)] {
+            assert_eq!(
+                attribute.try_read_f32s(points, components).unwrap_err(),
+                crate::ErrorKind::InvalidParameter
+            );
+        }
+        assert!(attribute.try_read_f32s(0, usize::MAX).unwrap().is_empty());
+        assert!(attribute.try_read_f32s(usize::MAX, 0).unwrap().is_empty());
+        assert_eq!(attribute.read_f32s(1, 2), [1.0, 0.0]);
     }
 
     /// The packed float path, which is what every WASM reader hits.

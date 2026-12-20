@@ -153,10 +153,11 @@ Float channels: `read_f32s(num_points, components)` reads the attribute out as
 They are inverses and are meant to be used as a pair, each moving the whole
 slice in one pass instead of a bounds-checked read or write per point.
 `read_f32s` widens whatever component type is stored, follows the point-to-
-value mapping, `byte_offset`, and `byte_stride`, and always returns
+value mapping, `byte_offset`, and `byte_stride`, and on success returns
 `num_points * components` values, zero-filling what the attribute has nothing
 to give — the result is a channel addressed by vertex index, so a short row
-would shift every later vertex onto the wrong values. `update_f32s_le` is named
+would shift every later vertex onto the wrong values. If the output size overflows
+or the reservation fails, the result is an empty vector. `update_f32s_le` is named
 for `update` rather than for `write` because it grows the buffer past its end,
 which `write` panics on and `try_write` refuses.
 
