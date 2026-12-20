@@ -462,6 +462,17 @@ impl PointCloudEncoder {
         self.point_cloud = Some(pc);
     }
 
+    /// Encodes a point cloud into an owned Draco bitstream.
+    ///
+    /// Use [`Self::encode`] to reuse an output buffer or read the encode information.
+    pub fn encode_to_vec(pc: PointCloud, options: &EncoderOptions) -> Result<Vec<u8>, DracoError> {
+        let mut encoder = Self::new();
+        encoder.set_point_cloud(pc);
+        let mut buffer = EncoderBuffer::new();
+        encoder.encode(options, &mut buffer)?;
+        Ok(buffer.into_vec())
+    }
+
     /// Encodes the assigned point cloud into an output buffer.
     ///
     /// A point cloud must have been provided with

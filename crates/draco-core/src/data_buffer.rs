@@ -24,6 +24,13 @@ impl DataBuffer {
         Self::default()
     }
 
+    pub(crate) fn from_bytes(data: Vec<u8>) -> Self {
+        Self {
+            data,
+            descriptor: DataBufferDescriptor::default(),
+        }
+    }
+
     pub fn update(&mut self, data: &[u8], offset: Option<usize>) {
         let offset = offset.unwrap_or(0);
         let end = offset + data.len();
