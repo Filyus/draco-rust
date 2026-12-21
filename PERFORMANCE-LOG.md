@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-158 rounds: 111 landed, 19 diagnostic, 15 null, 8 retracted, 5 rejected.
+159 rounds: 112 landed, 19 diagnostic, 15 null, 8 retracted, 5 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -198,6 +198,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [KD-Tree Float Attribute Lookup](#kd-tree-float-attribute-lookup) | landed | 8192 scalar attributes, decode 8.67 to 1.23 ms |
 | [KD-Tree Constant Runs](#kd-tree-constant-runs) | landed | 65536 one-bit XYZ points, decode -10 to -13% |
 | [KD-Tree Full Row Unpacking](#kd-tree-full-row-unpacking) | landed | 65536 one-bit XYZ points, decode -29 to -36% |
+| [Empty Folded Plane Pairs](#empty-folded-plane-pairs) | landed | one-point XYZ encode -55 to -59% |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8800,3 +8801,15 @@ as the constant run round. For 65536 XYZ points the median decode time
 fell from 379 to 257 us at one bit (-29 to -36%) and from 1.36 to
 1.28 ms at 12 bits (-4 to -10%). The scalar control ranged from -6 to
 +5%. All ten pairs of encoded and decoded hashes matched.
+
+## Empty Folded Plane Pairs
+
+At speed 0 even a single point flushes every folded plane. For two
+empty planes on 2.2+ emit the same six bytes as the scalar writer
+without estimating entropy or constructing reciprocal steps. The test
+compares both writers for versions 2.1, 2.2 and 2.3.
+
+Same paired public benchmark as the constant run round, against
+`401f88d1`. One XYZ point took 2.00 to 0.88 us (-55 to -59%), 16 took
+2.39 to 1.43 us (-38 to -43%). At 65536 points with 12-bit coordinates
+the change was -2 to 0%. All encoded and decoded hashes matched.

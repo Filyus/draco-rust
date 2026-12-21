@@ -124,6 +124,19 @@ impl RAnsBitEncoder {
         scratch_a: &mut Vec<u8>,
         scratch_b: &mut Vec<u8>,
     ) {
+        // Folded integers leave all planes above the widest value empty.
+        // Each empty plane has p0 clamped to 1, a one-byte payload and
+        // final state ANS_L_BASE (stored as zero). Older streams use a
+        // fixed-width size prefix and go through the ordinary writer.
+        if a.bits.is_empty()
+            && b.bits.is_empty()
+            && a.num_local_bits == 0
+            && b.num_local_bits == 0
+            && target_buffer.bitstream_version() >= 0x0202
+        {
+            target_buffer.encode_data(&[1, 1, 0, 1, 1, 0]);
+            return;
+        }
         let mut pa = a.prepare_encoding(scratch_a);
         let mut pb = b.prepare_encoding(scratch_b);
 
@@ -332,21 +345,33 @@ mod tests {
     fn pair_encoding_matches_two_single_encodings() {
         // Unequal lengths both ways round and partial last words: the lockstep
         // loop has to align the two streams at their ends.
-        for (na, nb) in [(0, 0), (5, 200), (200, 5), (96, 96), (1000, 37)] {
+        for (na, nb) in [
+            (0, 0),
+            (0, 1),
+            (32, 0),
+            (5, 200),
+            (200, 5),
+            (96, 96),
+            (1000, 37),
+        ] {
             let (a, b) = (bits(na, 1), bits(nb, 2));
-            let mut expected = EncoderBuffer::new();
-            encoder_with(&a).end_encoding(&mut expected);
-            encoder_with(&b).end_encoding(&mut expected);
+            for minor in [1, 2, 3] {
+                let mut expected = EncoderBuffer::new();
+                expected.set_version(2, minor);
+                encoder_with(&a).end_encoding(&mut expected);
+                encoder_with(&b).end_encoding(&mut expected);
 
-            let mut actual = EncoderBuffer::new();
-            RAnsBitEncoder::end_encoding_pair_with_scratch(
-                &mut encoder_with(&a),
-                &mut encoder_with(&b),
-                &mut actual,
-                &mut Vec::new(),
-                &mut Vec::new(),
-            );
-            assert_eq!(actual.data(), expected.data(), "na={na} nb={nb}");
+                let mut actual = EncoderBuffer::new();
+                actual.set_version(2, minor);
+                RAnsBitEncoder::end_encoding_pair_with_scratch(
+                    &mut encoder_with(&a),
+                    &mut encoder_with(&b),
+                    &mut actual,
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                );
+                assert_eq!(actual.data(), expected.data(), "2.{minor} na={na} nb={nb}");
+            }
         }
     }
 

@@ -26,6 +26,7 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   16/32-point blocks from 32 up), direct `Float32` quantization and dense
   integer packing without intermediate portable buffers, and batched 64-bit
   leaf bit coding (up to 64 bits per point), preserving byte-identical bitstreams.
+  Empty pairs of folded bit planes skip entropy setup on 2.2 and later.
   Unsigned attributes spanning an entire point use a single contiguous
   pass for unpacking.
 - **Faster KD-tree point-cloud decoding.** The decoder specializes tree
