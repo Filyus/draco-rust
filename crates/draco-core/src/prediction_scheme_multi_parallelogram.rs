@@ -146,7 +146,9 @@ where
                 let mut num_parallelograms = 0usize;
                 let mut corner_id = start_corner_id;
 
+                let mut visits = 0;
                 while corner_id != INVALID_CORNER_INDEX {
+                    table.visit_fan_corner(corner_id, &mut visits)?;
                     if compute_parallelogram_prediction(
                         p as i32,
                         corner_id,
@@ -325,7 +327,9 @@ where
             let mut num_parallelograms = 0usize;
             let mut corner_id = start_corner_id;
 
+            let mut visits = 0;
             while corner_id != INVALID_CORNER_INDEX {
+                table.visit_fan_corner(corner_id, &mut visits)?;
                 if compute_parallelogram_prediction(
                     p as i32,
                     corner_id,
@@ -449,6 +453,35 @@ mod tests {
             .compute_original_values(&mut out, 3, 1, None)
             .is_ok());
         assert_eq!(out, [10, 12, 15]);
+    }
+
+    #[test]
+    fn fan_that_never_returns_to_its_start_is_an_error() {
+        let mut table = CornerTable::new(2);
+        // Right sweep 0 -> 3 -> 3. Neither corner contributes a prediction.
+        table.set_opposite(CornerIndex(2), CornerIndex(4));
+        table.set_opposite(CornerIndex(5), CornerIndex(4));
+        let mut mesh_data = MeshPredictionSchemeData::new();
+        mesh_data.set(&table, &[1, 0], &[0, 1]);
+        #[cfg(feature = "encoder")]
+        {
+            let mut encoder = MeshPredictionSchemeMultiParallelogramEncoder::<
+                i32,
+                i32,
+                IdentityTransform,
+            >::new(IdentityTransform, mesh_data.clone());
+            assert!(encoder
+                .compute_correction_values(&[1, 2], &mut [0; 2], 2, 1, None)
+                .is_err());
+        }
+        let mut decoder =
+            MeshPredictionSchemeMultiParallelogramDecoder::<i32, IdentityTransform>::new(
+                IdentityTransform,
+                mesh_data,
+            );
+        assert!(decoder
+            .compute_original_values(&mut [1, 2], 2, 1, None)
+            .is_err());
     }
 
     #[test]

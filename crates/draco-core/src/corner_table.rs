@@ -661,6 +661,24 @@ impl CornerTable {
         self.corner_to_vertex_map.len()
     }
 
+    /// A fan can visit each corner at most once, even across two sweeps
+    /// from an interior starting point. Count visits before indexing, including
+    /// corners that contribute no prediction.
+    #[inline]
+    pub(crate) fn visit_fan_corner(
+        &self,
+        corner: CornerIndex,
+        visits: &mut usize,
+    ) -> crate::status::Status {
+        if corner.0 as usize >= self.num_corners() || *visits >= self.num_corners() {
+            return Err(crate::status::DracoError::general(
+                "Invalid corner or cycle in vertex fan".to_string(),
+            ));
+        }
+        *visits += 1;
+        Ok(())
+    }
+
     /// Validate that the corner maps are internally consistent so a traversal can
     /// index per-vertex / per-face arrays sized from the table counts without
     /// risking an out-of-bounds panic. Every vertex index must be `INVALID` or

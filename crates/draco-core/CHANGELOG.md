@@ -19,6 +19,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Safety and Hardening
 
+- Geometric normal and legacy multi-parallelogram prediction now return
+  an error if a vertex walk exceeds the corner count during encoding or decoding.
+
 - EdgeBreaker checks both ends of each opposite edge before linking them.
   An invalid pair leaves both corners unchanged.
 

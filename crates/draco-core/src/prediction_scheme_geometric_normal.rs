@@ -283,12 +283,12 @@ fn compute_predicted_value(
     prediction_mode: NormalPredictionMode,
     corner_id: CornerIndex,
     prediction: &mut [i32; 3],
-) {
+) -> Status {
     if corner_id == INVALID_CORNER_INDEX {
         prediction[0] = 0;
         prediction[1] = 0;
         prediction[2] = 0;
-        return;
+        return Ok(());
     }
 
     let corner_table = positions.corner_table;
@@ -297,7 +297,7 @@ fn compute_predicted_value(
     let mut normal = [0i64; 3];
 
     let mut cit = VertexCornersIterator::new(corner_table, corner_id);
-    while !cit.end() {
+    while let Some(current) = cit.next()? {
         // c_next/c_prev were never wanted for themselves, only for the vertex
         // each names -- vertex_after/vertex_before answer that in one fused
         // lookup instead of computing the neighbour corner and handing it to
@@ -309,8 +309,8 @@ fn compute_predicted_value(
             )
         } else {
             (
-                corner_table.vertex_after(cit.corner()),
-                corner_table.vertex_before(cit.corner()),
+                corner_table.vertex_after(current),
+                corner_table.vertex_before(current),
             )
         };
 
@@ -336,11 +336,10 @@ fn compute_predicted_value(
         normal[0] = normal[0].wrapping_add(cross[0]);
         normal[1] = normal[1].wrapping_add(cross[1]);
         normal[2] = normal[2].wrapping_add(cross[2]);
-
-        cit.next(corner_table);
     }
 
     *prediction = scale_normal_to_prediction(normal, prediction_mode);
+    Ok(())
 }
 
 #[cfg(feature = "decoder")]
@@ -459,7 +458,7 @@ impl<'a> PredictionSchemeDecoder<'a, i32> for MeshPredictionSchemeGeometricNorma
                     self.prediction_mode,
                     corner_id,
                     &mut pred_normal_3d,
-                ),
+                )?,
                 None => pred_normal_3d = [0, 0, 0],
             }
             self.octahedron_tool_box
@@ -578,72 +577,52 @@ impl<'a> PredictionSchemeDecoder<'a, i32> for MeshPredictionSchemeGeometricNorma
 /// where it began, having established nothing. Both orders visit the same
 /// corners the same number of times, and the only consumer sums exact integer
 /// cross products over them, so the order is not observable.
-struct VertexCornersIterator {
-    /// Where the walk began, and what the right sweep must not return to.
+struct VertexCornersIterator<'a> {
+    table: &'a CornerTable,
     start_corner: CornerIndex,
     corner: CornerIndex,
-    /// Set once the right sweep has run into a boundary.
     sweeping_left: bool,
-    is_end: bool,
+    visits: usize,
 }
 
-impl VertexCornersIterator {
-    fn new(_corner_table: &CornerTable, corner_id: CornerIndex) -> Self {
+impl<'a> VertexCornersIterator<'a> {
+    fn new(table: &'a CornerTable, corner: CornerIndex) -> Self {
         Self {
-            start_corner: corner_id,
-            corner: corner_id,
+            table,
+            start_corner: corner,
+            corner,
             sweeping_left: false,
-            is_end: corner_id == INVALID_CORNER_INDEX,
+            visits: 0,
         }
     }
 
-    fn corner(&self) -> CornerIndex {
-        self.corner
-    }
-
-    fn end(&self) -> bool {
-        self.is_end || self.corner == INVALID_CORNER_INDEX
-    }
-
-    fn next(&mut self, corner_table: &CornerTable) {
-        if self.corner == INVALID_CORNER_INDEX {
-            return;
+    fn next(&mut self) -> Result<Option<CornerIndex>, DracoError> {
+        let current = self.corner;
+        if current == INVALID_CORNER_INDEX {
+            return Ok(None);
         }
-
-        if !self.sweeping_left {
-            let right = corner_table.swing_right(self.corner);
-            if right == self.start_corner {
-                // Closed ring, back where it started: every corner is done.
-                self.finish();
-                return;
-            }
-            if right != INVALID_CORNER_INDEX {
-                self.corner = right;
-                return;
-            }
-            // Boundary. The corners left of the start are still unvisited.
-            self.sweeping_left = true;
-            self.set_or_finish(corner_table.swing_left(self.start_corner));
-            return;
-        }
-
-        self.set_or_finish(corner_table.swing_left(self.corner));
-    }
-
-    fn set_or_finish(&mut self, corner: CornerIndex) {
-        // Returning to the start during the left sweep would mean the ring was
-        // closed after all, which the right sweep would have caught; treat it
-        // as the end rather than lapping the fan forever.
-        if corner == INVALID_CORNER_INDEX || corner == self.start_corner {
-            self.finish();
+        self.table.visit_fan_corner(current, &mut self.visits)?;
+        self.corner = if self.sweeping_left {
+            self.table.swing_left(current)
         } else {
-            self.corner = corner;
+            let right = self.table.swing_right(current);
+            if right == INVALID_CORNER_INDEX {
+                self.sweeping_left = true;
+                self.table.swing_left(self.start_corner)
+            } else {
+                right
+            }
+        };
+        if self.corner == self.start_corner {
+            if self.sweeping_left {
+                // A closed ring would already have completed on the right.
+                return Err(DracoError::general(
+                    "Inconsistent vertex fan boundary".to_string(),
+                ));
+            }
+            self.corner = INVALID_CORNER_INDEX;
         }
-    }
-
-    fn finish(&mut self) {
-        self.corner = INVALID_CORNER_INDEX;
-        self.is_end = true;
+        Ok(Some(current))
     }
 }
 
@@ -795,12 +774,12 @@ fn compute_encoder_predicted_value(
     prediction_mode: NormalPredictionMode,
     corner_id: CornerIndex,
     prediction: &mut [i32; 3],
-) {
+) -> Status {
     if corner_id == INVALID_CORNER_INDEX {
         prediction[0] = 0;
         prediction[1] = 0;
         prediction[2] = 0;
-        return;
+        return Ok(());
     }
 
     let corner_table = positions.corner_table;
@@ -809,11 +788,11 @@ fn compute_encoder_predicted_value(
 
     let mut normal = [0i64; 3];
 
-    while !cit.end() {
+    while let Some(current) = cit.next()? {
         let base = if prediction_mode == NormalPredictionMode::OneTriangle {
             corner_id
         } else {
-            cit.corner()
+            current
         };
         let c_next = corner_table.next(base);
         let c_prev = corner_table.previous(base);
@@ -846,11 +825,10 @@ fn compute_encoder_predicted_value(
         normal[0] = normal[0].wrapping_add(cross[0]);
         normal[1] = normal[1].wrapping_add(cross[1]);
         normal[2] = normal[2].wrapping_add(cross[2]);
-
-        cit.next(corner_table);
     }
 
     *prediction = scale_normal_to_prediction(normal, prediction_mode);
+    Ok(())
 }
 
 #[cfg(feature = "encoder")]
@@ -967,7 +945,7 @@ impl<'a> PredictionSchemeEncoder<'a, i32, i32> for MeshPredictionSchemeGeometric
                 self.prediction_mode,
                 corner_id,
                 &mut pred_normal_3d,
-            );
+            )?;
 
             self.octahedron_tool_box
                 .canonicalize_integer_vector(&mut pred_normal_3d);
@@ -1498,8 +1476,9 @@ mod tests {
                 let corner = CornerIndex(corner);
                 let mut from_decoder = [0i32; 3];
                 let mut from_encoder = [0i32; 3];
-                compute_predicted_value(&mut decoded, mode, corner, &mut from_decoder);
-                compute_encoder_predicted_value(&mut encoded, mode, corner, &mut from_encoder);
+                compute_predicted_value(&mut decoded, mode, corner, &mut from_decoder).unwrap();
+                compute_encoder_predicted_value(&mut encoded, mode, corner, &mut from_encoder)
+                    .unwrap();
                 assert_eq!(from_decoder, from_encoder, "{mode:?} {corner:?}");
 
                 let cent = encoded.get(corner);
@@ -1532,12 +1511,27 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn fan_rejects_cycles_on_either_sweep() {
+        for (first, second, target) in [(2, 5, 4), (1, 4, 5)] {
+            let mut table = CornerTable::new(2);
+            table.set_opposite(CornerIndex(first), CornerIndex(target));
+            table.set_opposite(CornerIndex(second), CornerIndex(target));
+            let mut walk = VertexCornersIterator::new(&table, CornerIndex(0));
+            for _ in 0..table.num_corners() {
+                assert!(walk.next().unwrap().is_some());
+            }
+            assert!(walk.next().is_err());
+        }
+        let single = corner_table_from(&[[0, 1, 2]]);
+        assert_eq!(walk_from(&single, CornerIndex(0)), [0]);
+    }
+
     fn walk_from(corner_table: &CornerTable, start: CornerIndex) -> Vec<u32> {
         let mut visited = Vec::new();
         let mut cit = VertexCornersIterator::new(corner_table, start);
-        while !cit.end() {
-            visited.push(cit.corner().0);
-            cit.next(corner_table);
+        while let Some(corner) = cit.next().unwrap() {
+            visited.push(corner.0);
             // The fixtures are tiny; a walk longer than the table means the
             // iterator is lapping rather than terminating.
             assert!(visited.len() <= corner_table.num_corners(), "walk loops");
