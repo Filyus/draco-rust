@@ -202,6 +202,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [KD-Tree Full Row Packing](#kd-tree-full-row-packing) | landed | 65536 one-bit XYZ points, encode -11 to -14% |
 | [Windows Heap State In KD-Tree Timings](#windows-heap-state-in-kd-tree-timings) | diagnostic | 4096 one-bit XYZ points, encode +13 to +25% before heap warm-up and -35 to -38% after |
 | [Reusing Packed KD-Tree Points](#reusing-packed-kd-tree-points) | landed | 4096 one-bit XYZ points, repeated encode -48 to -56% early and -3 to -6% with heap warm-up |
+| [Bounded Corner Walks](#bounded-corner-walks) | landed | Bunny decode within 0.6% by median, 8192 tetrahedra +1.2 to +1.6% |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8898,3 +8899,35 @@ after. Heap history also affected the interleaved decoder, whose last
 one-bit case in `--order` took 2.4 us before and 3.3 us after. Decoder
 code was unchanged. With a fresh encoder per call and `--warm-heap`,
 4096 one-bit encode ranged from -9 to +2%.
+
+## Bounded Corner Walks
+
+Windows x64, rustc 1.100, CPU 0. Compare clean source snapshots of
+`2dc16d05` and `aa121da4` using the same `corner_walks` example from
+`9e9a74c6` on both sides. Build from the repository root with
+`cargo build --release --manifest-path tools/opt-probe/Cargo.toml --example corner_walks`.
+Each binary encodes its input once per case with 10-bit quantization,
+checks the face count on five warm-up decodes and reports the median of
+51 timed decodes. Encoded byte hashes matched across all builds.
+
+Each series starts with an untimed run of each binary, followed by
+AB/BA/BA/AB twice. Cells give the median paired change in decode time
+and the full range in percent. Positive values mean slower.
+
+| Input | First eight pairs | Second eight pairs |
+| --- | ---: | ---: |
+| Bunny s7 | +0.51 [-3.20, +1.32] | -0.33 [-5.53, +4.38] |
+| Bunny s0 | -0.47 [-1.80, +0.21] | -0.37 [-7.69, +1.26] |
+| Bunny s10, sequential control | +0.25 [-0.36, +1.90] | +0.02 [-6.07, +2.00] |
+| 8192 disconnected tetrahedra s7 | +1.57 [+0.86, +29.81] | +1.15 [-11.45, +3.32] |
+| 8192-triangle fan s7 | -1.77 [-4.99, +1.39] | -1.56 [-10.27, +5.73] |
+
+The intermediate build `47d58517` cost +2.72% [+1.31, +3.12] on Bunny
+s0 over eight pairs with the same baseline and a +0.05% sequential
+control. The final build moves fan error construction out of line and
+lets the single R/L attachment validate its own two slots once. Both
+changes affect code layout, so the timings cannot assign the earlier
+difference to a particular check. The tetrahedra exercise one start-face
+decision per four faces. Both series suggest a small cost there.
+These runs measure whole-mesh decoding on one desktop CPU. They do not
+isolate legacy prediction, encoding or embedded hardware.
