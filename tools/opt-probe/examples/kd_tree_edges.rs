@@ -3,6 +3,8 @@
 //! call, including input cloning on encode and output drop on both paths.
 //! Compare hashes across builds to catch changes in stream or point order.
 //! Pass `--order` to repeat the one-bit case before and after other widths.
+//! Add `--warm-heap` to exercise the two 48 KiB allocations before the
+//! first codec call. Compare with a fresh process without that flag.
 use draco_core::{
     decoder_buffer::DecoderBuffer,
     draco_types::DataType,
@@ -15,7 +17,32 @@ use draco_core::{
 };
 use std::{hint::black_box, time::Instant};
 
+// Match the input clone and PointDVector for 4096 Uint32 XYZ points.
+// Both buffers must be live together and touched. On Windows the heap
+// can decommit their pages on free early in a run and retain them later.
+// Keep this control independent of the codec and out of the timed loop.
+fn warm_heap() {
+    const BYTES: usize = 4096 * 3 * size_of::<u32>();
+    for _ in 0..16_384 {
+        let input = black_box(vec![1u8; BYTES]);
+        let points = black_box(vec![2u8; BYTES]);
+        drop(black_box((input, points)));
+    }
+}
+
 fn main() {
+    let mut order = false;
+    let mut warm = false;
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--order" => order = true,
+            "--warm-heap" => warm = true,
+            _ => panic!("expected --order or --warm-heap, got {arg}"),
+        }
+    }
+    if warm {
+        warm_heap();
+    }
     println!("dim points bits encoded_hash decoded_hash encode_ns decode_ns");
     let matrix = [
         (3, 1, 12),
@@ -32,7 +59,7 @@ fn main() {
         (2, 4096, 12),
     ];
     let reordered = [(3, 4096, 1), (3, 4096, 0), (3, 4096, 2), (3, 4096, 1)];
-    let cases = if std::env::args().nth(1).as_deref() == Some("--order") {
+    let cases = if order {
         reordered.as_slice()
     } else {
         matrix.as_slice()
@@ -53,9 +80,9 @@ fn main() {
             n,
         );
         let mut s = 37u32;
-        for x in a.buffer_mut().data_mut().chunks_exact_mut(4) {
+        for x in a.buffer_mut().data_mut().as_chunks_mut::<4>().0 {
             s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            x.copy_from_slice(&((s >> 8) & ((1 << bits) - 1)).to_le_bytes());
+            *x = ((s >> 8) & ((1 << bits) - 1)).to_le_bytes();
         }
         cloud.add_attribute(a);
         let mut options = EncoderOptions::new();

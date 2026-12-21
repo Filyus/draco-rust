@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-160 rounds: 113 landed, 19 diagnostic, 15 null, 8 retracted, 5 rejected.
+161 rounds: 113 landed, 20 diagnostic, 15 null, 8 retracted, 5 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -200,6 +200,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [KD-Tree Full Row Unpacking](#kd-tree-full-row-unpacking) | landed | 65536 one-bit XYZ points, decode -29 to -36% |
 | [Empty Folded Plane Pairs](#empty-folded-plane-pairs) | landed | one-point XYZ encode -55 to -59% |
 | [KD-Tree Full Row Packing](#kd-tree-full-row-packing) | landed | 65536 one-bit XYZ points, encode -11 to -14% |
+| [Windows Heap State In KD-Tree Timings](#windows-heap-state-in-kd-tree-timings) | diagnostic | 4096 one-bit XYZ points, encode +13 to +25% before heap warm-up and -35 to -38% after |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8829,3 +8830,38 @@ The 4096-point one-bit encode is sensitive to run order. Relative to
 ten-case sweep. In a separate process running widths 1, 0, 2, 1 at
 4096 points, it took 13-19% less time first and 35-37% less time last.
 The sign does not hold across workloads. Keep both orders for diagnosis.
+
+## Windows Heap State In KD-Tree Timings
+
+The order effect above comes from the cost of committing and touching
+pages again. The timed public encode clones 4096 Uint32 XYZ points (48 KiB)
+and packs them into a second 48 KiB allocation. In a separate Windows x64
+probe, `VirtualQuery` on the middle page of the clone showed `MEM_COMMIT`
+while live and `MEM_RESERVE` immediately after drop. Later the page stayed
+committed after drop. In one early call the clone incurred 12 page faults
+and encode incurred 13. Repeating the same input reduced both counts to zero.
+
+The control allocates, fills and drops two simultaneous 48 KiB buffers
+16,384 times before calling the codec. In a memory-only run, the first
+840 pairs averaged 27.6 us and 24 faults per pair. By the twelfth batch
+they averaged 0.7 us and less than one fault. No tree traversal was involved.
+
+Full matrix, 4096 one-bit XYZ points after the zero-bit case. A separate
+build read the process page fault count around each batch with
+`K32GetProcessMemoryInfo`. Counts below are integer faults per encode.
+
+| Heap before matrix | 2.6.0 time | 2.6.0 faults | ad4c7cfe time | ad4c7cfe faults | Paired time change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fresh process | 35.84 us | 8 | 43.16 us | 23 | +13 to +25% |
+| Memory-only warm-up | 25.08 us | 0 | 16.14 us | 0 | -35 to -38% |
+
+Rustc 1.100, CPU 0, release profile, four pairs of fresh processes
+(AB, BA, BA, AB), median of seven batches of 120 calls per process,
+then median across processes. Hashes matched. Without counters the
+same comparison gave +16 to +36% and -37 to -39%. The exact fault
+counts depend on heap history. Keep the unprimed measurement for callers
+that pay this cost. The warm run isolates throughput for this buffer size.
+
+Build `cargo build --release --manifest-path tools/opt-probe/Cargo.toml --example kd_tree_edges`.
+Run the binary in separate processes with and without `--warm-heap`.
+Add `--order` to both runs to put the same one-bit case first and last.
