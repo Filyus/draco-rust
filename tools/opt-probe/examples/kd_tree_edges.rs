@@ -5,6 +5,8 @@
 //! Pass `--order` to repeat the one-bit case before and after other widths.
 //! Add `--warm-heap` to exercise the two 48 KiB allocations before the
 //! first codec call. Compare with a fresh process without that flag.
+//! With `--reuse`, keep the encoder and its input across calls. Each call
+//! still creates a fresh output buffer. Compare the same mode across builds.
 use draco_core::{
     decoder_buffer::DecoderBuffer,
     draco_types::DataType,
@@ -33,11 +35,13 @@ fn warm_heap() {
 fn main() {
     let mut order = false;
     let mut warm = false;
+    let mut reuse = false;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--order" => order = true,
             "--warm-heap" => warm = true,
-            _ => panic!("expected --order or --warm-heap, got {arg}"),
+            "--reuse" => reuse = true,
+            _ => panic!("expected --order, --warm-heap or --reuse, got {arg}"),
         }
     }
     if warm {
@@ -88,15 +92,24 @@ fn main() {
         let mut options = EncoderOptions::new();
         options.set_encoding_method(1);
         options.set_compression_level(10);
-        let enc = || {
+        let mut encoder = PointCloudEncoder::new();
+        if reuse {
+            encoder.set_point_cloud(cloud.clone());
+        }
+        let mut enc = || {
             let mut b = EncoderBuffer::new();
-            let mut e = PointCloudEncoder::new();
-            e.set_point_cloud(cloud.clone());
-            e.encode(&options, &mut b).unwrap();
+            if reuse {
+                encoder.encode(&options, &mut b).unwrap();
+            } else {
+                let mut e = PointCloudEncoder::new();
+                e.set_point_cloud(cloud.clone());
+                e.encode(&options, &mut b).unwrap();
+            }
             b
         };
         let b = enc();
         assert_eq!(b.data()[8], 1);
+        assert_eq!(enc().data(), b.data());
         let dec = || {
             let mut q = PointCloud::new();
             PointCloudDecoder::new()
