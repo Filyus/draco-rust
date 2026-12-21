@@ -8869,11 +8869,14 @@ Add `--order` to both runs to put the same one-bit case first and last.
 
 ## Reusing Packed KD-Tree Points
 
-`PointCloudEncoder` keeps the permuted `PointDVector` after a successful
-2.3 KD-tree encode. The next transform writes all columns again. A new
+With reuse enabled, `PointCloudEncoder` keeps the permuted `PointDVector`
+after a successful 2.3 KD-tree encode if its capacity fits the byte limit.
+The next transform writes all columns again. A new
 layout can use the same allocation if its scalar count fits. The cost is
 four bytes per scalar at the high water mark (48 KiB for 4096 XYZ points).
-`release_spare_storage()` frees it without dropping the assigned cloud.
+`set_scratch_capacity_limit(bytes)` defaults to zero. The benchmark's
+`--reuse` mode selects `usize::MAX` to reproduce this round.
+`release_spare_storage()` frees the buffer without changing the limit.
 
 Compared with `4015d6d1` on Windows x64, rustc 1.100, CPU 0, release
 profile. Both builds ran `kd_tree_edges --reuse`, assigning one input per

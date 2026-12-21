@@ -10,8 +10,12 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### API
 
-- `PointCloudEncoder` reuses packed KD-tree 2.3 points across encodes.
-  Use `PointCloudEncoder::release_spare_storage()` to free the working buffer.
+- `PointCloudEncoder::set_scratch_capacity_limit(bytes)` enables reuse of
+  packed KD-tree 2.3 points across encodes. The default of zero releases
+  the buffer after each call. Larger clouds still encode normally. Lowering
+  the limit frees an oversized buffer immediately. Use
+  `PointCloudEncoder::release_spare_storage()` to free it without changing
+  the limit.
 
 ### Safety and Hardening
 

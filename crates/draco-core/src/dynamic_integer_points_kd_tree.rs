@@ -213,6 +213,11 @@ pub struct PointDVector {
 }
 
 impl PointDVector {
+    #[cfg(feature = "encoder")]
+    pub(crate) fn capacity_bytes(&self) -> usize {
+        self.data.capacity() * size_of::<u32>()
+    }
+
     /// Packing overwrites every component, including rows permuted by a
     /// previous encode. Drop an undersized buffer before allocating a new one.
     #[cfg(feature = "encoder")]

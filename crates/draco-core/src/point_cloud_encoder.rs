@@ -371,6 +371,7 @@ pub trait GeometryEncoder {
 pub struct PointCloudEncoder {
     point_cloud: Option<PointCloud>,
     kd_tree_scratch: Option<PointDVector>,
+    scratch_capacity_limit: usize,
     options: EncoderOptions,
     encoded_point_cloud_info: Option<EncodedPointCloudInfo>,
 }
@@ -445,6 +446,7 @@ impl PointCloudEncoder {
         Self {
             point_cloud: None,
             kd_tree_scratch: None,
+            scratch_capacity_limit: 0,
             options: EncoderOptions::default(),
             encoded_point_cloud_info: None,
         }
@@ -465,8 +467,39 @@ impl PointCloudEncoder {
         self.point_cloud = Some(pc);
     }
 
-    /// Releases the KD-tree working buffer without changing the assigned
-    /// cloud or the last encode report.
+    /// Sets how many bytes of packed KD-tree storage this encoder may keep
+    /// between calls to [`Self::encode`], including across changes of cloud.
+    ///
+    /// The default is zero. Use `usize::MAX` to keep the largest buffer.
+    /// Lowering the limit immediately frees a buffer whose allocated capacity
+    /// exceeds it, even if the last cloud used only part of that capacity.
+    /// A larger cloud can still be encoded and the temporary buffer is
+    /// released afterwards. This limit does not bound peak memory usage.
+    ///
+    /// ```
+    /// use draco_core::PointCloudEncoder;
+    ///
+    /// let mut encoder = PointCloudEncoder::new();
+    /// encoder.set_scratch_capacity_limit(64 * 1024);
+    /// ```
+    pub fn set_scratch_capacity_limit(&mut self, bytes: usize) {
+        self.scratch_capacity_limit = bytes;
+        self.trim_scratch();
+    }
+
+    fn trim_scratch(&mut self) {
+        if self.scratch_capacity_limit == 0
+            || self
+                .kd_tree_scratch
+                .as_ref()
+                .is_some_and(|points| points.capacity_bytes() > self.scratch_capacity_limit)
+        {
+            self.release_spare_storage();
+        }
+    }
+
+    /// Releases the KD-tree working buffer without changing the capacity
+    /// limit, assigned cloud or last encode report.
     pub fn release_spare_storage(&mut self) {
         self.kd_tree_scratch = None;
     }
@@ -487,10 +520,9 @@ impl PointCloudEncoder {
     /// A point cloud must have been provided with
     /// [`set_point_cloud`](PointCloudEncoder::set_point_cloud) first.
     ///
-    /// KD-tree 2.3 encoding keeps a working buffer for subsequent calls,
-    /// including after replacing the cloud. It holds one `u32` per point
-    /// per attribute component at the largest size used. Call
-    /// [`Self::release_spare_storage`] to free it early.
+    /// KD-tree 2.3 encoding uses one `u32` per point per attribute component.
+    /// To reuse this buffer, set [`Self::set_scratch_capacity_limit`].
+    /// By default the buffer is released after each call.
     ///
     /// # Errors
     ///
@@ -631,6 +663,7 @@ impl PointCloudEncoder {
                     .encode_and_return_scratch(&self.options, out_buffer)
                     .map_err(|err| err.context("Failed to encode attributes"))?,
             );
+            self.trim_scratch();
             encode_stats.joint_portable_attributes_bytes +=
                 out_buffer.data().len() - joint_portable_start;
 
@@ -1026,6 +1059,7 @@ mod tests {
         options.set_global_int("quantization_bits", 12);
         let mut encoder = PointCloudEncoder::new();
         let mut address = None;
+        encoder.set_scratch_capacity_limit(usize::MAX);
         // Change the stride at equal length, shrink, regrow, then exceed capacity.
         for (n, components, float) in [
             (128, 3, false),
@@ -1055,10 +1089,52 @@ mod tests {
     }
 
     #[test]
+    fn scratch_limit_counts_capacity_in_bytes_and_never_rejects_a_cloud() {
+        let mut options = EncoderOptions::new();
+        options.set_encoding_method(1);
+        let mut encoder = PointCloudEncoder::new();
+        encoder.set_point_cloud(cloud(128, 3, false));
+        let encode = |encoder: &mut PointCloudEncoder| {
+            let mut out = EncoderBuffer::new();
+            encoder.encode(&options, &mut out).unwrap();
+            out.into_vec()
+        };
+        let expected = encode(&mut encoder);
+        assert!(encoder.kd_tree_scratch.is_none());
+
+        const BYTES: usize = 128 * 3 * size_of::<u32>();
+        encoder.set_scratch_capacity_limit(BYTES - 1);
+        assert_eq!(encode(&mut encoder), expected);
+        assert!(encoder.kd_tree_scratch.is_none());
+        encoder.set_scratch_capacity_limit(BYTES);
+        assert_eq!(encode(&mut encoder), expected);
+        assert_eq!(
+            encoder.kd_tree_scratch.as_ref().unwrap().capacity_bytes(),
+            BYTES
+        );
+
+        // A shorter input shrinks the length but keeps the allocation.
+        encoder.set_point_cloud(cloud(7, 1, false));
+        let small = encode(&mut encoder);
+        encoder.set_scratch_capacity_limit(BYTES - 1);
+        assert!(encoder.kd_tree_scratch.is_none());
+        assert_eq!(encode(&mut encoder), small);
+        assert!(encoder.kd_tree_scratch.is_some());
+        encoder.release_spare_storage();
+        assert_eq!(encode(&mut encoder), small);
+        assert!(encoder.kd_tree_scratch.is_some());
+        encoder.set_scratch_capacity_limit(0);
+        assert!(encoder.kd_tree_scratch.is_none());
+        assert_eq!(encode(&mut encoder), small);
+        assert!(encoder.kd_tree_scratch.is_none());
+    }
+
+    #[test]
     fn failed_quantization_does_not_publish_partially_repacked_points() {
         let mut options = EncoderOptions::new();
         options.set_encoding_method(1);
         let mut encoder = PointCloudEncoder::new();
+        encoder.set_scratch_capacity_limit(usize::MAX);
         encoder.set_point_cloud(cloud(128, 3, false));
         encoder.encode(&options, &mut EncoderBuffer::new()).unwrap();
         let pc = cloud(64, 2, true);

@@ -94,6 +94,7 @@ fn main() {
         options.set_compression_level(10);
         let mut encoder = PointCloudEncoder::new();
         if reuse {
+            encoder.set_scratch_capacity_limit(usize::MAX);
             encoder.set_point_cloud(cloud.clone());
         }
         let mut enc = || {
