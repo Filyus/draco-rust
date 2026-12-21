@@ -19,6 +19,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Safety and Hardening
 
+- EdgeBreaker checks both ends of each opposite edge before linking them.
+  An invalid pair leaves both corners unchanged.
+
 - An EdgeBreaker interior start face whose corners are not all different, or
   one of which already has an opposite, is now refused, as C++ Draco does. A
   damaged stream of about 200 bytes could make one corner the opposite of

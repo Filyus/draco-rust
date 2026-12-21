@@ -672,26 +672,26 @@ impl EdgebreakerConnectivityDecoder {
         Ok(vertex.0 as usize)
     }
 
-    /// Pairs two corners as each other's opposite, refusing either that is
-    /// past the table.
-    ///
-    /// Each write is bounded by `try_set_opposite` on the map it indexes,
-    /// rather than compared here against `num_corners()` and then indexed:
-    /// the two maps are the same length by invariant, but not visibly so, so
-    /// the comparison here used to leave the indexing's own panic check
-    /// standing behind it -- twice per call, three calls a face.
+    /// Validate both endpoints before changing either. An overwritten link
+    /// would leave a one-way edge and could trap a later vertex walk.
+    #[inline]
     fn set_opposite_corners(&mut self, c1: CornerIndex, c2: CornerIndex) -> Result<(), DracoError> {
         #[cold]
-        #[inline(never)]
-        fn invalid(corner: CornerIndex) -> DracoError {
-            DracoError::general(format!("Invalid opposite corner {}", corner.0))
+        fn invalid(a: CornerIndex, b: CornerIndex) -> DracoError {
+            DracoError::general(format!("Invalid opposite corner pair {} and {}", a.0, b.0))
         }
-        if c1 != INVALID_CORNER_INDEX && !self.corner_table.try_set_opposite(c1, c2) {
-            return Err(invalid(c1));
+        let Ok([a, b]) = self
+            .corner_table
+            .opposite_corners
+            .get_disjoint_mut([c1.0 as usize, c2.0 as usize])
+        else {
+            return Err(invalid(c1, c2));
+        };
+        if *a != INVALID_CORNER_INDEX || *b != INVALID_CORNER_INDEX {
+            return Err(invalid(c1, c2));
         }
-        if c2 != INVALID_CORNER_INDEX && !self.corner_table.try_set_opposite(c2, c1) {
-            return Err(invalid(c2));
-        }
+        *a = c2;
+        *b = c1;
         Ok(())
     }
 }
@@ -742,12 +742,34 @@ mod tests {
     }
 
     #[test]
-    fn invalid_opposite_corner_is_rejected_without_indexing() {
-        let mut decoder = EdgebreakerConnectivityDecoder::new(1, 3);
-
-        let status = decoder.set_opposite_corners(CornerIndex(3), CornerIndex(0));
-
-        assert!(status.is_err());
+    fn opposite_pair_failure_preserves_both_slots() {
+        let mut decoder = EdgebreakerConnectivityDecoder::new(2, 6);
+        for _ in 0..2 {
+            decoder.corner_table.try_push_face(2).unwrap();
+        }
+        decoder
+            .set_opposite_corners(CornerIndex(0), CornerIndex(3))
+            .unwrap();
+        let before = decoder.corner_table.opposite_corners.clone();
+        assert_eq!(before[0], CornerIndex(3));
+        assert_eq!(before[3], CornerIndex(0));
+        for (a, b) in [
+            (0, 3),
+            (3, 0),
+            (0, 4),
+            (1, 3),
+            (1, 1),
+            (6, 1),
+            (1, 6),
+            (u32::MAX, 1),
+            (1, u32::MAX),
+            (u32::MAX, u32::MAX),
+        ] {
+            assert!(decoder
+                .set_opposite_corners(CornerIndex(a), CornerIndex(b))
+                .is_err());
+            assert_eq!(decoder.corner_table.opposite_corners, before);
+        }
     }
 
     #[test]
