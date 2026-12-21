@@ -455,6 +455,14 @@ fn pack_dense<const W: usize>(
     columns: std::ops::Range<usize>,
     read: impl Fn([u8; W]) -> u32,
 ) {
+    // When this attribute fills each point, successive components are
+    // contiguous on both sides, even across a point boundary.
+    if columns.len() == total_dim {
+        for (d, &raw) in dst.iter_mut().zip(src.as_chunks::<W>().0) {
+            *d = read(raw);
+        }
+        return;
+    }
     // A one-component attribute, an intensity or a packed color, is common
     // enough to skip the per-point column loop for.
     if columns.len() == 1 {
@@ -547,6 +555,30 @@ fn read_as_u32(
 mod tests {
     use super::*;
     use crate::geometry_attribute::{GeometryAttributeType, PointAttribute};
+
+    #[test]
+    fn dense_full_rows_preserve_unsigned_components() {
+        let values = [0, 1, 255, 256, 65535, 65536, 1 << 31, u32::MAX, 17];
+        let mut packed = [0; 9];
+        let bytes = values.map(u32::to_le_bytes);
+        pack_dense(
+            bytes.as_flattened(),
+            &mut packed,
+            3,
+            0..3,
+            u32::from_le_bytes,
+        );
+        assert_eq!(packed, values);
+        let words = values.map(|v| (v as u16).to_le_bytes());
+        pack_dense(words.as_flattened(), &mut packed, 3, 0..3, |b| {
+            u32::from(u16::from_le_bytes(b))
+        });
+        assert_eq!(packed, values.map(|v| v & 0xffff));
+        pack_dense(&values.map(|v| v as u8), &mut packed, 3, 0..3, |[v]| {
+            u32::from(v)
+        });
+        assert_eq!(packed, values.map(|v| v & 0xff));
+    }
 
     #[test]
     fn encode_attributes_requires_fresh_transform_without_mutating_output() {

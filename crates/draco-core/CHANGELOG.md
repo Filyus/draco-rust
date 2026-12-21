@@ -28,7 +28,7 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   leaf bit coding (up to 64 bits per point), preserving byte-identical bitstreams.
   Empty pairs of folded bit planes skip entropy setup on 2.2 and later.
   Unsigned attributes spanning an entire point use a single contiguous
-  pass for unpacking.
+  pass for both packing and unpacking.
 - **Faster KD-tree point-cloud decoding.** The decoder specializes tree
   traversal and leaf unpacking for `dim = 3..=8` (`3..=6` on wasm32), inlines
   folded internal-node number decoding, bulk-loads bit streams from 64-bit

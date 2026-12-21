@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-159 rounds: 112 landed, 19 diagnostic, 15 null, 8 retracted, 5 rejected.
+160 rounds: 113 landed, 19 diagnostic, 15 null, 8 retracted, 5 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -199,6 +199,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [KD-Tree Constant Runs](#kd-tree-constant-runs) | landed | 65536 one-bit XYZ points, decode -10 to -13% |
 | [KD-Tree Full Row Unpacking](#kd-tree-full-row-unpacking) | landed | 65536 one-bit XYZ points, decode -29 to -36% |
 | [Empty Folded Plane Pairs](#empty-folded-plane-pairs) | landed | one-point XYZ encode -55 to -59% |
+| [KD-Tree Full Row Packing](#kd-tree-full-row-packing) | landed | 65536 one-bit XYZ points, encode -11 to -14% |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8813,3 +8814,18 @@ Same paired public benchmark as the constant run round, against
 `401f88d1`. One XYZ point took 2.00 to 0.88 us (-55 to -59%), 16 took
 2.39 to 1.43 us (-38 to -43%). At 65536 points with 12-bit coordinates
 the change was -2 to 0%. All encoded and decoded hashes matched.
+
+## KD-Tree Full Row Packing
+
+The encoder can also walk the scalars of an unsigned dense identity
+attribute directly when it covers the entire point. Against `20946b2f`,
+using the same paired public benchmark as the constant run round, median
+encode for 65536 XYZ points fell from 505 to 439 us at one bit (-11 to
+-14%) and from 3.65 to 3.53 ms at 12 bits (-2 to -8%). The 4096-point
+scalar control moved -1 to 0%. All encoded and decoded hashes matched.
+
+The 4096-point one-bit encode is sensitive to run order. Relative to
+`draco-core-v2.6.0` it took 7-16% longer after the zero-bit case in the
+ten-case sweep. In a separate process running widths 1, 0, 2, 1 at
+4096 points, it took 13-19% less time first and 35-37% less time last.
+The sign does not hold across workloads. Keep both orders for diagnosis.
