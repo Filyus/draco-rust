@@ -672,7 +672,9 @@ impl KdTreeAttributesDecoder {
 
         // Floats.
         let mut float_attr_index = 0usize;
-        for &att_id in &self.attribute_ids {
+        // Portable decode records one spec per ID, including integer attributes.
+        // Searching from the start for every float would be quadratic.
+        for (index, &att_id) in self.attribute_ids.iter().enumerate() {
             let attribute = point_cloud.try_attribute(att_id)?;
             let dt = attribute.data_type();
             if dt == DataType::Float32 {
@@ -686,8 +688,8 @@ impl KdTreeAttributesDecoder {
                     })?;
                 let spec = self
                     .attribute_specs
-                    .iter()
-                    .find(|s| s.att_id == att_id)
+                    .get(index)
+                    .filter(|s| s.att_id == att_id)
                     .ok_or_else(|| {
                         DracoError::general(format!(
                             "Attribute {att_id} has no decoded layout specification"
@@ -1145,6 +1147,60 @@ mod tests {
         assert!(decoder
             .decode_data_needed_by_portable_transforms(&mut point_cloud, &mut buffer)
             .is_err());
+    }
+
+    #[test]
+    #[cfg(all(feature = "encoder", feature = "point_cloud_decode"))]
+    fn many_float_attributes_decode_with_linear_growth() {
+        use crate::encoder_buffer::EncoderBuffer;
+        use crate::encoder_options::EncoderOptions;
+        use crate::point_cloud_decoder::PointCloudDecoder;
+        use crate::point_cloud_encoder::PointCloudEncoder;
+        use std::time::Instant;
+
+        fn fastest(count: i32) -> std::time::Duration {
+            let mut cloud = PointCloud::new();
+            cloud.set_num_points(1);
+            for _ in 0..count {
+                let mut att = PointAttribute::new();
+                att.init(
+                    GeometryAttributeType::Generic,
+                    1,
+                    DataType::Float32,
+                    false,
+                    1,
+                );
+                cloud.add_attribute(att);
+            }
+            let mut options = EncoderOptions::new();
+            options.set_encoding_method(1);
+            options.set_global_int("quantization_bits", 12);
+            let mut encoder = PointCloudEncoder::new();
+            encoder.set_point_cloud(cloud);
+            let mut bytes = EncoderBuffer::new();
+            encoder.encode(&options, &mut bytes).unwrap();
+            assert_eq!(bytes.data()[8], 1, "expected KD-tree");
+
+            (0..5)
+                .map(|_| {
+                    let mut decoded = PointCloud::new();
+                    let start = Instant::now();
+                    PointCloudDecoder::new()
+                        .decode(&mut DecoderBuffer::new(bytes.data()), &mut decoded)
+                        .unwrap();
+                    let elapsed = start.elapsed();
+                    assert_eq!(decoded.num_attributes(), count);
+                    elapsed
+                })
+                .min()
+                .unwrap()
+        }
+
+        // Four times as many descriptors cost about 4x for a single pass
+        // and approach 16x when each lookup scans all preceding descriptors.
+        let small = fastest(4096);
+        let large = fastest(16384);
+        assert!(large < small * 8, "4096: {small:?}, 16384: {large:?}");
     }
 
     #[test]

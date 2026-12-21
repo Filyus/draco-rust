@@ -34,6 +34,7 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tables computed once per leaf, unpacks single-component
   integer attributes without a copy call per value, and dequantizes `Float32`
   attributes directly from decoded integer columns into deferred output buffers.
+  Looking up layouts for many float attributes now takes linear time.
 - **Faster and leaner binary rANS and bit-stream coding.** Replaced per-bit
   division in binary rANS encoding with precomputed reciprocal multiplication,
   reduced per-bit branches in both rANS and direct bit coders, encoded the

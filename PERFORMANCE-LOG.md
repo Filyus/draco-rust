@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-155 rounds: 108 landed, 19 diagnostic, 15 null, 8 retracted, 5 rejected.
+156 rounds: 109 landed, 19 diagnostic, 15 null, 8 retracted, 5 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -195,6 +195,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [One Window Helper For DirectBitDecoder Reads](#one-window-helper-for-directbitdecoder-reads) | rejected | `shared window_64 for peek_window_64 / decode_leaf_rotated_32 / DirectBitReadBatch::read_bits: decode +0.5..+1.3% instructions, +0.5..+2.3% cycles at dim 3/4/6 (dim 8 -3.3..-4.3% at +0.1% instructions); probe/direct-bit-window-helper` |
 | [Constant-Axis Short-Circuit Via 8-Point Probe In best_axis_fixed](#constant-axis-short-circuit-via-8-point-probe-in-best_axis_fixed) | landed | `point_cloud_matrix kd-tree @0 73.3 -> 72.4 us/1k (2.58x -> 2.71x vs C++ 1.5.9; pos+rgb @0 2.88x–3.08x), volume pos+rgb @0 -6.8% isolated; drc-wasm +442 B gzip; full-scan branchy early exit rejected (+16% surface pos+rgb @0)` |
 | [64-Bit Leaf Rotation Decode And ≤64-Bit Batched Leaf Encode](#64-bit-leaf-rotation-decode-and-64-bit-batched-leaf-encode) | landed | `point_cloud_matrix kd-tree @0/5/8 encode 2.83/2.57/2.51x, decode 2.48/2.68/2.37x vs C++ 1.5.9; pos+rgb decode -2.5..-7.7% isolated (volume pos+rgb @0 6.68 -> 6.16 ms), struct dim=8 dec -9.0%; drc-wasm +472 B gzip; shift-chain decode_leaf_rotated_64 rejected` |
+| [KD-Tree Float Attribute Lookup](#kd-tree-float-attribute-lookup) | landed | 8192 scalar attributes, decode 8.67 to 1.23 ms |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8763,3 +8764,15 @@ leaf and move by placement alone. The `pos+rgb` decode gain the round reports
 comes from clouds whose leaves fit 64 bits, which this bench does not build; it
 is not reproduced here, and not contradicted.
 
+## KD-Tree Float Attribute Lookup
+
+On one point with 8192 scalar Float32 attributes, the per-attribute search
+introduced in `9f3be57b` made decode quadratic. Portable decode pushes one
+layout per ID in order, so the transform can check that ID at the same index.
+The growth test compares 4096 and 16384 attributes with input setup untimed.
+
+Windows x64, rustc 1.100, opt-probe release profile, CPU 0. Four paired
+process runs (AB, BA, BA, AB), each taking the median of nine public decodes
+including output drop. At 8192 attributes the median went from 8.67 ms
+at `1f1edbd6` to 1.23 ms with indexed lookup (-85 to -87% per pair).
+At 64 attributes it went from 9.75 to 9.20 us (-3 to -7%).
