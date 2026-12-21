@@ -674,10 +674,13 @@ impl CornerTable {
         corner: CornerIndex,
         visits: &mut usize,
     ) -> crate::status::Status {
+        #[cold]
+        #[inline(never)]
+        fn invalid_fan() -> crate::status::DracoError {
+            crate::status::DracoError::general("Invalid corner or cycle in vertex fan".to_string())
+        }
         if corner.0 as usize >= self.num_corners() || *visits >= self.num_corners() {
-            return Err(crate::status::DracoError::general(
-                "Invalid corner or cycle in vertex fan".to_string(),
-            ));
+            return Err(invalid_fan());
         }
         *visits += 1;
         Ok(())

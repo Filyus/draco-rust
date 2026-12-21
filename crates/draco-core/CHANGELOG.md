@@ -31,7 +31,8 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   an error if a vertex walk exceeds the corner count during encoding or decoding.
 
 - EdgeBreaker checks both ends of each opposite edge before linking them.
-  An invalid pair leaves both corners unchanged.
+  An invalid pair leaves both corners unchanged. Left and right symbols
+  use this check directly and report the two corner indices on failure.
 
 - An EdgeBreaker interior start face whose corners are not all different, or
   one of which already has an opposite, is now refused, as C++ Draco does. A

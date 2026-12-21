@@ -235,11 +235,6 @@ impl EdgebreakerConnectivityDecoder {
                     ));
                 }
                 let corner_a = self.active_corner("TOPOLOGY_R/L")?;
-                if self.corner_table.opposite(corner_a) != INVALID_CORNER_INDEX {
-                    return Err(DracoError::general(
-                        "Edge already opposite in TOPOLOGY_R/L".to_string(),
-                    ));
-                }
 
                 // This matches C++ `MeshEdgebreakerDecoderImpl::DecodeConnectivity()`:
                 // - Right: opp_corner = corner + 2, corner_l = corner + 1, corner_r = corner
@@ -253,6 +248,8 @@ impl EdgebreakerConnectivityDecoder {
                     (corner + 1, corner, corner + 2)
                 };
 
+                // R/L links just one pair. Its two slot checks cover the
+                // entire face, so no separate preflight is needed here.
                 self.set_opposite_corners(opp_corner, corner_a)?;
                 let new_vert_index = self.corner_table.add_new_vertex();
                 traversal_decoder.on_vertex_created(new_vert_index, symbol_id, opp_corner.0 as i32);
