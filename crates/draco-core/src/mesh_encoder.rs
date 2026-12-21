@@ -53,6 +53,14 @@ fn select_mesh_encoding_method(options: &EncoderOptions) -> i32 {
 /// `(min, max)` per-component position bounds, each present when computable.
 type PositionBounds = (Option<Vec<f64>>, Option<Vec<f64>>);
 
+/// Per-attribute transform state retained until the portable values have been
+/// written, so quantization and normal parameters can follow them in bitstream order.
+enum PendingTransform {
+    None,
+    Quantization(AttributeQuantizationTransform),
+    Normal(SequentialNormalAttributeEncoder),
+}
+
 /// Encoder for Draco triangle mesh bitstreams.
 ///
 /// A `MeshEncoder` takes a [`Mesh`] plus [`EncoderOptions`] and writes a
@@ -1455,8 +1463,7 @@ impl MeshEncoder {
         // C++ order: all EncodePortableAttribute calls, then all EncodeDataNeededByPortableTransform calls
 
         // Store transforms and encoders for later use in transform data encoding
-        let mut quantization_transforms: Vec<Option<AttributeQuantizationTransform>> = Vec::new();
-        let mut normal_encoders: Vec<Option<SequentialNormalAttributeEncoder>> = Vec::new();
+        let mut transforms = Vec::new();
         // Collected here rather than written straight to `self`, which is
         // borrowed as the `GeometryEncoder` the attribute encoders predict
         // against for as long as this loop runs.
@@ -1491,8 +1498,7 @@ impl MeshEncoder {
                     if let Some((method, transform)) = encoder.selected_prediction() {
                         predictions.push((i, method, transform));
                     }
-                    normal_encoders.push(Some(encoder));
-                    quantization_transforms.push(None);
+                    transforms.push((i, PendingTransform::Normal(encoder)));
                 }
                 2 => {
                     // Quantized attribute (mapping already applied at start of encode_attributes)
@@ -1551,8 +1557,7 @@ impl MeshEncoder {
                     }
 
                     self.attribute_quantization.push((i, q_transform.clone()));
-                    quantization_transforms.push(Some(q_transform));
-                    normal_encoders.push(None);
+                    transforms.push((i, PendingTransform::Quantization(q_transform)));
                 }
                 1 => {
                     // Integer attribute
@@ -1589,8 +1594,7 @@ impl MeshEncoder {
                     if let Some((method, transform)) = att_encoder.selected_prediction() {
                         predictions.push((i, method, transform));
                     }
-                    quantization_transforms.push(None);
-                    normal_encoders.push(None);
+                    transforms.push((i, PendingTransform::None));
                 }
                 0 => {
                     // Generic/float attribute
@@ -1601,8 +1605,7 @@ impl MeshEncoder {
                         &self.point_ids,
                         out_buffer,
                     )?;
-                    quantization_transforms.push(None);
-                    normal_encoders.push(None);
+                    transforms.push((i, PendingTransform::None));
                 }
                 _ => {
                     return Err(DracoError::general(format!(
@@ -1616,53 +1619,8 @@ impl MeshEncoder {
                 out_buffer.data().len() - portable_start;
         }
 
-        // Second pass: encode all TRANSFORM DATA
-        for i in 0..num_attributes {
-            let decoder_type = decoder_types[i as usize];
-            let transform_start = out_buffer.data().len();
-
-            match decoder_type {
-                3 => {
-                    // Normal attribute - encode octahedral transform data
-                    let bitstream_version = crate::version::bitstream_version(major, minor);
-                    if bitstream_version != 0 && bitstream_version < 0x0200 {
-                        continue;
-                    }
-                    if let Some(ref encoder) = normal_encoders[i as usize] {
-                        encoder
-                            .encode_data_needed_by_portable_transform(out_buffer)
-                            .map_err(|err| {
-                                DracoError::general(format!(
-                                    "Failed to encode normal transform data: {err}"
-                                ))
-                            })?;
-                    }
-                }
-                2 => {
-                    // Quantized attribute - encode quantization parameters,
-                    // unless the target version already carried them inline
-                    // ahead of the values.
-                    if self.quantization_parameters_are_inline(i) {
-                        continue;
-                    }
-                    if let Some(ref q_transform) = quantization_transforms[i as usize] {
-                        q_transform.encode_parameters(out_buffer).map_err(|e| {
-                            DracoError::general(format!(
-                                "Failed to encode quantization parameters: {e}"
-                            ))
-                        })?;
-                    }
-                }
-                1 | 0 => {
-                    // No transform data for integer/generic attributes
-                }
-                _ => {}
-            }
-
-            self.encode_stats.attribute_mut(i).transform_data_bytes +=
-                out_buffer.data().len() - transform_start;
-        }
-
+        // Second pass: write transform parameters after all attribute values.
+        self.write_transform_parameters(&transforms, out_buffer)?;
         self.attribute_predictions.extend(predictions);
         Ok(())
     }
@@ -1895,7 +1853,7 @@ impl MeshEncoder {
         // any attribute is encoded: a prediction scheme that reads a parent needs
         // the parent's portable values, and in a single pass the parent would not
         // exist yet for anything encoded ahead of it.
-        let mut quantization_transforms: Vec<Option<AttributeQuantizationTransform>> = Vec::new();
+        let mut transforms = Vec::new();
         // The copy each type-2 attribute encodes from, kept for pass two. A
         // parent's copy is not here: it is registered on `self`, where later
         // groups' predictors reach it, and pass two reads it there.
@@ -1932,7 +1890,7 @@ impl MeshEncoder {
                         rebuild_parent_point_map(att, &mut portable, point_ids, mesh.num_points())?;
                         parent_registrations.push((att_id, portable));
                     }
-                    quantization_transforms.push(None);
+                    transforms.push((att_id, PendingTransform::None));
                     continue;
                 }
                 let q_transform = init_quantization_transform(att, &self.options, att_id, 1)
@@ -1963,7 +1921,7 @@ impl MeshEncoder {
                     own_portables.push((att_id, portable));
                 }
                 quantized.push((att_id, q_transform.clone()));
-                quantization_transforms.push(Some(q_transform));
+                transforms.push((att_id, PendingTransform::Quantization(q_transform)));
             }
             // Accumulated across groups, not replaced: attributes are encoded one
             // group at a time and the position lives in its own, so replacing
@@ -1981,7 +1939,6 @@ impl MeshEncoder {
             .mesh
             .as_ref()
             .expect("mesh must be set before encoding");
-        let mut normal_encoders: Vec<Option<SequentialNormalAttributeEncoder>> = Vec::new();
         // See the sibling collection in `encode_attributes`: `self` is the
         // `GeometryEncoder` the attribute encoders borrow for the whole loop.
         let mut predictions = Vec::new();
@@ -2014,7 +1971,7 @@ impl MeshEncoder {
                     if let Some((method, transform)) = encoder.selected_prediction() {
                         predictions.push((att_id, method, transform));
                     }
-                    normal_encoders.push(Some(encoder));
+                    transforms[local_i].1 = PendingTransform::Normal(encoder);
                 }
                 2 => {
                     // The attribute's own copy: a parent's is registered on
@@ -2047,7 +2004,6 @@ impl MeshEncoder {
                     if let Some((method, transform)) = att_encoder.selected_prediction() {
                         predictions.push((att_id, method, transform));
                     }
-                    normal_encoders.push(None);
                 }
                 1 => {
                     let mut att_encoder = SequentialIntegerAttributeEncoder::new();
@@ -2064,13 +2020,11 @@ impl MeshEncoder {
                     if let Some((method, transform)) = att_encoder.selected_prediction() {
                         predictions.push((att_id, method, transform));
                     }
-                    normal_encoders.push(None);
                 }
                 0 => {
                     let mut att_encoder = SequentialAttributeEncoder::new();
                     att_encoder.init(att_id);
                     att_encoder.encode_values(mesh as &PointCloud, point_ids, out_buffer)?;
-                    normal_encoders.push(None);
                 }
                 _ => {
                     return Err(DracoError::general(format!(
@@ -2085,53 +2039,50 @@ impl MeshEncoder {
                 .portable_attribute_bytes += out_buffer.data().len() - portable_start;
         }
 
-        // Pass three, EncodeDataNeededByPortableTransforms: the parameters a
-        // decoder needs to undo each transform -- quantization ranges, and the
-        // octahedron's bit count. Separate from pass two because upstream emits
-        // every attribute's values first and only then every attribute's
-        // transform data, so the two cannot be interleaved.
-        for (local_i, &decoder_type) in decoder_types.iter().enumerate() {
-            let transform_start = out_buffer.data().len();
-            match decoder_type {
-                3 => {
-                    let major = out_buffer.version_major();
-                    let minor = out_buffer.version_minor();
-                    let bitstream_version = crate::version::bitstream_version(major, minor);
-                    if bitstream_version != 0 && bitstream_version < 0x0200 {
+        // Pass three: parameters follow all portable values in the group.
+        self.write_transform_parameters(&transforms, out_buffer)?;
+        self.attribute_predictions.extend(predictions);
+        Ok(())
+    }
+
+    /// Writes the deferred parameters in the same order as their portable values.
+    fn write_transform_parameters(
+        &mut self,
+        transforms: &[(i32, PendingTransform)],
+        out_buffer: &mut EncoderBuffer,
+    ) -> Status {
+        let version = out_buffer.bitstream_version();
+        for (att_id, transform) in transforms {
+            let start = out_buffer.data().len();
+            match transform {
+                PendingTransform::Normal(encoder) => {
+                    if version != 0 && version < 0x0200 {
                         continue;
                     }
-                    if let Some(ref encoder) = normal_encoders[local_i] {
-                        encoder
-                            .encode_data_needed_by_portable_transform(out_buffer)
-                            .map_err(|err| {
-                                DracoError::general(format!(
-                                    "Failed to encode normal transform data: {err}"
-                                ))
-                            })?;
-                    }
-                }
-                2 => {
-                    if self.quantization_parameters_are_inline(attr_ids[local_i]) {
-                        continue;
-                    }
-                    if let Some(ref q_transform) = quantization_transforms[local_i] {
-                        q_transform.encode_parameters(out_buffer).map_err(|e| {
+                    encoder
+                        .encode_data_needed_by_portable_transform(out_buffer)
+                        .map_err(|err| {
                             DracoError::general(format!(
-                                "Failed to encode quantization parameters: {e}"
+                                "Failed to encode normal transform data: {err}"
                             ))
                         })?;
-                    }
                 }
-                1 | 0 => {}
-                _ => {}
+                PendingTransform::Quantization(transform) => {
+                    if self.quantization_parameters_are_inline(*att_id) {
+                        continue;
+                    }
+                    transform.encode_parameters(out_buffer).map_err(|err| {
+                        DracoError::general(format!(
+                            "Failed to encode quantization parameters: {err}"
+                        ))
+                    })?;
+                }
+                PendingTransform::None => {}
             }
-
             self.encode_stats
-                .attribute_mut(attr_ids[local_i])
-                .transform_data_bytes += out_buffer.data().len() - transform_start;
+                .attribute_mut(*att_id)
+                .transform_data_bytes += out_buffer.data().len() - start;
         }
-
-        self.attribute_predictions.extend(predictions);
         Ok(())
     }
 
