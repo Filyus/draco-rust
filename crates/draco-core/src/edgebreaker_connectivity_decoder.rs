@@ -344,7 +344,9 @@ impl EdgebreakerConnectivityDecoder {
                     );
 
                     let first_corner = corner_n;
+                    let mut visits = 0;
                     while corner_n != INVALID_CORNER_INDEX {
+                        self.corner_table.visit_fan_corner(corner_n, &mut visits)?;
                         self.corner_table.map_corner_to_vertex(corner_n, vertex_p);
                         corner_n = self.corner_table.swing_left(corner_n);
                         if corner_n == first_corner {
@@ -556,7 +558,9 @@ impl EdgebreakerConnectivityDecoder {
             let start_corner = self.corner_table.left_most_corner(src_vert);
             if start_corner != INVALID_CORNER_INDEX {
                 let mut c = start_corner;
+                let mut visits = 0;
                 loop {
+                    self.corner_table.visit_fan_corner(c, &mut visits)?;
                     // Check logic: C++ "if (corner_table_->Vertex(cid) != src_vert) { Error }"
                     if self.corner_table.vertex(c) != src_vert {
                         return Err(DracoError::general(format!(
@@ -770,6 +774,16 @@ mod tests {
                 .is_err());
             assert_eq!(decoder.corner_table.opposite_corners, before);
         }
+    }
+
+    #[test]
+    fn decoded_strip_preserves_corner_invariants() {
+        let mut decoder = EdgebreakerConnectivityDecoder::new(3, 5);
+        let mut traversal = StaticTraversalDecoder::new(vec![4, 2, 3]);
+        decoder
+            .decode_connectivity(3, &mut traversal, true, 0)
+            .unwrap();
+        assert!(decoder.corner_table.validate_invariants());
     }
 
     #[test]

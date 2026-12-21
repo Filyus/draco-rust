@@ -51,6 +51,16 @@ impl MeshEdgebreakerTraversalPredictiveEncoder {
             .collect();
     }
 
+    pub(crate) fn try_init(&mut self, corner_table: &CornerTable) -> crate::status::Status {
+        self.init(corner_table);
+        if self.vertex_valences.contains(&-1) {
+            return Err(crate::status::DracoError::general(
+                "Invalid vertex valence".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     fn predict(&self, pivot: usize) -> i32 {
         match self.vertex_valences.get(pivot).copied() {
             Some(v) if v < 0 => INVALID_SYMBOL,

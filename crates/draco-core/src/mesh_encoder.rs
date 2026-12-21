@@ -2282,7 +2282,9 @@ impl MeshEncoder {
             let mut last_corner = first_corner;
             let mut corner = corner_table.swing_right(first_corner);
             let mut num_attribute_seams = 0usize;
+            let mut visits = 0;
             while corner != INVALID_CORNER_INDEX {
+                corner_table.visit_fan_corner(corner, &mut visits)?;
                 if seams.contains(last_corner) {
                     num_attribute_seams += 1;
                 }

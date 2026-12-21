@@ -19,6 +19,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Safety and Hardening
 
+- EdgeBreaker bounds vertex walks during merge, compaction, boundary
+  search and seam counting. Corner table reconstruction rejects repeated
+  visits. `CornerTable::valence` returns -1 on a failed walk and the mesh
+  encoder reports an error.
+
 - Geometric normal and legacy multi-parallelogram prediction now return
   an error if a vertex walk exceeds the corner count during encoding or decoding.
 

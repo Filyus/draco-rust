@@ -162,6 +162,7 @@ pub(crate) const PREV_LOCAL: [usize; 3] = [2, 0, 1];
 enum VertexCornersStatus {
     Populated,
     NeedsRebuild,
+    Invalid,
 }
 
 /// Whether any value is neither the `INVALID` sentinel nor below `bound`.
@@ -600,6 +601,9 @@ impl CornerTable {
         mark(&mut stages, InitStage::OppositeCorners);
 
         let vertex_corners_status = self.break_non_manifold_edges(num_vertices);
+        if vertex_corners_status == VertexCornersStatus::Invalid {
+            return false;
+        }
         mark(&mut stages, InitStage::BreakNonManifoldEdges);
 
         if vertex_corners_status == VertexCornersStatus::NeedsRebuild
@@ -975,11 +979,8 @@ impl CornerTable {
 
     /// Breaks non-manifold edges caused by 1-ring folds around a vertex.
     ///
-    /// Returns `true` if `self.vertex_corners` was populated in the same pass
-    /// (clean manifold meshes without degenerate faces), allowing `init_inner`
-    /// to skip `compute_vertex_corners`. Returns `false` (leaving
-    /// `self.vertex_corners` cleared) whenever `compute_vertex_corners` must
-    /// still run.
+    /// Reports whether the vertex map was populated here, needs a separate
+    /// rebuild, or could not be constructed because a fan walk failed.
     fn break_non_manifold_edges(&mut self, num_vertices: usize) -> VertexCornersStatus {
         // This function detects and breaks non-manifold edges that are caused by
         // folds in 1-ring neighborhood around a vertex. Non-manifold edges can occur
@@ -1074,6 +1075,9 @@ impl CornerTable {
                     {
                         break;
                     }
+                    if left_walk.len() >= self.num_corners() {
+                        return VertexCornersStatus::Invalid;
+                    }
                     current_c = next_c;
                     left_walk.push(next_c);
                 }
@@ -1102,7 +1106,12 @@ impl CornerTable {
 
                 // Swing right from the first corner and check if all visited edges
                 // are unique.
+                let mut visits = 0;
                 loop {
+                    if visits >= self.num_corners() {
+                        return VertexCornersStatus::Invalid;
+                    }
+                    visits += 1;
                     visited_corners[current_c.0 as usize] = true;
 
                     // Each new edge is defined by the pivot vertex (that is the same for
@@ -1458,6 +1467,11 @@ impl CornerTable {
     }
 
     pub fn compute_vertex_corners(&mut self, mut num_vertices: usize) -> bool {
+        if self.opposite_corners.len() != self.num_corners()
+            || !self.num_corners().is_multiple_of(3)
+        {
+            return false;
+        }
         self.num_original_vertices = num_vertices;
         self.vertex_corners
             .resize(num_vertices, INVALID_CORNER_INDEX);
@@ -1487,9 +1501,8 @@ impl CornerTable {
                 // visited on another corner of the same original vertex, we must
                 // create a new vertex (non-manifold handling).
                 let mut is_non_manifold_vertex = false;
-                if v.0 as usize >= visited_vertices.len() {
-                    // Defensive: grow visited_vertices if corner table had larger index.
-                    visited_vertices.resize(v.0 as usize + 1, false);
+                if v == INVALID_VERTEX_INDEX || v.0 as usize >= visited_vertices.len() {
+                    return false;
                 }
                 if visited_vertices[v.0 as usize] {
                     self.vertex_corners.push(INVALID_CORNER_INDEX);
@@ -1507,7 +1520,12 @@ impl CornerTable {
                 // which SwingLeft returns invalid - i.e., boundary corner).
                 let mut act_c = c;
                 while act_c != INVALID_CORNER_INDEX {
-                    visited_corners[act_c.0 as usize] = true;
+                    let Some(seen) = visited_corners.get_mut(act_c.0 as usize) else {
+                        return false;
+                    };
+                    if std::mem::replace(seen, true) {
+                        return false;
+                    }
                     // Vertex will eventually point to the left most corner.
                     self.vertex_corners[v.0 as usize] = act_c;
                     if is_non_manifold_vertex {
@@ -1525,7 +1543,12 @@ impl CornerTable {
                     // initial corner to mark all corners in the opposite direction.
                     act_c = self.swing_right(c);
                     while act_c != INVALID_CORNER_INDEX {
-                        visited_corners[act_c.0 as usize] = true;
+                        let Some(seen) = visited_corners.get_mut(act_c.0 as usize) else {
+                            return false;
+                        };
+                        if std::mem::replace(seen, true) {
+                            return false;
+                        }
                         if is_non_manifold_vertex {
                             // Update vertex index in the corresponding face.
                             self.corner_to_vertex_map[act_c.0 as usize] = v;
@@ -1550,11 +1573,14 @@ impl CornerTable {
     /// Validates basic corner-table invariants. Returns true if all checks pass.
     /// Note: this is an O(N) check intended for debug builds only (invoked via debug_assert!).
     pub fn validate_invariants(&self) -> bool {
+        if self.opposite_corners.len() != self.num_corners() {
+            return false;
+        }
         // Opposite corner symmetry: opposite(opposite(c)) == c or INVALID
         for c in 0..self.num_corners() {
             let ci = CornerIndex(c as u32);
             let o = self.opposite_internal(ci);
-            if o != INVALID_CORNER_INDEX && self.opposite_internal(o) != ci {
+            if o == ci || (o != INVALID_CORNER_INDEX && self.opposite_internal(o) != ci) {
                 debug_log!(
                     "CornerTable invariant failed: opposite(opposite({})) != {} (got {})",
                     c,
@@ -1598,31 +1624,64 @@ impl CornerTable {
 
         true
     }
+
+    /// Number of incident edges, zero for an isolated vertex, or -1 if
+    /// the fan walk fails or the count cannot be represented.
     pub fn valence(&self, v: VertexIndex) -> i32 {
-        let mut valence = 0;
+        let mut valence = 0usize;
         let start_corner = self.left_most_corner(v);
         if start_corner == INVALID_CORNER_INDEX {
             return 0;
         }
         let mut act_c = start_corner;
         loop {
-            valence += 1;
+            if self.visit_fan_corner(act_c, &mut valence).is_err() {
+                return -1;
+            }
             act_c = self.swing_right(act_c);
             if act_c == start_corner {
                 break;
             }
             if act_c == INVALID_CORNER_INDEX {
                 // If we are on a boundary we need to add 1 to the valence (one extra edge).
-                valence += 1;
+                valence = valence.saturating_add(1);
                 break;
             }
         }
-        valence
+        i32::try_from(valence).unwrap_or(-1)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn malformed_fans_are_rejected_during_rebuild_and_valence() {
+        for (first, second, target) in [(2, 5, 4), (1, 4, 5), (2, 5, 10), (1, 4, 10)] {
+            let mut table = CornerTable::new(2);
+            for (i, v) in [0, 1, 2, 0, 2, 3].into_iter().enumerate() {
+                table.map_corner_to_vertex(CornerIndex(i as u32), VertexIndex(v));
+            }
+            table.vertex_corners = vec![CornerIndex(0)];
+            table.set_opposite(CornerIndex(first), CornerIndex(target));
+            table.set_opposite(CornerIndex(second), CornerIndex(target));
+            if first == 2 {
+                assert_eq!(table.valence(VertexIndex(0)), -1);
+            }
+            assert!(!table.compute_vertex_corners(4));
+        }
+    }
+
+    #[test]
+    fn valence_counts_boundary_edges_and_isolated_vertices() {
+        let mut table = CornerTable::default();
+        assert!(table.init(&[[0, 1, 2], [0, 2, 3], [0, 3, 1]].map(|f| f.map(VertexIndex))));
+        assert_eq!(table.valence(VertexIndex(0)), 3);
+        assert_eq!(table.valence(VertexIndex(1)), 3);
+        let isolated = table.add_new_vertex();
+        assert_eq!(table.valence(isolated), 0);
+        table.set_opposite(CornerIndex(0), CornerIndex(0));
+        assert!(!table.validate_invariants());
+    }
 
     /// Pairs of face lists with the same corner count, the second all
     /// degenerate: links between the first's faces would fit the second's

@@ -62,6 +62,16 @@ impl MeshEdgebreakerTraversalValenceEncoder {
         self.context_symbols = vec![Vec::new(); num_unique_valences];
     }
 
+    pub(crate) fn try_init(&mut self, corner_table: &CornerTable) -> crate::status::Status {
+        self.init(corner_table);
+        if self.vertex_valences.contains(&-1) {
+            return Err(crate::status::DracoError::general(
+                "Invalid vertex valence".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn new_corner_reached(&mut self, corner: CornerIndex) {
         self.last_corner = corner;
     }

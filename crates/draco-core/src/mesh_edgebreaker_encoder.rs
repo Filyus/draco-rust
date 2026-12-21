@@ -342,14 +342,14 @@ impl MeshEdgebreakerEncoder {
         &self,
         corner_table: &CornerTable,
         face_id: FaceIndex,
-    ) -> (CornerIndex, bool) {
+    ) -> Result<(CornerIndex, bool), DracoError> {
         let mut corner_index = corner_table.first_corner(face_id);
 
         for _ in 0..3 {
             // Check for boundary edge
             if corner_table.opposite(corner_index) == INVALID_CORNER_INDEX {
                 // Boundary edge found - exterior configuration
-                return (corner_index, false);
+                return Ok((corner_index, false));
             }
 
             // Check for boundary vertex
@@ -363,20 +363,22 @@ impl MeshEdgebreakerEncoder {
             {
                 // Boundary vertex found. Find the first boundary edge attached to the point.
                 let mut right_corner = corner_index;
+                let mut visits = 0;
                 while right_corner != INVALID_CORNER_INDEX {
+                    corner_table.visit_fan_corner(right_corner, &mut visits)?;
                     corner_index = right_corner;
                     right_corner = corner_table.swing_right(right_corner);
                 }
                 // corner_index now lies on a boundary edge and its previous corner is
                 // guaranteed to be the opposite corner of the boundary edge.
-                return (corner_table.previous(corner_index), false);
+                return Ok((corner_table.previous(corner_index), false));
             }
 
             corner_index = corner_table.next(corner_index);
         }
 
         // Interior configuration: return the current corner (loops back to first after 3 iterations)
-        (corner_index, true)
+        Ok((corner_index, true))
     }
 
     // Returns (point_ids, data_to_corner_map, vertex_to_data_map) as a tuple.
@@ -433,7 +435,7 @@ impl MeshEdgebreakerEncoder {
         #[cfg(feature = "edgebreaker_valence_encode")]
         if self.traversal == EdgebreakerTraversal::Valence {
             let mut ve = MeshEdgebreakerTraversalValenceEncoder::new();
-            ve.init(corner_table);
+            ve.try_init(corner_table)?;
             self.valence_encoder = Some(ve);
         } else {
             self.valence_encoder = None;
@@ -468,7 +470,7 @@ impl MeshEdgebreakerEncoder {
             }
 
             let (start_corner, interior_config) =
-                self.find_init_face_configuration(corner_table, face_id);
+                self.find_init_face_configuration(corner_table, face_id)?;
             self.init_face_configurations.push(interior_config);
 
             if interior_config {
@@ -1713,7 +1715,7 @@ impl MeshEdgebreakerEncoder {
         };
 
         let mut encoder = MeshEdgebreakerTraversalPredictiveEncoder::new();
-        encoder.init(corner_table);
+        encoder.try_init(corner_table)?;
         for i in 0..self.symbols.len() {
             let last_corner = match self.symbol_to_encoder_corner.get(i) {
                 Some(&c)
@@ -2386,6 +2388,19 @@ mod tests {
     use crate::draco_types::DataType;
     use crate::geometry_attribute::{GeometryAttributeType, PointAttribute};
     use crate::geometry_indices::AttributeValueIndex;
+
+    #[test]
+    fn boundary_search_rejects_a_closed_fan_marked_as_a_hole() {
+        let mut table = CornerTable::new(1);
+        table.map_corner_to_vertex(CornerIndex(0), VertexIndex(0));
+        table.set_opposite(CornerIndex(0), CornerIndex(1));
+        table.set_opposite(CornerIndex(2), CornerIndex(1));
+        let mut encoder = MeshEdgebreakerEncoder::new(1, 3);
+        encoder.vertex_hole_id = vec![0; 3];
+        assert!(encoder
+            .find_init_face_configuration(&table, FaceIndex(0))
+            .is_err());
+    }
 
     /// The seam marking `build` has to reproduce, read the plain way: per
     /// corner, through the corner table's own navigation and the attribute's
