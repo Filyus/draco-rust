@@ -8,6 +8,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### API
+
+- `PointCloudEncoder` reuses packed KD-tree 2.3 points across encodes.
+  Use `PointCloudEncoder::release_spare_storage()` to free the working buffer.
+
 ### Safety and Hardening
 
 - A KD-tree run that repeats one point without reading the stream now

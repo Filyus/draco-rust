@@ -213,6 +213,22 @@ pub struct PointDVector {
 }
 
 impl PointDVector {
+    /// Packing overwrites every component, including rows permuted by a
+    /// previous encode. Drop an undersized buffer before allocating a new one.
+    #[cfg(feature = "encoder")]
+    pub(crate) fn for_packing(spare: Option<Self>, num_points: usize, dimension: usize) -> Self {
+        let len = num_points * dimension;
+        if let Some(mut points) = spare {
+            if points.data.capacity() >= len {
+                points.data.resize(len, 0);
+                points.num_points = num_points;
+                points.dimension = dimension;
+                return points;
+            }
+        }
+        Self::new(num_points, dimension)
+    }
+
     pub fn new(num_points: usize, dimension: usize) -> Self {
         Self {
             data: vec![0; num_points * dimension],

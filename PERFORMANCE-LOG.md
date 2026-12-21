@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-161 rounds: 113 landed, 20 diagnostic, 15 null, 8 retracted, 5 rejected.
+162 rounds: 114 landed, 20 diagnostic, 15 null, 8 retracted, 5 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -201,6 +201,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Empty Folded Plane Pairs](#empty-folded-plane-pairs) | landed | one-point XYZ encode -55 to -59% |
 | [KD-Tree Full Row Packing](#kd-tree-full-row-packing) | landed | 65536 one-bit XYZ points, encode -11 to -14% |
 | [Windows Heap State In KD-Tree Timings](#windows-heap-state-in-kd-tree-timings) | diagnostic | 4096 one-bit XYZ points, encode +13 to +25% before heap warm-up and -35 to -38% after |
+| [Reusing Packed KD-Tree Points](#reusing-packed-kd-tree-points) | landed | 4096 one-bit XYZ points, repeated encode -48 to -56% early and -3 to -6% with heap warm-up |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8865,3 +8866,32 @@ that pay this cost. The warm run isolates throughput for this buffer size.
 Build `cargo build --release --manifest-path tools/opt-probe/Cargo.toml --example kd_tree_edges`.
 Run the binary in separate processes with and without `--warm-heap`.
 Add `--order` to both runs to put the same one-bit case first and last.
+
+## Reusing Packed KD-Tree Points
+
+`PointCloudEncoder` keeps the permuted `PointDVector` after a successful
+2.3 KD-tree encode. The next transform writes all columns again. A new
+layout can use the same allocation if its scalar count fits. The cost is
+four bytes per scalar at the high water mark (48 KiB for 4096 XYZ points).
+`release_spare_storage()` frees it without dropping the assigned cloud.
+
+Compared with `4015d6d1` on Windows x64, rustc 1.100, CPU 0, release
+profile. Both builds ran `kd_tree_edges --reuse`, assigning one input per
+case outside the clock and creating a fresh output buffer per call. Four
+process pairs (AB, BA, BA, AB), each taking the median of seven batches
+of 500000 / (points + 64) calls. All stream and decoded hashes matched.
+
+| Uint32 XYZ, speed 0 | Before | Reuse | Paired encode change |
+| --- | ---: | ---: | ---: |
+| 4096 one-bit, first in `--order` | 29.25 us | 14.58 us | -48 to -56% |
+| Same input, last in `--order` | 14.97 us | 14.40 us | -3 to -5% |
+| 4096 one-bit, `--warm-heap` | 14.84 us | 14.38 us | -3 to -6% |
+| 65536 one-bit, `--warm-heap` | 226.04 us | 210.55 us | -4 to -10% |
+| 65536 12-bit, `--warm-heap` | 3.34 ms | 3.34 ms | -2 to +2% |
+
+The first row still measures repeated calls after setup. A separate
+counter run saw 12 page faults per encode there before reuse and zero
+after. Heap history also affected the interleaved decoder, whose last
+one-bit case in `--order` took 2.4 us before and 3.3 us after. Decoder
+code was unchanged. With a fresh encoder per call and `--warm-heap`,
+4096 one-bit encode ranged from -9 to +2%.

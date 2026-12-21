@@ -1,5 +1,6 @@
 use crate::compression_config::EncodedGeometryType;
 use crate::draco_types::DataType;
+use crate::dynamic_integer_points_kd_tree::PointDVector;
 use crate::encode_stats::EncodedSizeStats;
 use crate::encoder_buffer::EncoderBuffer;
 use crate::encoder_options::EncoderOptions;
@@ -369,6 +370,7 @@ pub trait GeometryEncoder {
 /// ```
 pub struct PointCloudEncoder {
     point_cloud: Option<PointCloud>,
+    kd_tree_scratch: Option<PointDVector>,
     options: EncoderOptions,
     encoded_point_cloud_info: Option<EncodedPointCloudInfo>,
 }
@@ -442,6 +444,7 @@ impl PointCloudEncoder {
     pub fn new() -> Self {
         Self {
             point_cloud: None,
+            kd_tree_scratch: None,
             options: EncoderOptions::default(),
             encoded_point_cloud_info: None,
         }
@@ -462,6 +465,12 @@ impl PointCloudEncoder {
         self.point_cloud = Some(pc);
     }
 
+    /// Releases the KD-tree working buffer without changing the assigned
+    /// cloud or the last encode report.
+    pub fn release_spare_storage(&mut self) {
+        self.kd_tree_scratch = None;
+    }
+
     /// Encodes a point cloud into an owned Draco bitstream.
     ///
     /// Use [`Self::encode`] to reuse an output buffer or read the encode information.
@@ -477,6 +486,11 @@ impl PointCloudEncoder {
     ///
     /// A point cloud must have been provided with
     /// [`set_point_cloud`](PointCloudEncoder::set_point_cloud) first.
+    ///
+    /// KD-tree 2.3 encoding keeps a working buffer for subsequent calls,
+    /// including after replacing the cloud. It holds one `u32` per point
+    /// per attribute component at the largest size used. Call
+    /// [`Self::release_spare_storage`] to free it early.
     ///
     /// # Errors
     ///
@@ -596,7 +610,7 @@ impl PointCloudEncoder {
 
             // Init (Transform attributes to portable format)
             att_encoder
-                .transform_attributes_to_portable_format(pc, &self.options)
+                .transform_with_scratch(pc, &self.options, self.kd_tree_scratch.take())
                 .map_err(|err| err.context("Failed to transform attributes"))?;
 
             // Note: KD-tree encoding does NOT write an encoder type identifier byte.
@@ -612,9 +626,11 @@ impl PointCloudEncoder {
 
             // Encode Attributes (Portable Data)
             let joint_portable_start = out_buffer.data().len();
-            att_encoder
-                .encode_attributes(&self.options, out_buffer)
-                .map_err(|err| err.context("Failed to encode attributes"))?;
+            self.kd_tree_scratch = Some(
+                att_encoder
+                    .encode_and_return_scratch(&self.options, out_buffer)
+                    .map_err(|err| err.context("Failed to encode attributes"))?,
+            );
             encode_stats.joint_portable_attributes_bytes +=
                 out_buffer.data().len() - joint_portable_start;
 
@@ -950,5 +966,112 @@ impl PointCloudEncoder {
     /// Returns the geometry type produced by this encoder.
     pub fn get_geometry_type(&self) -> EncodedGeometryType {
         EncodedGeometryType::PointCloud
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cloud(n: usize, components: u8, float: bool) -> PointCloud {
+        let mut pc = PointCloud::new();
+        pc.set_num_points(n);
+        let mut att = PointAttribute::new();
+        att.init(
+            GeometryAttributeType::Generic,
+            components,
+            DataType::Uint32,
+            false,
+            n,
+        );
+        for (i, dst) in att
+            .buffer_mut()
+            .data_mut()
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            *dst = ((i * 73 % 257) as u32).to_le_bytes();
+        }
+        pc.add_attribute(att);
+        if float {
+            let mut att = PointAttribute::new();
+            att.init(
+                GeometryAttributeType::Generic,
+                1,
+                DataType::Float32,
+                false,
+                n,
+            );
+            for (i, dst) in att
+                .buffer_mut()
+                .data_mut()
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                *dst = (i as f32).to_le_bytes();
+            }
+            pc.add_attribute(att);
+        }
+        pc
+    }
+
+    #[test]
+    fn kd_tree_reuses_storage_across_layouts_and_releases_it_on_request() {
+        let mut options = EncoderOptions::new();
+        options.set_encoding_method(1);
+        options.set_global_int("quantization_bits", 12);
+        let mut encoder = PointCloudEncoder::new();
+        let mut address = None;
+        // Change the stride at equal length, shrink, regrow, then exceed capacity.
+        for (n, components, float) in [
+            (128, 3, false),
+            (96, 3, true),
+            (7, 1, false),
+            (128, 3, false),
+            (257, 2, true),
+        ] {
+            let pc = cloud(n, components, float);
+            let expected = PointCloudEncoder::encode_to_vec(pc.clone(), &options).unwrap();
+            encoder.set_point_cloud(pc);
+            let mut out = EncoderBuffer::new();
+            encoder.encode(&options, &mut out).unwrap();
+            assert_eq!(out.data(), expected);
+            let scratch = encoder.kd_tree_scratch.as_mut().unwrap().as_mut_slice();
+            if scratch.len() <= 384 {
+                assert_eq!(*address.get_or_insert(scratch.as_ptr()), scratch.as_ptr());
+            }
+            // Expose any unwritten columns on the next encode.
+            scratch.fill(u32::MAX);
+        }
+        let report = encoder.encoded_point_cloud_info().unwrap().clone();
+        encoder.release_spare_storage();
+        assert!(encoder.kd_tree_scratch.is_none());
+        assert_eq!(encoder.encoded_point_cloud_info(), Some(&report));
+        assert_eq!(encoder.point_cloud().unwrap().num_points(), 257);
+    }
+
+    #[test]
+    fn failed_quantization_does_not_publish_partially_repacked_points() {
+        let mut options = EncoderOptions::new();
+        options.set_encoding_method(1);
+        let mut encoder = PointCloudEncoder::new();
+        encoder.set_point_cloud(cloud(128, 3, false));
+        encoder.encode(&options, &mut EncoderBuffer::new()).unwrap();
+        let pc = cloud(64, 2, true);
+        encoder.set_point_cloud(pc.clone());
+        options.set_global_int("quantization_bits", 33);
+        assert!(encoder.encode(&options, &mut EncoderBuffer::new()).is_err());
+        assert!(encoder.encoded_point_cloud_info().is_none());
+        options.set_global_int("quantization_bits", 10);
+        let mut out = EncoderBuffer::new();
+        encoder.encode(&options, &mut out).unwrap();
+        assert_eq!(
+            out.data(),
+            PointCloudEncoder::encode_to_vec(pc, &options).unwrap()
+        );
     }
 }

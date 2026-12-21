@@ -70,6 +70,15 @@ impl KdTreeAttributesEncoder {
         point_cloud: &PointCloud,
         options: &EncoderOptions,
     ) -> Status {
+        self.transform_with_scratch(point_cloud, options, None)
+    }
+
+    pub(crate) fn transform_with_scratch(
+        &mut self,
+        point_cloud: &PointCloud,
+        options: &EncoderOptions,
+        spare: Option<PointDVector>,
+    ) -> Status {
         self.attribute_quantization_transforms.clear();
         self.min_signed_values.clear();
         self.point_vector = None;
@@ -84,7 +93,7 @@ impl KdTreeAttributesEncoder {
         self.num_components = total_components;
 
         let total_dim = total_components as usize;
-        let mut point_vector = PointDVector::new(num_points, total_dim);
+        let mut point_vector = PointDVector::for_packing(spare, num_points, total_dim);
         let mut num_processed_components: usize = 0;
 
         for &att_id in &self.attribute_ids {
@@ -192,6 +201,15 @@ impl KdTreeAttributesEncoder {
         options: &EncoderOptions,
         out_buffer: &mut EncoderBuffer,
     ) -> Status {
+        self.encode_and_return_scratch(options, out_buffer)
+            .map(drop)
+    }
+
+    pub(crate) fn encode_and_return_scratch(
+        &mut self,
+        options: &EncoderOptions,
+        out_buffer: &mut EncoderBuffer,
+    ) -> Result<PointDVector, DracoError> {
         let mut point_vector = self.point_vector.take().ok_or_else(|| {
             DracoError::general(
                 "transform_attributes_to_portable_format must run before encode_attributes",
@@ -231,7 +249,7 @@ impl KdTreeAttributesEncoder {
         let mut encoder =
             DynamicIntegerPointsKdTreeEncoder::new(compression_level, self.num_components);
         encoder.encode_points_auto_bits(&mut point_vector, out_buffer);
-        Ok(())
+        Ok(point_vector)
     }
 
     /// Writes the pre-2.3 layout, as Draco 1.0 to 1.2 wrote it in
