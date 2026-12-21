@@ -269,7 +269,7 @@ where
     fn compute_original_values(
         &mut self,
         data: &mut [DataType],
-        _size: usize,
+        size: usize,
         num_components: usize,
         _entry_to_point_id_map: Option<crate::prediction_scheme::EntryToPointIdMap<'_>>,
     ) -> Status {
@@ -291,6 +291,14 @@ where
         let Some(data_to_corner_map) = self.mesh_data.data_to_corner_map() else {
             return Err(missing("data-to-corner map"));
         };
+        // The first value is decoded separately, before the fan walks.
+        if data_to_corner_map.is_empty() {
+            return if size == 0 {
+                Ok(())
+            } else {
+                Err(missing("corner for the first value"))
+            };
+        }
         let Some(required_values) = data_to_corner_map.len().checked_mul(num_components) else {
             return Err(DracoError::general(
                 "Multi-parallelogram prediction value count overflow".to_string(),
@@ -453,6 +461,26 @@ mod tests {
             .compute_original_values(&mut out, 3, 1, None)
             .is_ok());
         assert_eq!(out, [10, 12, 15]);
+    }
+
+    #[test]
+    fn empty_corner_map_requires_empty_output() {
+        let table = CornerTable::new(0);
+        let mut mesh_data = MeshPredictionSchemeData::new();
+        mesh_data.set(&table, &[], &[]);
+        let mut decoder =
+            MeshPredictionSchemeMultiParallelogramDecoder::<i32, IdentityTransform>::new(
+                IdentityTransform,
+                mesh_data,
+            );
+        decoder
+            .compute_original_values(&mut [], 0, 3, None)
+            .unwrap();
+        let mut output = [7; 3];
+        assert!(decoder
+            .compute_original_values(&mut output, 3, 3, None)
+            .is_err());
+        assert_eq!(output, [7; 3]);
     }
 
     #[test]

@@ -19,6 +19,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Safety and Hardening
 
+- Legacy multi-parallelogram decoding handles an empty corner map without
+  accessing the first output value. A nonzero request requires a corner.
+
 - EdgeBreaker bounds vertex walks during merge, compaction, boundary
   search and seam counting. Corner table reconstruction rejects repeated
   visits. `CornerTable::valence` returns -1 on a failed walk and the mesh
