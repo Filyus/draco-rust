@@ -864,6 +864,14 @@ fn unpack_rows<const W: usize>(
     write: impl Fn(u32) -> [u8; W],
 ) {
     let num_components = columns.len();
+    // A single attribute spans each row. The validated slices then have
+    // one output slot per input scalar, with no gaps between points.
+    if num_components == total_dimensionality {
+        for (d, &v) in dst.as_chunks_mut::<W>().0.iter_mut().zip(src) {
+            *d = write(v);
+        }
+        return;
+    }
     if num_components == 1 {
         let offset = columns.start;
         for (src_entry, d) in src
@@ -1040,8 +1048,8 @@ mod tests {
         assert!(err.message().contains("past the attribute buffer"), "{err}");
     }
 
-    /// The dense writer has its own arm for one-component columns; both arms
-    /// are compared with a per-component reference over every type, width
+    /// Compare full rows, single columns and partial rows with a
+    /// per-component reference over every type, width
     /// and column window a decoded point of up to five values allows.
     #[test]
     fn kd_tree_dense_rows_match_a_per_component_write() {

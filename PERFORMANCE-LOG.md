@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-157 rounds: 110 landed, 19 diagnostic, 15 null, 8 retracted, 5 rejected.
+158 rounds: 111 landed, 19 diagnostic, 15 null, 8 retracted, 5 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -197,6 +197,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [64-Bit Leaf Rotation Decode And ≤64-Bit Batched Leaf Encode](#64-bit-leaf-rotation-decode-and-64-bit-batched-leaf-encode) | landed | `point_cloud_matrix kd-tree @0/5/8 encode 2.83/2.57/2.51x, decode 2.48/2.68/2.37x vs C++ 1.5.9; pos+rgb decode -2.5..-7.7% isolated (volume pos+rgb @0 6.68 -> 6.16 ms), struct dim=8 dec -9.0%; drc-wasm +472 B gzip; shift-chain decode_leaf_rotated_64 rejected` |
 | [KD-Tree Float Attribute Lookup](#kd-tree-float-attribute-lookup) | landed | 8192 scalar attributes, decode 8.67 to 1.23 ms |
 | [KD-Tree Constant Runs](#kd-tree-constant-runs) | landed | 65536 one-bit XYZ points, decode -10 to -13% |
+| [KD-Tree Full Row Unpacking](#kd-tree-full-row-unpacking) | landed | 65536 one-bit XYZ points, decode -29 to -36% |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8789,3 +8790,13 @@ The 12-bit control moved -2 to +3%. Encoded and decoded hashes matched.
 Windows x64, rustc 1.100, opt-probe release profile, CPU 0, AB/BA/BA/AB.
 Each process took the median of seven batches, 500000 / (points + 64)
 calls per batch including output drop. Forced KD-tree at speed 0.
+
+## KD-Tree Full Row Unpacking
+
+Against `c01d79f5`, reuse the validated source and destination lengths
+to unpack consecutive unsigned components in a single loop when the
+attribute spans the full point. Same public benchmark and paired order
+as the constant run round. For 65536 XYZ points the median decode time
+fell from 379 to 257 us at one bit (-29 to -36%) and from 1.36 to
+1.28 ms at 12 bits (-4 to -10%). The scalar control ranged from -6 to
++5%. All ten pairs of encoded and decoded hashes matched.
