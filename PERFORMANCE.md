@@ -48,13 +48,13 @@ in [`PERFORMANCE-LOG.md`](PERFORMANCE-LOG.md#draco-157-vs-159-on-the-same-rust-c
 
 File: `tools/perf-suite`, its own workspace
 
-Every comparison this document quotes, in one run: the seeded sweep (three
-runs, their median), `model_matrix` at speeds 4 and 10, the large sequential
-meshes, the point clouds, the
-real models, the grid encode and decode, the encode/decode matrix, KTX2
-transcoding and Zstd.
-Before a release that claims a speed change, and whenever a table here is
-re-taken, take it from this rather than from one harness by hand.
+The suite runs the seeded sweep three times and reports the median.
+It also covers `model_matrix` at speeds 4 and 10, large sequential meshes,
+point clouds, real models, grid encode and decode, the encode/decode
+matrix, KTX2 transcoding and Zstd. Use the suite to refresh those tables
+and before a release that claims a speed change. The separate
+[2.6.0 comparison](#changes-since-draco-core-260) uses the `opt-probe`
+generators and two Rust revisions.
 
 ```sh
 DRACO_CPP_BUILD_DIR=... DRACO_CPP_SOURCE_DIR=... ZSTD_SOURCE_DIR=... \
@@ -85,46 +85,103 @@ Without `ZSTD_SOURCE_DIR` the Zstd step is skipped and the report says so.
 
 ## Speed Snapshot
 
-Seeded synthetic sweep, position-only, 12 meshes over 4 families: `us` per
-1,000 faces, the median over the meshes of a run, then the median over three
-runs. Measured 2026-12-17 at `c5559b12` with `tools/perf-suite`, every step
-pinned to one core, against stock C++ Draco 1.5.9:
+The tables below compare `403266ff` with stock C++ Draco 1.5.9 on
+2026-12-22 (local date), Windows x64, Ryzen AI 7 350, logical CPU 0.
+Ratios above 1x favor Rust. With the reference paths set as above, run
+the following to reproduce the sweep, named models and point-cloud matrix.
+
+```sh
+cargo run --release --manifest-path tools/perf-suite/Cargo.toml -- \
+  --only seeded_sweep,model_matrix,point_cloud_matrix
+```
+
+### Synthetic meshes
+
+The sweep covers 12 position-only meshes across four families. Times
+are microseconds per 1,000 faces. Each column takes the median over
+meshes in each run, then the median of three runs.
 
 | Speed | Encode C++ / Rust | Encode | Decode C++ / Rust | Decode |
 | ---: | ---: | ---: | ---: | ---: |
-| 0 | `416.9` / `230.0` | `1.81x` | `65.7` / `48.5` | `1.35x` |
-| 1 | `419.5` / `221.2` | `1.90x` | `61.3` / `44.7` | `1.37x` |
-| 2 | `169.5` / `75.4` | `2.25x` | `52.1` / `31.0` | `1.68x` |
-| 3 | `167.3` / `74.3` | `2.25x` | `45.3` / `29.9` | `1.51x` |
-| 4 | `161.8` / `69.3` | `2.33x` | `45.5` / `30.3` | `1.50x` |
-| 5 | `143.5` / `58.6` | `2.45x` | `37.0` / `24.9` | `1.49x` |
-| 6 | `147.8` / `58.9` | `2.51x` | `36.8` / `24.8` | `1.48x` |
-| 7 | `151.0` / `57.0` | `2.65x` | `36.4` / `24.6` | `1.48x` |
-| 8 | `135.0` / `52.4` | `2.58x` | `32.5` / `20.5` | `1.59x` |
-| 9 | `138.5` / `51.8` | `2.67x` | `32.2` / `20.2` | `1.59x` |
-| 10 | `38.0` / `10.9` | `3.50x` | `14.0` / `7.0` | `2.00x` |
+| 0 | `412.3` / `237.1` | `1.74x` | `65.2` / `49.2` | `1.33x` |
+| 1 | `413.5` / `219.9` | `1.88x` | `61.3` / `45.3` | `1.35x` |
+| 2 | `166.4` / `75.1` | `2.22x` | `49.3` / `30.7` | `1.61x` |
+| 3 | `163.6` / `73.4` | `2.23x` | `43.9` / `30.1` | `1.46x` |
+| 4 | `162.6` / `71.7` | `2.27x` | `43.9` / `30.3` | `1.45x` |
+| 5 | `142.4` / `59.2` | `2.41x` | `36.1` / `24.7` | `1.46x` |
+| 6 | `143.2` / `57.9` | `2.47x` | `36.2` / `24.6` | `1.47x` |
+| 7 | `142.9` / `58.1` | `2.46x` | `35.5` / `24.2` | `1.47x` |
+| 8 | `134.6` / `52.7` | `2.55x` | `31.3` / `20.5` | `1.53x` |
+| 9 | `135.3` / `52.6` | `2.57x` | `31.3` / `20.5` | `1.53x` |
+| 10 | `36.9` / `11.5` | `3.21x` | `13.9` / `7.0` | `1.99x` |
 
-On this baseline, the port is ahead at every speed: `1.81x`-`3.50x` on encode
-and `1.35x`-`2.00x` on decode, with the widest margins at speed 10. The
-per-family ranges are `1.66x`-`22.97x` on encode and `1.34x`-`2.01x` on decode;
-the report breaks these out by family. All 88 family/operation/speed cells
-favor Rust against 1.5.9. Every table below that compares against C++ carries
-its measurement date and commit.
+Across speeds, Rust encoded 1.74–3.21x and decoded 1.33–1.99x as fast
+as C++. Speed 10 had the largest advantage in both directions. All 88
+combinations of family, speed and operation favored Rust when taking
+the median paired speedup over three seeds and three runs.
 
-Point clouds, from [`point_cloud_matrix`](#point-clouds-both-operations-one-process):
-eight generated clouds, 14-bit positions, `us` per 1,000 points, the median
-over the clouds. Measured 2026-12-17 after 64-bit leaf encoding/decoding on top
-of `b8659c56`, pinned, against stock C++ Draco 1.5.9:
+### Point clouds
+
+The [point-cloud matrix](#point-clouds-both-operations-one-process)
+uses eight generated clouds with 14-bit positions. Times are median
+microseconds per 1,000 points across the clouds. Speedups divide the
+C++ median by the Rust median.
 
 | Coder | Encode C++ / Rust | Encode | Decode C++ / Rust | Decode |
 | --- | ---: | ---: | ---: | ---: |
-| sequential, speed 5 | `122.1` / `38.4` | `3.18x` | `54.6` / `17.5` | `3.12x` |
-| kd-tree, speed 0 | `194.1` / `68.6` | `2.83x` | `59.4` / `24.0` | `2.48x` |
-| kd-tree, speed 5 | `157.2` / `61.2` | `2.57x` | `66.1` / `24.7` | `2.68x` |
-| kd-tree, speed 8 | `154.3` / `61.4` | `2.51x` | `60.3` / `25.4` | `2.37x` |
+| sequential @5 | `121.6` / `38.2` | `3.18x` | `54.1` / `17.8` | `3.03x` |
+| kd-tree @0 | `196.3` / `68.7` | `2.86x` | `59.9` / `24.2` | `2.48x` |
+| kd-tree @5 | `159.0` / `61.2` | `2.60x` | `66.3` / `25.1` | `2.65x` |
+| kd-tree @8 | `153.4` / `61.5` | `2.49x` | `60.2` / `26.0` | `2.31x` |
 
-Every one of the 32 cells favors Rust and wrote the same bytes on both sides:
-`2.32x`-`3.24x` on kd-tree encode, `1.93x`-`3.26x` on kd-tree decode.
+All 32 cases produced byte-identical output. Individual KD-tree cases
+ranged from 2.37–3.29x on encode and 1.92–3.14x on decode.
+
+### Changes since draco-core 2.6.0
+
+On 18 KD-tree cases, `403266ff` encoded **1.68x** and decoded **1.55x**
+as fast as `draco-core-v2.6.0` (`d5c2cf05`). Against stock C++ Draco 1.5.9
+the same Rust build reached **2.23x** on encode and **2.01x** on decode.
+Each ratio divides the reference time by the current Rust time. Higher
+is faster for Rust.
+
+| Speed | Encode vs 2.6.0 | Decode vs 2.6.0 | Encode vs C++ | Decode vs C++ |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 2.05x | 1.59x | 2.50x | 1.98x |
+| 5 | 1.65x | 1.62x | 2.21x | 2.19x |
+| 8 | 1.59x | 1.47x | 2.12x | 1.93x |
+
+This separate comparison used the six 200,000-point generators in
+[`opt-probe`](tools/opt-probe/src/main.rs) with **12-bit** positions.
+They cover XYZ, two LiDAR layouts, two packed RGBD layouts and XYZ with
+RGB. The [suite matrix](#point-clouds-both-operations-one-process) uses
+14-bit positions and a different mix of clouds.
+
+On `bunny_cpp_standard.drc` (69,451 faces) the same comparison quantized
+**all** attributes to 10 bits. The [named model benchmark](#named-models-both-operations-one-process)
+quantizes positions only.
+
+| Speed | Encode vs 2.6.0 | Decode vs 2.6.0 | Encode vs C++ | Decode vs C++ |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 1.03x | 1.02x | 1.60x | 1.32x |
+| 5 | 1.19x | 1.03x | 1.86x | 1.21x |
+| 7 | 1.11x | 1.07x | 1.61x | 1.18x |
+| 10 | 1.00x | 1.02x | 1.99x | 1.79x |
+
+The clearest Bunny gains over 2.6.0 were on encode at speeds 5 and 7.
+At speed 0 the paired encode changes ranged from 8.9% slower to 5.6%
+faster. Speed 10 encode also varied in both directions.
+
+Measured 2026-12-22 on Windows x64, Ryzen AI 7 350, logical CPU 0,
+Rust 1.100 release with fat LTO and MSVC Release `/O2`. Each comparison
+ran four pairs in AB/BA/BA/AB order. Each process warmed up three times
+and timed seven calls per cloud or fifteen per mesh. Timings include
+codec and buffer setup and exclude input cloning. Each encode used a
+fresh encoder. Tables give the median of paired ratios of process
+medians, then the median across the six clouds at each speed. The
+headline uses all 18 cases. Both Rust revisions produced matching sizes
+and hashes. C++ matched the current Rust output byte for byte in all
+22 cases, and both decoders read the same streams.
 
 ## Benchmarks
 
@@ -172,42 +229,42 @@ the `Mesh` clone that `set_mesh` needs are outside it, because C++ hands its
 encoder a `const Mesh&` and never copies -- timing that copy would charge one
 side for work the other does not do.
 
-Quantization targets the *position* attribute by name. Attribute 0 is not
-always position -- in `car.drc` it is the normal -- and quantizing the wrong one
-is a difference between the two sides rather than a setting. The output sizes
-are what catch it: they came out 42,688 against 41,718 until this was fixed,
-and byte-identical after.
+Both encoders quantize the position attribute by name. In `car.drc`
+attribute 0 holds normals, so selecting it by index previously produced
+different output sizes (42,688 and 41,718 bytes). The harness compares
+encoded sizes for the three named models and decodes the Rust stream
+on both sides.
 
 ```sh
-DRACO_CPP_BUILD_DIR=... DRACO_CPP_SOURCE_DIR=.../src cargo run --release   --manifest-path crates/Cargo.toml -p draco-cpp-test-bridge --example model_matrix   -- 9 20 4 10 bunny=testdata/bunny_cpp_standard.drc lamp=testdata/lamp_cpp_std.drc   car=testdata/car.drc
+cargo run --release --manifest-path crates/Cargo.toml \
+  -p draco-cpp-test-bridge --example model_matrix -- 10 20 4 10 \
+  bunny=testdata/bunny_cpp_standard.drc lamp=testdata/lamp_cpp_std.drc \
+  car=testdata/car.drc
 ```
 
-A model that exists only as a `.drc` reaches the sibling matrices, which take
-`.obj`, through `examples/drc_to_obj.rs`.
+Measured 2026-12-22 at `403266ff` on one core of a Ryzen AI 7 350
+against C++ Draco 1.5.9 Release, with 10-bit positions. Each time is
+the median in microseconds over ten rounds of at least twenty calls, with the
+full range in brackets. Speedups are the medians of the paired ratios.
+Both encoders produced the same byte count in all six cases. The
+command above runs speed 4. Change the third argument to 10 for the
+sequential results.
 
-Ryzen AI 7 350, one thread, C++ Draco 1.5.9 release, 10-bit positions,
-medians of nine rounds of twenty, at speed 4 (EdgeBreaker) and speed 10
-(sequential). Every cell wrote byte-identical output on both sides.
+Speed 4 (EdgeBreaker)
 
-Measured 2026-12-17 at `c5559b12`, pinned to one core, speed 4:
-
-| model | faces | C++ encode | Rust encode |  | C++ decode | Rust decode |  |
+| Model | Faces | C++ encode | Rust encode | Speedup | C++ decode | Rust decode | Speedup |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| bunny | 69,451 | `19,721.2 [19,299.4..20,473.8]` | `9,447.4 [9,230.5..10,371.4]` | `2.09x` | `6,493.0 [6,381.9..6,586.3]` | `4,255.9 [4,210.0..4,385.7]` | `1.52x` |
-| lamp | 12,082 | `2,951.8 [2,884.9..3,067.5]` | `1,576.9 [1,553.8..1,605.7]` | `1.89x` | `1,370.2 [1,353.1..1,507.2]` | `966.0 [901.0..990.0]` | `1.43x` |
-| car | 1,744 | `697.4 [676.8..721.3]` | `330.8 [301.5..364.7]` | `2.11x` | `289.3 [268.0..315.5]` | `150.8 [140.3..162.1]` | `1.91x` |
+| bunny | 69,451 | `21,613.1 [20,465.8..24,773.0]` | `10,526.4 [10,120.8..13,485.5]` | `2.01x` | `6,741.9 [6,555.7..7,027.2]` | `4,397.9 [4,300.5..4,530.2]` | `1.53x` |
+| lamp | 12,082 | `3,022.5 [2,974.9..3,139.8]` | `1,661.6 [1,623.1..1,711.2]` | `1.83x` | `1,399.7 [1,379.6..1,433.4]` | `966.5 [921.2..1,002.2]` | `1.45x` |
+| car | 1,744 | `698.3 [672.8..751.7]` | `338.8 [302.3..370.4]` | `2.04x` | `283.3 [273.0..413.3]` | `151.5 [139.4..177.3]` | `1.99x` |
 
-Speed 10:
+Speed 10 (sequential)
 
-| model | faces | C++ encode | Rust encode |  | C++ decode | Rust decode |  |
+| Model | Faces | C++ encode | Rust encode | Speedup | C++ decode | Rust decode | Speedup |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| bunny | 69,451 | `4,020.7 [3,959.0..4,055.2]` | `1,349.5 [1,319.8..1,470.5]` | `2.98x` | `1,446.5 [1,416.5..1,635.4]` | `432.2 [406.3..485.7]` | `3.45x` |
-| lamp | 12,082 | `561.4 [551.7..597.6]` | `185.7 [177.7..205.5]` | `3.05x` | `249.6 [246.0..253.2]` | `99.5 [98.9..100.6]` | `2.51x` |
-| car | 1,744 | `151.6 [150.2..155.9]` | `50.6 [50.0..52.5]` | `3.02x` | `67.8 [66.9..69.3]` | `29.8 [29.6..30.4]` | `2.25x` |
-
-Microseconds. The ratios are stable across runs to within about 0.02x; the
-absolute figures are not, and are comparable only inside their own run, which
-is why ratios are quoted from a run rather than carried between them.
+| bunny | 69,451 | `4,040.9 [3,801.0..4,120.9]` | `1,376.2 [1,268.4..1,456.9]` | `2.94x` | `1,523.6 [1,504.3..1,574.6]` | `489.1 [477.2..502.4]` | `3.12x` |
+| lamp | 12,082 | `595.1 [566.8..625.8]` | `216.2 [205.6..351.3]` | `2.74x` | `262.6 [247.5..286.4]` | `109.1 [104.2..109.9]` | `2.44x` |
+| car | 1,744 | `153.5 [149.0..157.5]` | `58.1 [55.4..67.7]` | `2.64x` | `68.1 [67.0..73.0]` | `31.1 [30.8..33.1]` | `2.19x` |
 
 The run of 2026-10-04 at `99969d2d` timed the draco-core 2.2.1 release beside
 that tree, the two binaries alternated (2.2.1, this, this, 2.2.1) with the C++ side as the control
@@ -254,35 +311,37 @@ side wrote. The two outputs are compared whole, not by size.
 ```sh
 DRACO_CPP_BUILD_DIR=... DRACO_CPP_SOURCE_DIR=.../src cargo run --release \
   --manifest-path crates/Cargo.toml -p draco-cpp-test-bridge \
-  --example point_cloud_matrix -- 9 3
+  --example point_cloud_matrix -- 10 3
 ```
 
 To reproduce the single-core figures below when running outside
 `tools/perf-suite`, pin the compiled binary to logical CPU 0 (`taskset -c 0` on
-Linux, or `cmd /c start /b /wait /affinity 1 crates\target\release\examples\point_cloud_matrix.exe 9 3`
+Linux, or `cmd /c start /b /wait /affinity 1 crates\target\release\examples\point_cloud_matrix.exe 10 3`
 on Windows).
 
-The arguments are rounds and iterations at 200,000 points; the smaller clouds
-take ten times the iterations. Measured 2026-12-17 after 64-bit leaf
-encoding/decoding on top of `b8659c56`, Ryzen AI 7 350, pinned to one core,
-C++ Draco 1.5.9, medians across rounds; C++ time over Rust time, encode /
-decode, every cell byte-identical:
+The harness alternates the two implementations for ten rounds. Each
+batch lasts at least 2 ms and includes at least three calls at 200,000
+points or thirty at 20,000 points. Results were measured on
+2026-12-22 at `403266ff` on one core of a Ryzen AI 7 350 against C++
+Draco 1.5.9. Each cell gives encode / decode speedups, the median of
+the paired C++/Rust ratios across rounds. All 32 outputs matched byte
+for byte.
 
-| cloud | points | sequential @5 | kd-tree @0 | kd-tree @5 | kd-tree @8 |
+| Cloud | Points | Sequential @5 | KD-tree @0 | KD-tree @5 | KD-tree @8 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| surface, position | 20,000 | `2.76x` / `4.24x` | `2.41x` / `2.62x` | `2.42x` / `3.07x` | `2.32x` / `2.59x` |
-| surface, position | 200,000 | `3.33x` / `3.36x` | `2.44x` / `2.16x` | `2.48x` / `2.43x` | `2.38x` / `2.11x` |
-| surface, pos+rgb | 20,000 | `3.35x` / `2.84x` | `3.05x` / `2.57x` | `2.42x` / `2.83x` | `2.46x` / `2.41x` |
-| surface, pos+rgb | 200,000 | `3.40x` / `2.51x` | `3.03x` / `2.11x` | `2.51x` / `2.20x` | `2.51x` / `1.97x` |
-| volume, position | 20,000 | `3.65x` / `4.55x` | `2.50x` / `3.01x` | `2.58x` / `3.26x` | `2.55x` / `2.78x` |
-| volume, position | 200,000 | `3.72x` / `3.48x` | `2.60x` / `2.19x` | `2.63x` / `2.32x` | `2.54x` / `2.07x` |
-| volume, pos+rgb | 20,000 | `3.65x` / `3.07x` | `3.24x` / `2.86x` | `2.67x` / `2.89x` | `2.66x` / `2.66x` |
-| volume, pos+rgb | 200,000 | `3.58x` / `2.65x` | `3.24x` / `2.18x` | `2.67x` / `2.19x` | `2.68x` / `1.93x` |
+| surface, position | 20,000 | `2.73x` / `4.17x` | `2.43x` / `2.55x` | `2.43x` / `2.90x` | `2.37x` / `2.47x` |
+| surface, position | 200,000 | `3.39x` / `3.27x` | `2.46x` / `2.13x` | `2.49x` / `2.39x` | `2.37x` / `2.03x` |
+| surface, pos+rgb | 20,000 | `3.46x` / `2.76x` | `3.09x` / `2.62x` | `2.45x` / `2.73x` | `2.42x` / `2.42x` |
+| surface, pos+rgb | 200,000 | `3.25x` / `2.46x` | `3.04x` / `2.01x` | `2.51x` / `2.21x` | `2.45x` / `1.95x` |
+| volume, position | 20,000 | `3.73x` / `4.68x` | `2.56x` / `2.99x` | `2.62x` / `3.14x` | `2.55x` / `2.74x` |
+| volume, position | 200,000 | `3.72x` / `3.31x` | `2.60x` / `2.09x` | `2.66x` / `2.34x` | `2.52x` / `2.02x` |
+| volume, pos+rgb | 20,000 | `3.75x` / `3.05x` | `3.25x` / `2.93x` | `2.70x` / `2.88x` | `2.64x` / `2.59x` |
+| volume, pos+rgb | 200,000 | `3.52x` / `2.58x` | `3.29x` / `2.01x` | `2.66x` / `2.12x` | `2.61x` / `1.92x` |
 
-At 200,000 points the kd-tree encodes POSITION alone in 10.2-14.2 ms on the Rust
-side and 26.1-34.6 ms on the C++ side; the sequential coder in 5.3-5.8 ms
-against 19.4-19.7 ms. The suite's report carries every cell in microseconds
-with its range.
+At 200,000 points with positions alone, KD-tree encoding took 10.3–14.0 ms
+in Rust and 26.3–34.6 ms in C++. Sequential encoding took 5.4–5.9 ms in
+Rust and 19.6–20.1 ms in C++. The suite report gives each timing and its
+range in microseconds.
 
 ### Large Sequential Meshes, Varint Indices
 
