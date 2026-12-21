@@ -66,6 +66,28 @@ fn reserve_constant_run(out: &mut Vec<u32>, total_len: usize, run_len: usize) ->
         .is_ok()
 }
 
+/// Append a constant leaf, doubling the initialized prefix on each copy.
+/// The walk has already checked the full point count times the dimension.
+#[cfg(feature = "decoder")]
+fn append_constant_run(out: &mut Vec<u32>, total_len: usize, base: &[u32], count: u32) -> bool {
+    let len = count as usize * base.len();
+    if len == 0 {
+        return true;
+    }
+    if !reserve_constant_run(out, total_len, len) {
+        return false;
+    }
+    let start = out.len();
+    out.extend_from_slice(base);
+    let mut written = base.len();
+    while written < len {
+        let chunk = written.min(len - written);
+        out.extend_from_within(start..start + chunk);
+        written += chunk;
+    }
+    true
+}
+
 fn increment_mod(v: u32, m: u32) -> u32 {
     let next = v + 1;
     if next >= m {
@@ -1342,15 +1364,11 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
 
             let level = cur.levels[axis_idx];
             if (self.bit_length - level) == 0 {
-                let run_len = num_remaining_points as usize * DIM;
                 let total_len = self.num_points as usize * DIM;
-                if !reserve_constant_run(out, total_len, run_len) {
+                if !append_constant_run(out, total_len, &cur.base, num_remaining_points) {
                     return false;
                 }
-                for _ in 0..num_remaining_points {
-                    out.extend_from_slice(&cur.base);
-                    self.num_decoded_points += 1;
-                }
+                self.num_decoded_points += num_remaining_points;
                 let Some(next) = stack.pop() else {
                     break;
                 };
@@ -1544,15 +1562,11 @@ impl<'a> DynamicIntegerPointsKdTreeDecoder<'a> {
             let level = levels[axis];
 
             if (self.bit_length - level) == 0 {
-                let run_len = num_remaining_points as usize * self.dimension as usize;
                 let total_len = self.num_points as usize * self.dimension as usize;
-                if !reserve_constant_run(out, total_len, run_len) {
+                if !append_constant_run(out, total_len, base, num_remaining_points) {
                     return false;
                 }
-                for _ in 0..num_remaining_points {
-                    out.extend_from_slice(base);
-                    self.num_decoded_points += 1;
-                }
+                self.num_decoded_points += num_remaining_points;
                 continue;
             }
 
@@ -2019,6 +2033,21 @@ mod tests {
             assert_eq!(out.len(), num_points * dim, "dim={dim}");
             assert_eq!(out.capacity(), out.len(), "dim={dim}");
             assert!(out.iter().all(|&v| v == 0), "dim={dim}");
+        }
+    }
+
+    #[cfg(feature = "decoder")]
+    #[test]
+    fn constant_runs_copy_only_the_current_point() {
+        let mut out = vec![99, 98, 97];
+        let mut expected = out.clone();
+        let runs = [0, 1, 2, 3, 17, 8191];
+        let total = out.len() + 3 * runs.iter().sum::<u32>() as usize;
+        for count in runs {
+            let point = [count, count + 1, count + 2];
+            assert!(append_constant_run(&mut out, total, &point, count));
+            expected.extend(point.repeat(count as usize));
+            assert_eq!(out, expected);
         }
     }
 

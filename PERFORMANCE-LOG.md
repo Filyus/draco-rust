@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-156 rounds: 109 landed, 19 diagnostic, 15 null, 8 retracted, 5 rejected.
+157 rounds: 110 landed, 19 diagnostic, 15 null, 8 retracted, 5 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -196,6 +196,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Constant-Axis Short-Circuit Via 8-Point Probe In best_axis_fixed](#constant-axis-short-circuit-via-8-point-probe-in-best_axis_fixed) | landed | `point_cloud_matrix kd-tree @0 73.3 -> 72.4 us/1k (2.58x -> 2.71x vs C++ 1.5.9; pos+rgb @0 2.88x–3.08x), volume pos+rgb @0 -6.8% isolated; drc-wasm +442 B gzip; full-scan branchy early exit rejected (+16% surface pos+rgb @0)` |
 | [64-Bit Leaf Rotation Decode And ≤64-Bit Batched Leaf Encode](#64-bit-leaf-rotation-decode-and-64-bit-batched-leaf-encode) | landed | `point_cloud_matrix kd-tree @0/5/8 encode 2.83/2.57/2.51x, decode 2.48/2.68/2.37x vs C++ 1.5.9; pos+rgb decode -2.5..-7.7% isolated (volume pos+rgb @0 6.68 -> 6.16 ms), struct dim=8 dec -9.0%; drc-wasm +472 B gzip; shift-chain decode_leaf_rotated_64 rejected` |
 | [KD-Tree Float Attribute Lookup](#kd-tree-float-attribute-lookup) | landed | 8192 scalar attributes, decode 8.67 to 1.23 ms |
+| [KD-Tree Constant Runs](#kd-tree-constant-runs) | landed | 65536 one-bit XYZ points, decode -10 to -13% |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8776,3 +8777,15 @@ process runs (AB, BA, BA, AB), each taking the median of nine public decodes
 including output drop. At 8192 attributes the median went from 8.67 ms
 at `1f1edbd6` to 1.23 ms with indexed lookup (-85 to -87% per pair).
 At 64 attributes it went from 9.75 to 9.20 us (-3 to -7%).
+
+## KD-Tree Constant Runs
+
+Against `463bbcac`, copy a constant point once and double the initialized
+prefix up to the exact run length. Both walks keep the fallible reservation.
+On 65536 Uint32 XYZ points sampled from the eight corners of a unit cube,
+median public decode fell from 378 to 336 us (-10 to -13% across pairs).
+The 12-bit control moved -2 to +3%. Encoded and decoded hashes matched.
+
+Windows x64, rustc 1.100, opt-probe release profile, CPU 0, AB/BA/BA/AB.
+Each process took the median of seven batches, 500000 / (points + 64)
+calls per batch including output drop. Forced KD-tree at speed 0.
