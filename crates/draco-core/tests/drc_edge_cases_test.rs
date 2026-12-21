@@ -527,6 +527,43 @@ fn oversized_texcoord_orientations_decode_quickly_without_hang() {
 }
 
 #[test]
+fn a_start_face_reusing_a_corner_is_refused_without_hang() {
+    // A fuzzer-made mutation of a small EdgeBreaker mesh: an interior start
+    // face whose three corners were not all different, so one corner
+    // became the opposite of two. A walk around a vertex in the attribute
+    // predictions then circled a ring that never met its start corner, and
+    // decode never returned. C++ Draco refuses such a start face
+    // (`mesh_edgebreaker_decoder_impl.cc`). The decoder runs on a thread so a
+    // regression fails here instead of hanging the run.
+    let start_face_reuse: [u8; 206] = [
+        68, 82, 65, 67, 79, 2, 2, 1, 1, 0, 0, 0, 36, 51, 0, 50, 4, 0, 15, 239, 47, 234, 83, 83,
+        234, 65, 173, 170, 234, 83, 85, 173, 170, 26, 255, 1, 17, 1, 255, 0, 1, 1, 0, 9, 243, 0, 0,
+        1, 2, 0, 2, 1, 1, 0, 0, 0, 36, 50, 0, 80, 173, 234, 83, 213, 170, 234, 83, 85, 173, 170,
+        26, 255, 1, 17, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 255, 255, 255,
+        255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 15, 239, 211, 255, 0, 0, 154, 2, 0,
+        0, 255, 255, 255, 255, 255, 255, 255, 127, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+        255, 255, 255, 255, 255, 255, 255, 255, 255, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40,
+        40, 40, 40, 40, 40, 40, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+        255, 15, 239, 211, 255, 0, 0, 154, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        64, 0, 0, 0, 0, 0, 0, 0, 160, 64, 11,
+    ];
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(decode_malformed_without_panic(
+            DecoderKind::Mesh,
+            &start_face_reuse,
+        ));
+    });
+    let status = receiver
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("decode of a start face reusing a corner did not return");
+    assert!(
+        status.is_err(),
+        "start face reusing a corner unexpectedly decoded"
+    );
+}
+
+#[test]
 fn oversized_rans_symbol_table_fails_before_large_allocation() {
     // libFuzzer reproducer (fuzz target `decode_drc`): a v2.2 EdgeBreaker mesh
     // whose tagged-symbol attribute stream declared a ~5 billion entry rANS

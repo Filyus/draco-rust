@@ -471,6 +471,19 @@ impl EdgebreakerConnectivityDecoder {
                 let corner_c = self
                     .corner_table
                     .next(self.corner_table.left_most_corner(vert_x));
+                if corner_a == corner_b || corner_a == corner_c || corner_b == corner_c {
+                    return Err(DracoError::general(
+                        "Start face corners must differ".to_string(),
+                    ));
+                }
+                if self.corner_table.opposite(corner_a) != INVALID_CORNER_INDEX
+                    || self.corner_table.opposite(corner_b) != INVALID_CORNER_INDEX
+                    || self.corner_table.opposite(corner_c) != INVALID_CORNER_INDEX
+                {
+                    return Err(DracoError::general(
+                        "Edge already opposite in start face".to_string(),
+                    ));
+                }
                 let vert_p = self.corner_table.vertex_after(corner_c);
 
                 let face = FaceIndex(num_faces as u32);

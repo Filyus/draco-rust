@@ -19,6 +19,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Safety and Hardening
 
+- An EdgeBreaker interior start face whose corners are not all different, or
+  one of which already has an opposite, is now refused, as C++ Draco does. A
+  damaged stream of about 200 bytes could make one corner the opposite of
+  two, and the attribute prediction's walk around a vertex then never
+  returned, so decode hung.
 - A KD-tree run that repeats one point without reading the stream now
   reserves the rest of the declared output once, exactly and fallibly: a
   stream declaring a large constant run no longer grows the working buffer
