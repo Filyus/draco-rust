@@ -85,7 +85,7 @@ Without `ZSTD_SOURCE_DIR` the Zstd step is skipped and the report says so.
 
 ## Speed Snapshot
 
-The tables below compare `403266ff` with stock C++ Draco 1.5.9 on
+The tables below compare `ab401149` with stock C++ Draco 1.5.9 on
 2026-12-22 (local date), Windows x64, Ryzen AI 7 350, logical CPU 0.
 Ratios above 1x favor Rust. With the reference paths set as above, run
 the following to reproduce the sweep, named models and point-cloud matrix.
@@ -103,22 +103,20 @@ meshes in each run, then the median of three runs.
 
 | Speed | Encode C++ / Rust | Encode | Decode C++ / Rust | Decode |
 | ---: | ---: | ---: | ---: | ---: |
-| 0 | `412.3` / `237.1` | `1.74x` | `65.2` / `49.2` | `1.33x` |
-| 1 | `413.5` / `219.9` | `1.88x` | `61.3` / `45.3` | `1.35x` |
-| 2 | `166.4` / `75.1` | `2.22x` | `49.3` / `30.7` | `1.61x` |
-| 3 | `163.6` / `73.4` | `2.23x` | `43.9` / `30.1` | `1.46x` |
-| 4 | `162.6` / `71.7` | `2.27x` | `43.9` / `30.3` | `1.45x` |
-| 5 | `142.4` / `59.2` | `2.41x` | `36.1` / `24.7` | `1.46x` |
-| 6 | `143.2` / `57.9` | `2.47x` | `36.2` / `24.6` | `1.47x` |
-| 7 | `142.9` / `58.1` | `2.46x` | `35.5` / `24.2` | `1.47x` |
-| 8 | `134.6` / `52.7` | `2.55x` | `31.3` / `20.5` | `1.53x` |
-| 9 | `135.3` / `52.6` | `2.57x` | `31.3` / `20.5` | `1.53x` |
-| 10 | `36.9` / `11.5` | `3.21x` | `13.9` / `7.0` | `1.99x` |
+| 0 | `413.7` / `232.6` | `1.78x` | `66.6` / `51.9` | `1.29x` |
+| 1 | `435.3` / `222.4` | `1.96x` | `62.0` / `46.1` | `1.34x` |
+| 2 | `170.7` / `77.4` | `2.20x` | `52.1` / `31.0` | `1.68x` |
+| 3 | `169.0` / `77.7` | `2.18x` | `45.5` / `31.7` | `1.44x` |
+| 4 | `168.4` / `78.2` | `2.15x` | `46.4` / `31.7` | `1.46x` |
+| 5 | `146.6` / `64.3` | `2.28x` | `37.7` / `25.7` | `1.47x` |
+| 6 | `146.2` / `60.5` | `2.41x` | `37.4` / `25.6` | `1.46x` |
+| 7 | `149.3` / `61.4` | `2.43x` | `36.5` / `25.9` | `1.41x` |
+| 8 | `140.2` / `57.1` | `2.46x` | `32.3` / `21.4` | `1.51x` |
+| 9 | `135.5` / `57.6` | `2.35x` | `33.1` / `21.1` | `1.56x` |
+| 10 | `38.0` / `11.3` | `3.36x` | `14.4` / `7.2` | `2.00x` |
 
-Across speeds, Rust encoded 1.74–3.21x and decoded 1.33–1.99x as fast
-as C++. Speed 10 had the largest advantage in both directions. All 88
-combinations of family, speed and operation favored Rust when taking
-the median paired speedup over three seeds and three runs.
+Across speeds, Rust encoded 1.78-3.36x and decoded 1.29-2.00x as fast
+as C++; speed 10 had the largest median advantage on both paths.
 
 ### Point clouds
 
@@ -129,17 +127,17 @@ C++ median by the Rust median.
 
 | Coder | Encode C++ / Rust | Encode | Decode C++ / Rust | Decode |
 | --- | ---: | ---: | ---: | ---: |
-| sequential @5 | `121.6` / `38.2` | `3.18x` | `54.1` / `17.8` | `3.03x` |
-| kd-tree @0 | `196.3` / `68.7` | `2.86x` | `59.9` / `24.2` | `2.48x` |
-| kd-tree @5 | `159.0` / `61.2` | `2.60x` | `66.3` / `25.1` | `2.65x` |
-| kd-tree @8 | `153.4` / `61.5` | `2.49x` | `60.2` / `26.0` | `2.31x` |
+| sequential @5 | `123.3` / `37.9` | `3.25x` | `54.7` / `18.1` | `3.02x` |
+| kd-tree @0 | `198.5` / `68.9` | `2.88x` | `60.3` / `24.6` | `2.45x` |
+| kd-tree @5 | `158.0` / `62.1` | `2.54x` | `67.5` / `25.1` | `2.69x` |
+| kd-tree @8 | `155.0` / `61.6` | `2.52x` | `61.0` / `26.0` | `2.35x` |
 
-All 32 cases produced byte-identical output. Individual KD-tree cases
-ranged from 2.37–3.29x on encode and 1.92–3.14x on decode.
+All 32 cases produced byte-identical output. See the detailed matrix below.
 
 ### Changes since draco-core 2.6.0
 
-On 18 KD-tree cases, `403266ff` encoded **1.68x** and decoded **1.55x**
+In a separate comparison at the earlier candidate `403266ff` (not the
+final release-candidate suite above), 18 KD-tree cases encoded **1.68x** and decoded **1.55x**
 as fast as `draco-core-v2.6.0` (`d5c2cf05`). Against stock C++ Draco 1.5.9
 the same Rust build reached **2.23x** on encode and **2.01x** on decode.
 Each ratio divides the reference time by the current Rust time. Higher
@@ -242,29 +240,26 @@ cargo run --release --manifest-path crates/Cargo.toml \
   car=testdata/car.drc
 ```
 
-Measured 2026-12-22 at `403266ff` on one core of a Ryzen AI 7 350
-against C++ Draco 1.5.9 Release, with 10-bit positions. Each time is
-the median in microseconds over ten rounds of at least twenty calls, with the
-full range in brackets. Speedups are the medians of the paired ratios.
-Both encoders produced the same byte count in all six cases. The
-command above runs speed 4. Change the third argument to 10 for the
-sequential results.
+Measured 2026-12-22 at `ab401149` on one logical CPU of a Ryzen AI 7 350 against stock C++ Draco 1.5.9 Release.
+Both encoders produced the same byte count in all six cases.
 
-Speed 4 (EdgeBreaker)
+`model_matrix`, microseconds: the median of its rounds with the range across them, 10-bit positions. A ratio's range is the middle half of the rounds' own ratios.
 
-| Model | Faces | C++ encode | Rust encode | Speedup | C++ decode | Rust decode | Speedup |
+Speed 4:
+
+| model | faces | C++ encode | Rust encode |  | C++ decode | Rust decode |  |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| bunny | 69,451 | `21,613.1 [20,465.8..24,773.0]` | `10,526.4 [10,120.8..13,485.5]` | `2.01x` | `6,741.9 [6,555.7..7,027.2]` | `4,397.9 [4,300.5..4,530.2]` | `1.53x` |
-| lamp | 12,082 | `3,022.5 [2,974.9..3,139.8]` | `1,661.6 [1,623.1..1,711.2]` | `1.83x` | `1,399.7 [1,379.6..1,433.4]` | `966.5 [921.2..1,002.2]` | `1.45x` |
-| car | 1,744 | `698.3 [672.8..751.7]` | `338.8 [302.3..370.4]` | `2.04x` | `283.3 [273.0..413.3]` | `151.5 [139.4..177.3]` | `1.99x` |
+| bunny | 69,451 | `20,950.6 [20,322.9..21,944.4]` | `10,357.2 [9,935.6..10,969.4]` | `2.05x [2.02..2.07]` | `6,879.9 [6,771.0..7,060.7]` | `4,546.9 [4,479.0..4,688.2]` | `1.51x [1.48..1.53]` |
+| lamp | 12,082 | `3,118.5 [3,056.9..3,271.8]` | `1,680.1 [1,606.6..1,799.9]` | `1.86x [1.78..1.88]` | `1,420.9 [1,403.0..1,497.5]` | `1,023.7 [1,001.6..1,091.0]` | `1.39x [1.37..1.42]` |
+| car | 1,744 | `719.0 [682.6..786.1]` | `338.5 [303.6..360.3]` | `2.17x [2.06..2.30]` | `294.5 [269.6..341.5]` | `161.9 [146.2..186.1]` | `1.87x [1.60..1.98]` |
 
-Speed 10 (sequential)
+Speed 10:
 
-| Model | Faces | C++ encode | Rust encode | Speedup | C++ decode | Rust decode | Speedup |
+| model | faces | C++ encode | Rust encode |  | C++ decode | Rust decode |  |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| bunny | 69,451 | `4,040.9 [3,801.0..4,120.9]` | `1,376.2 [1,268.4..1,456.9]` | `2.94x` | `1,523.6 [1,504.3..1,574.6]` | `489.1 [477.2..502.4]` | `3.12x` |
-| lamp | 12,082 | `595.1 [566.8..625.8]` | `216.2 [205.6..351.3]` | `2.74x` | `262.6 [247.5..286.4]` | `109.1 [104.2..109.9]` | `2.44x` |
-| car | 1,744 | `153.5 [149.0..157.5]` | `58.1 [55.4..67.7]` | `2.64x` | `68.1 [67.0..73.0]` | `31.1 [30.8..33.1]` | `2.19x` |
+| bunny | 69,451 | `4,141.0 [4,025.7..4,324.9]` | `1,389.9 [1,344.9..1,457.4]` | `2.99x [2.91..3.05]` | `1,519.2 [1,470.7..1,570.4]` | `473.5 [464.5..570.6]` | `3.16x [3.01..3.23]` |
+| lamp | 12,082 | `596.7 [560.9..716.2]` | `212.5 [203.1..244.4]` | `2.76x [2.69..2.83]` | `261.6 [253.5..280.0]` | `107.7 [102.7..109.8]` | `2.44x [2.38..2.56]` |
+| car | 1,744 | `153.3 [149.0..158.0]` | `58.4 [53.8..61.1]` | `2.66x [2.56..2.79]` | `68.4 [66.9..70.5]` | `30.6 [29.6..32.9]` | `2.25x [2.18..2.28]` |
 
 The run of 2026-10-04 at `99969d2d` timed the draco-core 2.2.1 release beside
 that tree, the two binaries alternated (2.2.1, this, this, 2.2.1) with the C++ side as the control
@@ -319,29 +314,45 @@ To reproduce the single-core figures below when running outside
 Linux, or `cmd /c start /b /wait /affinity 1 crates\target\release\examples\point_cloud_matrix.exe 10 3`
 on Windows).
 
-The harness alternates the two implementations for ten rounds. Each
-batch lasts at least 2 ms and includes at least three calls at 200,000
-points or thirty at 20,000 points. Results were measured on
-2026-12-22 at `403266ff` on one core of a Ryzen AI 7 350 against C++
-Draco 1.5.9. Each cell gives encode / decode speedups, the median of
-the paired C++/Rust ratios across rounds. All 32 outputs matched byte
-for byte.
+Measured 2026-12-22 at `ab401149` on one logical CPU of a Ryzen AI 7 350 against stock C++ Draco 1.5.9 Release.
+All 32 outputs matched byte for byte.
 
-| Cloud | Points | Sequential @5 | KD-tree @0 | KD-tree @5 | KD-tree @8 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| surface, position | 20,000 | `2.73x` / `4.17x` | `2.43x` / `2.55x` | `2.43x` / `2.90x` | `2.37x` / `2.47x` |
-| surface, position | 200,000 | `3.39x` / `3.27x` | `2.46x` / `2.13x` | `2.49x` / `2.39x` | `2.37x` / `2.03x` |
-| surface, pos+rgb | 20,000 | `3.46x` / `2.76x` | `3.09x` / `2.62x` | `2.45x` / `2.73x` | `2.42x` / `2.42x` |
-| surface, pos+rgb | 200,000 | `3.25x` / `2.46x` | `3.04x` / `2.01x` | `2.51x` / `2.21x` | `2.45x` / `1.95x` |
-| volume, position | 20,000 | `3.73x` / `4.68x` | `2.56x` / `2.99x` | `2.62x` / `3.14x` | `2.55x` / `2.74x` |
-| volume, position | 200,000 | `3.72x` / `3.31x` | `2.60x` / `2.09x` | `2.66x` / `2.34x` | `2.52x` / `2.02x` |
-| volume, pos+rgb | 20,000 | `3.75x` / `3.05x` | `3.25x` / `2.93x` | `2.70x` / `2.88x` | `2.64x` / `2.59x` |
-| volume, pos+rgb | 200,000 | `3.52x` / `2.58x` | `3.29x` / `2.01x` | `2.66x` / `2.12x` | `2.61x` / `1.92x` |
+Every cell, microseconds: the median of its rounds with the range across them; a ratio's range is the middle half of the rounds' own ratios.
 
-At 200,000 points with positions alone, KD-tree encoding took 10.3–14.0 ms
-in Rust and 26.3–34.6 ms in C++. Sequential encoding took 5.4–5.9 ms in
-Rust and 19.6–20.1 ms in C++. The suite report gives each timing and its
-range in microseconds.
+| shape | attributes | coder | points | bytes | C++ encode | Rust encode |  | C++ decode | Rust decode |  |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| surface | position | sequential @5 | 20,000 | 105,304 | `2,037.0 [2,010.3..2,067.4]` | `724.2 [712.0..814.9]` | `2.81x [2.76..2.85]` | `786.5 [779.9..799.9]` | `197.2 [184.5..209.7]` | `4.01x [3.86..4.12]` |
+| surface | position | kd-tree @0 | 20,000 | 64,991 | `3,100.9 [3,082.0..3,148.1]` | `1,252.4 [1,245.9..1,264.9]` | `2.48x [2.46..2.51]` | `1,061.0 [1,044.0..1,106.6]` | `439.6 [422.9..473.8]` | `2.44x [2.37..2.47]` |
+| surface | position | kd-tree @5 | 20,000 | 64,117 | `2,740.6 [2,709.4..2,826.6]` | `1,135.0 [1,116.4..1,228.6]` | `2.42x [2.37..2.44]` | `1,158.1 [1,155.5..1,251.8]` | `397.6 [379.0..429.1]` | `2.94x [2.78..3.05]` |
+| surface | position | kd-tree @8 | 20,000 | 64,023 | `2,613.4 [2,583.6..2,727.1]` | `1,127.9 [1,115.2..1,205.2]` | `2.33x [2.29..2.38]` | `1,029.2 [1,004.1..1,106.6]` | `411.4 [397.4..431.2]` | `2.52x [2.42..2.59]` |
+| surface | position | sequential @5 | 200,000 | 1,052,566 | `20,263.1 [19,492.3..21,251.2]` | `6,129.4 [5,889.6..6,305.2]` | `3.31x [3.24..3.41]` | `8,865.3 [8,698.3..9,492.1]` | `2,716.4 [2,525.2..3,020.0]` | `3.34x [3.13..3.48]` |
+| surface | position | kd-tree @0 | 200,000 | 531,732 | `34,883.4 [34,644.2..35,877.3]` | `14,110.0 [13,944.6..14,804.8]` | `2.48x [2.41..2.50]` | `11,576.6 [11,370.4..12,898.9]` | `5,438.6 [5,379.2..5,559.8]` | `2.13x [2.09..2.14]` |
+| surface | position | kd-tree @5 | 200,000 | 516,892 | `29,407.5 [28,992.8..30,613.3]` | `11,831.4 [11,772.7..12,389.7]` | `2.48x [2.47..2.51]` | `12,003.8 [11,848.0..12,945.1]` | `5,070.2 [5,018.9..5,649.0]` | `2.36x [2.35..2.38]` |
+| surface | position | kd-tree @8 | 200,000 | 516,905 | `28,692.0 [28,311.4..29,383.5]` | `11,984.1 [11,895.8..12,621.2]` | `2.38x [2.36..2.39]` | `10,777.5 [10,650.2..10,910.6]` | `5,244.0 [5,174.6..5,456.0]` | `2.04x [2.03..2.06]` |
+| surface | pos+rgb | sequential @5 | 20,000 | 165,156 | `2,869.7 [2,813.0..3,004.6]` | `843.0 [817.0..897.2]` | `3.40x [3.36..3.42]` | `1,290.2 [1,278.0..1,411.4]` | `464.5 [442.7..476.2]` | `2.80x [2.78..2.95]` |
+| surface | pos+rgb | kd-tree @0 | 20,000 | 109,814 | `5,059.4 [4,966.2..5,278.3]` | `1,622.6 [1,588.9..1,731.3]` | `3.12x [3.08..3.13]` | `1,602.6 [1,584.4..1,633.2]` | `559.9 [547.8..589.2]` | `2.84x [2.82..2.91]` |
+| surface | pos+rgb | kd-tree @5 | 20,000 | 129,850 | `3,941.7 [3,913.1..4,041.8]` | `1,628.2 [1,605.9..1,713.8]` | `2.42x [2.39..2.45]` | `1,882.7 [1,861.1..1,965.2]` | `658.6 [634.4..761.7]` | `2.89x [2.83..2.95]` |
+| surface | pos+rgb | kd-tree @8 | 20,000 | 130,724 | `3,821.2 [3,800.6..4,009.0]` | `1,611.3 [1,590.2..1,658.3]` | `2.37x [2.36..2.39]` | `1,773.2 [1,754.9..1,847.6]` | `697.5 [683.1..828.9]` | `2.53x [2.44..2.55]` |
+| surface | pos+rgb | sequential @5 | 200,000 | 1,648,801 | `29,938.3 [29,492.3..32,466.1]` | `8,937.8 [8,720.0..9,662.0]` | `3.40x [3.29..3.44]` | `14,136.1 [13,514.0..14,891.1]` | `5,702.4 [5,596.7..6,994.1]` | `2.42x [2.39..2.49]` |
+| surface | pos+rgb | kd-tree @0 | 200,000 | 942,830 | `57,237.2 [56,272.4..57,730.7]` | `18,590.8 [18,423.6..20,420.9]` | `3.06x [3.02..3.10]` | `16,947.7 [16,385.5..18,038.1]` | `7,896.0 [7,798.8..7,997.1]` | `2.15x [2.13..2.18]` |
+| surface | pos+rgb | kd-tree @5 | 200,000 | 1,057,912 | `42,653.2 [41,949.1..43,335.1]` | `17,013.3 [16,811.5..17,285.8]` | `2.49x [2.49..2.53]` | `18,750.5 [18,255.6..19,386.9]` | `8,397.2 [8,240.4..8,809.1]` | `2.21x [2.18..2.25]` |
+| surface | pos+rgb | kd-tree @8 | 200,000 | 1,065,914 | `41,661.2 [41,206.9..43,305.1]` | `17,113.3 [16,866.3..18,981.3]` | `2.45x [2.37..2.46]` | `17,777.2 [17,351.4..18,981.1]` | `8,807.2 [8,659.4..9,462.1]` | `2.02x [1.98..2.05]` |
+| volume | position | sequential @5 | 20,000 | 105,548 | `2,016.9 [1,988.8..2,130.0]` | `532.7 [517.9..545.8]` | `3.80x [3.72..3.86]` | `822.9 [811.0..909.3]` | `179.9 [168.9..189.9]` | `4.78x [4.44..4.83]` |
+| volume | position | kd-tree @0 | 20,000 | 74,624 | `2,686.0 [2,662.8..2,772.3]` | `1,033.7 [1,020.6..1,129.4]` | `2.61x [2.56..2.62]` | `817.6 [802.7..852.7]` | `292.3 [265.1..305.9]` | `2.83x [2.72..3.00]` |
+| volume | position | kd-tree @5 | 20,000 | 74,412 | `2,381.1 [2,354.6..2,483.8]` | `923.9 [900.4..1,021.6]` | `2.59x [2.56..2.61]` | `882.1 [872.2..942.6]` | `285.3 [261.6..299.1]` | `3.11x [3.08..3.16]` |
+| volume | position | kd-tree @8 | 20,000 | 74,477 | `2,328.4 [2,305.6..2,428.3]` | `928.8 [909.7..955.4]` | `2.50x [2.47..2.55]` | `809.9 [796.2..903.4]` | `307.4 [286.1..349.4]` | `2.64x [2.59..2.77]` |
+| volume | position | sequential @5 | 200,000 | 1,054,902 | `20,619.8 [20,100.1..21,540.3]` | `5,448.1 [5,343.3..5,752.0]` | `3.73x [3.61..3.88]` | `8,991.1 [8,702.1..9,101.6]` | `2,565.5 [2,441.0..3,534.6]` | `3.42x [3.26..3.65]` |
+| volume | position | kd-tree @0 | 200,000 | 661,221 | `30,540.6 [29,641.5..32,792.0]` | `11,446.2 [11,287.1..11,871.5]` | `2.67x [2.62..2.73]` | `8,834.3 [8,565.8..9,385.1]` | `4,236.3 [4,091.0..4,549.9]` | `2.07x [2.04..2.10]` |
+| volume | position | kd-tree @5 | 200,000 | 659,092 | `26,524.1 [26,231.2..27,319.6]` | `10,216.1 [10,013.3..10,492.6]` | `2.59x [2.58..2.61]` | `9,471.8 [9,361.3..10,315.1]` | `4,056.8 [3,962.1..4,351.5]` | `2.33x [2.30..2.36]` |
+| volume | position | kd-tree @8 | 200,000 | 660,939 | `26,059.0 [25,772.8..26,592.3]` | `10,545.2 [10,268.3..11,258.8]` | `2.47x [2.46..2.52]` | `8,691.7 [8,534.8..9,586.3]` | `4,350.3 [4,180.3..5,366.1]` | `2.00x [1.95..2.07]` |
+| volume | pos+rgb | sequential @5 | 20,000 | 165,781 | `3,023.2 [2,962.5..3,508.4]` | `791.5 [768.4..866.4]` | `3.84x [3.76..3.87]` | `1,371.5 [1,353.1..1,463.3]` | `452.8 [437.7..474.7]` | `3.07x [2.99..3.13]` |
+| volume | pos+rgb | kd-tree @0 | 20,000 | 121,977 | `4,452.2 [4,399.7..4,540.0]` | `1,344.8 [1,329.2..1,443.3]` | `3.31x [3.29..3.34]` | `1,253.8 [1,241.0..1,280.7]` | `436.4 [422.1..479.1]` | `2.88x [2.79..2.94]` |
+| volume | pos+rgb | kd-tree @5 | 20,000 | 152,864 | `3,380.7 [3,356.6..3,476.8]` | `1,302.7 [1,247.0..1,413.5]` | `2.58x [2.55..2.70]` | `1,529.3 [1,501.6..1,614.1]` | `497.1 [466.3..560.5]` | `3.13x [3.07..3.15]` |
+| volume | pos+rgb | kd-tree @8 | 20,000 | 152,998 | `3,332.8 [3,295.0..3,366.5]` | `1,267.3 [1,258.0..1,326.1]` | `2.62x [2.61..2.64]` | `1,361.8 [1,333.6..1,431.9]` | `515.4 [489.3..539.7]` | `2.65x [2.60..2.72]` |
+| volume | pos+rgb | sequential @5 | 200,000 | 1,654,823 | `30,896.6 [30,561.4..31,981.7]` | `8,946.2 [8,746.3..10,390.9]` | `3.43x [3.39..3.51]` | `14,561.0 [13,999.3..15,143.3]` | `5,744.9 [5,564.2..7,422.6]` | `2.53x [2.47..2.57]` |
+| volume | pos+rgb | kd-tree @0 | 200,000 | 1,094,476 | `49,961.9 [49,296.9..50,808.9]` | `15,119.5 [14,940.3..15,602.8]` | `3.29x [3.26..3.35]` | `13,681.1 [12,689.4..14,566.1]` | `6,212.2 [6,124.5..6,928.0]` | `2.18x [2.13..2.25]` |
+| volume | pos+rgb | kd-tree @5 | 200,000 | 1,360,983 | `37,633.9 [37,361.3..39,206.8]` | `14,043.5 [13,892.9..14,404.8]` | `2.69x [2.64..2.70]` | `14,980.1 [14,655.7..15,715.1]` | `7,190.5 [6,998.3..7,880.5]` | `2.07x [2.04..2.10]` |
+| volume | pos+rgb | kd-tree @8 | 200,000 | 1,363,086 | `36,757.6 [36,479.4..38,605.5]` | `14,132.5 [13,936.1..14,305.4]` | `2.62x [2.58..2.66]` | `14,964.2 [14,325.6..15,842.6]` | `7,337.1 [7,150.7..7,553.5]` | `2.04x [1.99..2.08]` |
 
 ### Large Sequential Meshes, Varint Indices
 
@@ -362,23 +373,16 @@ DRACO_CPP_BUILD_DIR=... DRACO_CPP_SOURCE_DIR=.../src cargo run --release \
   -- --table=large_sequential 9 5 10 10 grid257=grid:257 grid600=grid:600 grid1200=grid:1200
 ```
 
-Ryzen AI 7 350, one thread, C++ Draco 1.5.9 release, 10-bit positions, speed
-10, medians of nine rounds of five. Measured 2026-12-17 at `c5559b12`, pinned
-to one core. An untimed C++ encode matched the Rust bytes on all three grids.
+Measured 2026-12-22 at `ab401149` on one logical CPU of a Ryzen AI 7 350 against stock C++ Draco 1.5.9 Release.
+Untimed output matched C++ bytes on all grids.
+
+`model_matrix --table=large_sequential`, generated grids at speed 10, microseconds: the median of its rounds with the range across them, 10-bit positions.
 
 | mesh | points | faces | C++ encode | Rust encode |  | C++ decode | Rust decode |  |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| grid257 | 66,049 | 131,072 | `9,494.3 [9,278.7..9,655.3]` | `1,948.3 [1,891.3..2,359.9]` | `4.81x` | `3,285.6 [3,267.1..3,411.8]` | `1,489.2 [1,474.7..1,531.3]` | `2.20x` |
-| grid600 | 360,000 | 717,602 | `55,896.7 [54,561.8..56,413.7]` | `11,563.9 [11,350.7..11,965.1]` | `4.81x` | `20,062.4 [19,758.4..20,258.3]` | `8,890.1 [8,746.4..9,393.6]` | `2.26x` |
-| grid1200 | 1,440,000 | 2,875,202 | `224,527.4 [222,563.9..233,880.0]` | `45,482.4 [44,909.3..47,496.3]` | `4.93x` | `79,562.8 [78,581.1..80,264.4]` | `36,761.1 [36,064.6..37,012.5]` | `2.18x` |
-
-Microseconds. The ratios hold from just past the varint boundary to 1.44
-million points. C++ took `4.81x`-`4.93x` the Rust time on encode and
-`2.18x`-`2.26x` on decode. The encoder reserves up to nine bytes per face
-and writes each validated index in one to three bytes. The decoder reads
-the indices in place, one inlined varint read each; through a call per index
-the same loop ran at about twice the time and moved by 7% with code layout
-(`PERFORMANCE-LOG.md`, "Varint Face Indices: A Layout Edge Two Calls Deep").
+| grid257 | 66,049 | 131,072 | `9,190.2 [9,038.3..9,544.6]` | `1,959.0 [1,922.3..2,484.4]` | `4.68x [4.64..4.75]` | `3,316.8 [3,285.4..3,435.2]` | `1,451.4 [1,419.7..1,482.4]` | `2.31x [2.25..2.32]` |
+| grid600 | 360,000 | 717,602 | `54,182.9 [52,321.3..57,460.8]` | `11,531.0 [11,066.7..12,205.8]` | `4.76x [4.71..4.79]` | `20,601.5 [20,213.6..21,770.7]` | `8,994.9 [8,714.1..9,918.6]` | `2.27x [2.18..2.35]` |
+| grid1200 | 1,440,000 | 2,875,202 | `223,129.6 [219,886.5..229,799.2]` | `46,120.7 [45,513.5..48,182.7]` | `4.82x [4.77..4.89]` | `80,048.1 [78,892.0..82,088.8]` | `36,696.6 [36,347.9..37,678.2]` | `2.19x [2.16..2.19]` |
 
 The table above compares Rust with C++ Draco. The following comparisons
 measure the effect of individual changes between Rust versions. Percentages
@@ -413,36 +417,27 @@ previously catalogued in this document.
 cargo test --manifest-path crates/Cargo.toml -p draco-cpp-test-bridge --test bench_real_models --release -- --nocapture
 ```
 
-Ryzen AI 7 350, one thread, C++ Draco 1.5.9 release, 10-bit positions, median
-of 21 runs (5 for the two bunny meshes, over 30k faces). Measured 2026-12-17 at
-`c5559b12`, pinned to one core; C++/Rust ratio, `>1x` favors Rust.
+Measured 2026-12-22 at `ab401149` on one logical CPU of a Ryzen AI 7 350 against stock C++ Draco 1.5.9 Release.
 
-Encode:
+Median of alternating rounds; a ratio's range is the middle half of the rounds' own ratios.
 
-| model | faces | @0 | @1 | @2 | @3 | @4 | @5 | @6 | @7 | @8 | @9 | @10 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Stanford bunny | 69,451 | `1.45x` | `1.47x` | `1.33x` | `1.33x` | `1.32x` | `1.34x` | `1.40x` | `1.40x` | `1.40x` | `1.51x` | `3.47x` |
-| bunny (drc) | 69,451 | `1.56x` | `1.63x` | `1.58x` | `1.63x` | `1.55x` | `1.66x` | `1.45x` | `1.47x` | `1.55x` | `1.53x` | `3.12x` |
-| car | 1,744 | `3.50x` | `3.44x` | `2.04x` | `1.72x` | `1.81x` | `2.16x` | `1.74x` | `1.59x` | `1.77x` | `1.64x` | `2.66x` |
-| lamp | 12,082 | `1.81x` | `1.85x` | `2.01x` | `1.99x` | `1.91x` | `2.05x` | `2.09x` | `2.07x` | `2.43x` | `2.14x` | `3.12x` |
-
-Decode:
+Encode, C++/Rust:
 
 | model | faces | @0 | @1 | @2 | @3 | @4 | @5 | @6 | @7 | @8 | @9 | @10 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Stanford bunny | 69,451 | `1.23x` | `1.32x` | `1.32x` | `1.27x` | `1.36x` | `1.45x` | `1.43x` | `1.43x` | `1.45x` | `1.51x` | `3.11x` |
-| bunny (drc) | 69,451 | `1.35x` | `1.45x` | `1.60x` | `1.59x` | `1.53x` | `1.55x` | `1.61x` | `1.54x` | `1.69x` | `1.77x` | `3.57x` |
-| car | 1,744 | `1.86x` | `2.15x` | `2.21x` | `2.03x` | `2.14x` | `2.23x` | `2.59x` | `2.36x` | `2.49x` | `2.57x` | `3.18x` |
-| lamp | 12,082 | `1.33x` | `1.47x` | `1.25x` | `1.50x` | `1.52x` | `1.46x` | `1.84x` | `1.75x` | `1.96x` | `1.85x` | `2.52x` |
+| Stanford bunny | 69,451 | `1.41x [1.36..1.45]` | `1.51x [1.46..1.52]` | `1.26x [1.20..1.30]` | `1.32x [1.29..1.33]` | `1.28x [1.25..1.35]` | `1.39x [1.32..1.42]` | `1.36x [1.24..1.50]` | `1.34x [1.30..1.41]` | `1.39x [1.28..1.53]` | `1.48x [1.44..1.51]` | `3.45x [2.91..3.60]` |
+| bunny (drc) | 69,451 | `1.58x [1.52..1.62]` | `1.70x [1.65..1.72]` | `1.61x [1.52..1.70]` | `1.62x [1.49..1.67]` | `1.54x [1.42..1.68]` | `1.66x [1.58..1.74]` | `1.46x [1.27..1.56]` | `1.49x [1.37..1.56]` | `1.56x [1.41..1.68]` | `1.55x [1.33..1.67]` | `3.39x [2.92..3.52]` |
+| car | 1,744 | `3.15x [2.98..3.57]` | `3.88x [3.57..4.12]` | `2.07x [1.76..2.11]` | `1.81x [1.64..2.10]` | `2.01x [1.65..2.22]` | `2.02x [1.75..2.18]` | `1.71x [1.46..1.95]` | `1.82x [1.52..2.11]` | `1.82x [1.72..2.12]` | `1.85x [1.62..2.10]` | `2.63x [2.50..2.79]` |
+| lamp | 12,082 | `1.69x [1.60..1.75]` | `1.71x [1.49..1.86]` | `1.95x [1.87..2.16]` | `1.73x [1.54..1.87]` | `1.96x [1.92..2.14]` | `1.76x [1.70..1.98]` | `2.08x [1.78..2.25]` | `2.15x [1.86..2.25]` | `2.27x [2.07..2.35]` | `2.26x [1.98..2.34]` | `3.29x [3.01..3.89]` |
 
-Every cell favors Rust. Speed 10, the sequential coder, is the widest margin on
-three of the four models, `2.5x`-`3.8x` both ways; at the EdgeBreaker speeds
-the Stanford bunny decodes `1.1x`-`1.4x` faster and the smaller models mostly
-more. Speeds
-6-9 write larger files than speed 5 on three of the four models (lamp `143,412` to
-`151,701` bytes), which is the compression side of this sweep rather than its
-subject. The harness's `--nocapture` output carries every model's per-speed
-times and sizes.
+Decode, C++/Rust:
+
+| model | faces | @0 | @1 | @2 | @3 | @4 | @5 | @6 | @7 | @8 | @9 | @10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stanford bunny | 69,451 | `1.20x [1.16..1.23]` | `1.22x [1.17..1.22]` | `1.29x [1.24..1.32]` | `1.30x [1.18..1.36]` | `1.38x [1.35..1.42]` | `1.41x [1.39..1.43]` | `1.37x [1.14..1.54]` | `1.38x [1.24..1.43]` | `1.49x [1.47..1.67]` | `1.46x [1.31..1.50]` | `2.96x [2.74..3.46]` |
+| bunny (drc) | 69,451 | `1.37x [1.20..1.40]` | `1.41x [1.24..1.60]` | `1.36x [1.22..1.44]` | `1.44x [1.28..1.62]` | `1.50x [1.47..1.63]` | `1.41x [1.30..1.55]` | `1.54x [1.52..1.58]` | `1.55x [1.51..1.70]` | `1.60x [1.34..1.72]` | `1.65x [1.54..1.68]` | `3.55x [3.48..3.67]` |
+| car | 1,744 | `1.72x [1.57..2.19]` | `2.12x [1.93..2.28]` | `2.05x [1.97..2.31]` | `1.84x [1.70..2.24]` | `2.10x [1.92..2.29]` | `2.09x [1.91..2.33]` | `2.48x [2.34..2.56]` | `2.48x [2.42..2.51]` | `2.49x [2.36..2.52]` | `2.56x [2.44..2.78]` | `3.20x [3.16..3.38]` |
+| lamp | 12,082 | `1.35x [1.19..1.43]` | `1.41x [1.40..1.57]` | `1.45x [1.22..1.55]` | `1.40x [1.27..1.46]` | `1.49x [1.46..1.73]` | `1.54x [1.35..1.67]` | `1.86x [1.82..2.21]` | `1.86x [1.78..2.06]` | `2.01x [1.91..2.06]` | `2.00x [1.83..2.25]` | `2.54x [2.53..2.59]` |
 
 ### Decode Through The C++ Bridge
 
@@ -461,18 +456,15 @@ from `encode_matrix`/`decode_matrix`'s interleaved-in-one-process design.
 cargo test --manifest-path crates/Cargo.toml -p draco-cpp-test-bridge --test bench_decode_cpp_vs_rust --release -- --nocapture
 ```
 
-Ryzen AI 7 350, pristine C++ Draco 1.5.9, median per-iteration over 9 batches.
-Measured 2026-12-17 at `c5559b12`, pinned to one core, C++/Rust speedup (`>1x` favors Rust):
+Measured 2026-12-22 at `ab401149` on one logical CPU of a Ryzen AI 7 350 against stock C++ Draco 1.5.9 Release.
+
+Synthetic grids, median per-iteration over batches, C++/Rust:
 
 | grid | faces | @0 | @1 | @5 | @10 | overall |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 20x20 | 722 | `1.12x` | `1.23x` | `1.37x` | `1.73x` | `1.24x` |
-| 50x50 | 4,802 | `1.38x` | `1.32x` | `1.47x` | `1.98x` | `1.41x` |
-| 100x100 | 19,602 | `1.35x` | `1.35x` | `1.53x` | `2.01x` | `1.42x` |
-
-Every cell favors Rust, and speed 10 (sequential, no EdgeBreaker) is the
-largest margin on all three sizes -- the same shape the real-model and seeded
-sweeps above show.
+| 20x20 | 722 | `0.98x` | `1.24x` | `1.37x` | `1.74x` | `1.18x` |
+| 50x50 | 4,802 | `1.32x` | `1.33x` | `1.40x` | `1.98x` | `1.37x` |
+| 100x100 | 19,602 | `1.41x` | `1.36x` | `1.45x` | `2.02x` | `1.44x` |
 
 ### Encode Through The C++ Bridge
 
@@ -488,14 +480,14 @@ two sizes.
 cargo test --manifest-path crates/Cargo.toml -p draco-cpp-test-bridge --test bench_encode_cpp_vs_rust --release -- --nocapture
 ```
 
-Same machine and reference build, averaged over 5 iterations. Measured
-2026-12-17 at `c5559b12`, pinned to one core, byte-identical output on every
-cell:
+Measured 2026-12-22 at `ab401149` on one logical CPU of a Ryzen AI 7 350 against stock C++ Draco 1.5.9 Release.
+
+Synthetic grids, median of alternating rounds, C++/Rust; a ratio's range is the middle half of the rounds' own ratios:
 
 | grid | faces | @0 | @1 | @5 | @10 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 50x50 | 4,802 | `1.71x` | `1.78x` | `2.00x` | `3.31x` |
-| 100x100 | 19,602 | `1.75x` | `1.76x` | `2.17x` | `3.55x` |
+| 50x50 | 4,802 | `1.66x [1.62..1.72]` | `1.70x [1.64..1.83]` | `1.99x [1.90..2.09]` | `3.31x [3.26..3.38]` |
+| 100x100 | 19,602 | `1.73x [1.68..1.77]` | `1.75x [1.70..1.81]` | `2.24x [2.17..2.37]` | `3.40x [3.33..3.41]` |
 
 ### Decode Matrix, One Process
 
@@ -581,21 +573,18 @@ two time side by side.
 cargo test --manifest-path crates/Cargo.toml -p draco-cpp-test-bridge --test bench_encode_decode_matrix --release -- --nocapture --test-threads=1
 ```
 
-Same machine and reference build. Measured 2026-12-17 at `c5559b12`, pinned
-to one core, byte size and decoded point and face counts matched on every cell.
-C++/Rust speedup:
+Measured 2026-12-22 at `ab401149` on one logical CPU of a Ryzen AI 7 350 against stock C++ Draco 1.5.9 Release.
+
+Both tests of the harness, median of alternating rounds, C++/Rust; a ratio's range is the middle half of the rounds' own ratios:
 
 | mesh | operation | @0 | @1 | @2 | @3 | @4 | @5 | @6 | @7 | @8 | @9 | @10 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| grid 100x100 | encode | `1.71x` | `1.71x` | `1.84x` | `2.07x` | `2.12x` | `2.20x` | `2.36x` | `2.19x` | `2.41x` | `2.38x` | `3.55x` |
-| grid 100x100 | decode | `1.31x` | `1.30x` | `1.37x` | `1.38x` | `1.52x` | `1.40x` | `1.45x` | `1.40x` | `1.56x` | `1.47x` | `2.01x` |
-| sphere 24x48 | encode | `1.89x` | `1.77x` | `2.00x` | `2.25x` | `2.26x` | `2.30x` | `2.40x` | `2.33x` | `2.36x` | `2.49x` | `2.79x` |
-| sphere 24x48 | decode | `1.25x` | `1.21x` | `1.46x` | `1.40x` | `1.43x` | `1.45x` | `1.42x` | `1.32x` | `1.50x` | `1.45x` | `1.86x` |
-| cube subdiv20 | encode | `1.74x` | `1.74x` | `2.25x` | `2.23x` | `2.29x` | `2.31x` | `2.29x` | `2.27x` | `2.35x` | `2.39x` | `3.57x` |
-| cube subdiv20 | decode | `1.37x` | `1.39x` | `1.46x` | `1.52x` | `1.44x` | `1.47x` | `1.45x` | `1.49x` | `1.57x` | `1.56x` | `1.98x` |
-
-Encode leads by `1.7x`-`3.6x` and decode by `1.2x`-`2.0x`, widest at speed
-10 on every mesh.
+| grid 100x100 | encode | `1.69x [1.68..1.70]` | `1.70x [1.68..1.73]` | `1.88x [1.81..1.94]` | `1.95x [1.76..2.01]` | `1.99x [1.89..2.03]` | `2.20x [2.16..2.34]` | `2.28x [2.23..2.33]` | `2.27x [2.19..2.45]` | `2.37x [2.30..2.51]` | `2.31x [2.17..2.47]` | `3.48x [3.37..3.59]` |
+| grid 100x100 | decode | `1.26x [1.24..1.29]` | `1.24x [1.20..1.27]` | `1.39x [1.32..1.44]` | `1.41x [1.35..1.45]` | `1.46x [1.37..1.57]` | `1.44x [1.35..1.53]` | `1.34x [1.32..1.47]` | `1.49x [1.36..1.55]` | `1.48x [1.42..1.65]` | `1.51x [1.43..1.59]` | `2.05x [2.00..2.17]` |
+| sphere 24x48 | encode | `1.90x [1.86..1.95]` | `1.92x [1.79..1.96]` | `2.13x [2.04..2.20]` | `2.11x [2.06..2.22]` | `2.11x [2.06..2.18]` | `2.33x [2.28..2.37]` | `2.31x [2.29..2.37]` | `2.33x [2.29..2.38]` | `2.41x [2.33..2.45]` | `2.39x [2.34..2.44]` | `2.83x [2.80..2.90]` |
+| sphere 24x48 | decode | `1.29x [1.25..1.32]` | `1.31x [1.30..1.33]` | `1.42x [1.38..1.45]` | `1.41x [1.40..1.42]` | `1.40x [1.37..1.42]` | `1.44x [1.44..1.45]` | `1.45x [1.44..1.46]` | `1.46x [1.42..1.46]` | `1.53x [1.49..1.54]` | `1.54x [1.54..1.55]` | `1.88x [1.88..1.88]` |
+| cube subdiv20 | encode | `1.78x [1.73..1.83]` | `1.75x [1.71..1.82]` | `2.07x [2.01..2.14]` | `2.20x [2.02..2.26]` | `1.96x [1.79..2.22]` | `2.23x [2.18..2.82]` | `2.26x [2.09..2.35]` | `2.16x [1.67..2.41]` | `2.38x [2.30..2.61]` | `2.38x [2.34..2.65]` | `3.63x [3.59..3.67]` |
+| cube subdiv20 | decode | `1.32x [1.30..1.35]` | `1.42x [1.35..1.50]` | `1.56x [1.51..1.58]` | `1.57x [1.53..1.68]` | `1.52x [1.46..2.06]` | `1.51x [1.45..1.60]` | `1.51x [1.45..1.67]` | `1.47x [1.30..1.51]` | `1.65x [1.57..1.86]` | `1.62x [1.58..1.78]` | `2.03x [1.97..2.17]` |
 
 ### Decode Real Files
 
@@ -717,15 +706,38 @@ was slow.
 cargo run --release --manifest-path tools/basis-cpp-oracle/Cargo.toml --example speed
 ```
 
-Where it stands, measured 2026-12-17 at `c5559b12` on Windows, pinned to one
-core, built with rustc 1.100.0, as time against the reference's, the median of
-four runs:
+Measured 2026-12-22 at `ab401149` on one logical CPU, rustc 1.100.0.
 
-| codec | all targets | slowest target |
-| --- | ---: | ---: |
-| ETC1S | `0.69x` | ASTC, `0.82x` |
-| UASTC | `0.80x` | BC7, `0.94x` |
-| both | `0.71x` | |
+Best of seven rounds, microseconds per round, our time over the reference's: below `1x` is faster than the reference.
+
+| ETC1S | ours | reference | ratio |
+| --- | ---: | ---: | ---: |
+| Rgba8 | `12,372.0` | `16,805.7` | `0.74x` |
+| Bc1 | `8,569.0` | `12,647.6` | `0.68x` |
+| Bc3 | `10,481.8` | `13,883.6` | `0.75x` |
+| Bc4 | `8,246.8` | `12,953.7` | `0.64x` |
+| Bc5 | `10,289.7` | `14,383.7` | `0.72x` |
+| Etc1 | `6,488.0` | `11,979.7` | `0.54x` |
+| Etc2 | `8,481.0` | `13,301.1` | `0.64x` |
+| EacR11 | `7,664.5` | `12,524.8` | `0.61x` |
+| EacRg11 | `9,397.6` | `13,787.8` | `0.68x` |
+| Astc | `12,897.6` | `15,699.7` | `0.82x` |
+| all targets | `94,888.0` | `137,967.4` | `0.69x` |
+
+| UASTC | ours | reference | ratio |
+| --- | ---: | ---: | ---: |
+| Rgba8 | `2,986.3` | `3,736.2` | `0.80x` |
+| Bc4 | `1,852.4` | `2,093.6` | `0.88x` |
+| Bc5 | `2,393.2` | `2,666.5` | `0.90x` |
+| Bc7 | `7,135.2` | `7,484.7` | `0.95x` |
+| Etc1 | `2,758.3` | `3,117.5` | `0.88x` |
+| Etc2 | `3,421.6` | `4,026.1` | `0.85x` |
+| EacR11 | `2,539.6` | `4,605.7` | `0.55x` |
+| EacRg11 | `3,296.8` | `5,673.9` | `0.58x` |
+| Astc | `2,071.6` | `2,496.4` | `0.83x` |
+| all targets | `28,455.0` | `35,900.6` | `0.79x` |
+
+Both codecs: `123,343.0` against `173,868.0`, `0.71x`.
 
 UASTC to EAC R11 and RG11 are the widest UASTC margins, `0.55x` and `0.58x`.
 Their packer searches each texel's nearest step with 16-bit keys, eight to a
@@ -756,11 +768,19 @@ crate alone.
 ZSTD_SOURCE_DIR=<a facebook/zstd checkout> cargo run --release --manifest-path tools/zstd-bench/Cargo.toml
 ```
 
-Where it stands, measured 2026-12-17 at `c5559b12` on Windows, pinned to one
-core, against zstd 1.5.6: `3.26x` C's time over the four fixtures (3.2 MB
-out), `2.56x`-`3.88x` per fixture. The decoder is `ruzstd`; the
-candidates measured against it, and why none was taken, are in
-`PERFORMANCE-LOG.md` under *KTX2: Zstd, And Which Decoder*.
+Measured 2026-12-22 at `ab401149` on one logical CPU.
+
+Best of seven rounds, microseconds, our time over C zstd's.
+
+| fixture | bytes out | ours | C zstd | ratio |
+| --- | ---: | ---: | ---: | ---: |
+| 2d_rgba8.ktx2 | 1,398,100 | `1,286.0` | `342.4` | `3.76x` |
+| 2d_uastc.ktx2 | 349,552 | `292.3` | `102.3` | `2.86x` |
+| sample_uastc_zstd.ktx2 | 1,392,000 | `799.4` | `325.8` | `2.45x` |
+| uastc_alpha_v250.ktx2 | 87,408 | `47.2` | `29.3` | `1.61x` |
+| all | 3,227,060 | `2,425.0` | `799.8` | `3.03x` |
+
+The decoder is `ruzstd`; optimization history remains in `PERFORMANCE-LOG.md`.
 
 ## Profiling And Micro-Benchmarks
 
