@@ -8,6 +8,13 @@ has changed in them; each package version has a section of its own.
 
 ## Unreleased
 
+## [0.5.1] - 2026-12-23
+
+- **Updated to [draco-core 2.7.0](https://github.com/Filyus/draco-rust/releases/tag/draco-core-v2.7.0).**
+  The WASM builds benefit from faster KD-tree point-cloud encoding and
+  decoding, improvements to mesh and entropy coding, and additional protection
+  against malformed input. The JavaScript API is unchanged.
+
 ## [0.5.0] - 2026-12-13
 
 - **Breaking behavior change (`@draco-rust/gltf`):** `GltfAsset.glb(version)`
