@@ -71,21 +71,21 @@ For the detailed algorithm matrix, see
 
 ```toml
 [dependencies]
-draco-core = "2.6"
+draco-core = "2.7"
 ```
 
 Decoder-only builds:
 
 ```toml
 [dependencies]
-draco-core = { version = "2.6", default-features = false, features = ["decoder"] }
+draco-core = { version = "2.7", default-features = false, features = ["decoder"] }
 ```
 
 Encoder-only builds:
 
 ```toml
 [dependencies]
-draco-core = { version = "2.6", default-features = false, features = ["encoder"] }
+draco-core = { version = "2.7", default-features = false, features = ["encoder"] }
 ```
 
 ## Feature Flags
@@ -108,66 +108,59 @@ draco-core = { version = "2.6", default-features = false, features = ["encoder"]
 Decode a Draco mesh from bytes:
 
 ```rust
-use draco_core::{DecoderBuffer, Mesh, MeshDecoder};
+use draco_core::{DecodeLimits, Mesh, MeshDecoder};
 
 fn decode_mesh(bytes: &[u8]) -> Result<Mesh, draco_core::DracoError> {
-    let mut buffer = DecoderBuffer::new(bytes);
-    let mut decoder = MeshDecoder::new();
-    let mut mesh = Mesh::new();
-
-    decoder.decode(&mut buffer, &mut mesh)?;
-    Ok(mesh)
+    MeshDecoder::new().decode_bytes(bytes, DecodeLimits::default())
 }
 ```
 
 Encode a triangle mesh:
 
 ```rust
-use draco_core::{EncoderBuffer, EncoderOptions, Mesh, MeshEncoder};
+use draco_core::{EncoderOptions, Mesh, MeshEncoder};
 
-fn encode_mesh(mesh: &Mesh) -> Result<Vec<u8>, draco_core::DracoError> {
-    let mut encoder = MeshEncoder::new();
-    encoder.set_mesh(mesh.clone());
-
+fn encode_mesh(mesh: Mesh) -> Result<Vec<u8>, draco_core::DracoError> {
     let mut options = EncoderOptions::new();
     options.set_compression_level(7); // draco_encoder's own -cl default
-
-    let mut out = EncoderBuffer::new();
-    encoder.encode(&options, &mut out)?;
-    Ok(out.data().to_vec())
+    MeshEncoder::encode_to_vec(mesh, &options)
 }
 ```
 
-Create a minimal mesh:
+Create a minimal mesh from tightly packed position bytes:
 
 ```rust
 use draco_core::{
-    DataType, FaceIndex, GeometryAttributeType, Mesh, PointAttribute, PointIndex,
+    DataType, DracoError, FaceIndex, GeometryAttributeType, Mesh, PointAttribute, PointIndex,
 };
 
-fn triangle() -> Mesh {
+fn triangle() -> Result<Mesh, DracoError> {
     let mut mesh = Mesh::new();
-
-    let mut position = PointAttribute::new();
-    position.init(GeometryAttributeType::Position, 3, DataType::Float32, false, 3);
-
     let positions: [[f32; 3]; 3] = [
         [0.0, 0.0, 0.0],
         [1.0, 0.0, 0.0],
         [0.0, 1.0, 0.0],
     ];
-
-    for (i, value) in positions.iter().enumerate() {
-        let bytes: Vec<u8> = value.iter().flat_map(|v| v.to_le_bytes()).collect();
-        position.buffer_mut().write(i * 12, &bytes);
-    }
+    let bytes = positions.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+    let position = PointAttribute::from_packed_bytes(
+        GeometryAttributeType::Position, 3, DataType::Float32, false, 3, bytes,
+    )?;
 
     mesh.add_attribute(position);
     mesh.set_num_faces(1);
     mesh.set_face(FaceIndex(0), [PointIndex(0), PointIndex(1), PointIndex(2)]);
-    mesh
+    Ok(mesh)
 }
 ```
+
+The same byte-oriented helpers exist for point clouds. Use
+`read_values_strict::<T>(num_points)` to read typed attributes in point order
+and report missing or invalid values instead of filling missing components
+with zero. For repeated KD-tree encodes, reuse a `PointCloudEncoder` and set
+its scratch-capacity limit according to the cloud size and memory budget.
+See the [API reference](API.md#pointcloudencoder) for sizing and examples;
+use `EncoderBuffer::into_vec()` to transfer an existing output buffer
+without copying its bytes.
 
 ## Compatibility
 

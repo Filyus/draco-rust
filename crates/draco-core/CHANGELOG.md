@@ -8,17 +8,65 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.7.0](https://github.com/Filyus/draco-rust/compare/draco-core-v2.6.0...draco-core-v2.7.0) - 2026-12-23
+
 ### API
 
-- `PointCloudEncoder::set_scratch_capacity_limit(bytes)` enables reuse of
-  packed KD-tree 2.3 points across encodes. The default of zero releases
-  the buffer after each call. Larger clouds still encode normally. Lowering
-  the limit frees an oversized buffer immediately. Use
-  `PointCloudEncoder::release_spare_storage()` to free it without changing
-  the limit.
+- **Encode and decode bytes directly.** Instead of creating an encoder,
+  assigning geometry, creating an `EncoderBuffer`, and copying its data,
+  use `MeshEncoder::encode_to_vec(mesh, &options)?` or
+  `PointCloudEncoder::encode_to_vec(cloud, &options)?`. For existing buffer-based
+  code, replace `buffer.data().to_vec()` with `buffer.into_vec()` when the buffer
+  is no longer needed: this transfers the allocation rather than copying it.
+  For decoding, replace manual `DecoderBuffer` and output geometry setup with
+  `MeshDecoder::new().decode_bytes(&bytes, limits)?` or
+  `PointCloudDecoder::new().decode_bytes(&bytes, limits)?`; explicit
+  `DecodeLimits` are preserved.
+- **Packed attributes with strict reads.** Replace manual
+  `PointAttribute::init` plus copying tightly packed little-endian bytes
+  into its buffer with `PointAttribute::from_packed_bytes(semantic, components,
+  data_type, normalized, count, bytes)?`. It validates the size and takes
+  ownership of the input vector. Use `attribute.read_values_strict::<T>(num_points)?`
+  when missing or invalid values must be errors rather than zero-filled.
+  Existing permissive readers are unchanged.
+- **Reuse KD-tree scratch storage across point clouds.** Instead of creating
+  a new encoder for every cloud, reuse a `PointCloudEncoder` and enable
+  retention with `set_scratch_capacity_limit(bytes)` (bitstream 2.3).
+  The default is zero (no retention). The limit controls retained buffer
+  capacity between calls, not peak memory or input size. Larger clouds
+  still encode normally, but oversized buffers are released afterwards.
+  Lowering the limit frees an oversized buffer immediately; `usize::MAX`
+  enables retention without a cap. Use `release_spare_storage()` to free
+  the buffer without changing the limit.
+
+  Estimate the scratch length in bytes as `4 * point_count * scalar_components`.
+  At 200,000 points, XYZ requires about 2.4 MB (three components), while
+  XYZ plus intensity and ring requires about 4 MB (five components).
+  Choose a limit that accommodates allocated capacity and fits the memory
+  budget. For repeated KD-tree encodes of up to 200,000 XYZ points, 4 MiB
+  is a reasonable starting point:
+
+  ```rust
+  const SCRATCH_LIMIT_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
+  let mut encoder = PointCloudEncoder::new();
+  encoder.set_scratch_capacity_limit(SCRATCH_LIMIT_BYTES);
+  for cloud in clouds {
+      encoder.set_point_cloud(cloud);
+      let mut out = EncoderBuffer::new();
+      encoder.encode(&options, &mut out)?;
+      consume(out.into_vec());
+  }
+  encoder.release_spare_storage();
+  ```
 
 ### Safety and Hardening
 
+- Reinitializing a low-level `CornerTable` now clears stale opposite-edge
+  links, including those left by degenerate faces. Building EdgeBreaker
+  attribute seams with a mismatched mesh and corner table limits traversal
+  to their common corners in release builds (debug builds assert on mismatch).
+- The low-level KD-tree encoder fallback returns an error rather than
+  panicking on truncated integer attribute buffers.
 - Legacy multi-parallelogram decoding handles an empty corner map without
   accessing the first output value. A nonzero request requires a corner.
 
@@ -47,7 +95,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Performance
 
-- **Faster KD-tree point-cloud encoding.** Added constant-bit partition
+- **Faster KD-tree point-cloud encoding.** Compared with stock C++ Draco 1.5.9,
+  encoding is 2.52-2.88x as fast (median over eight generated point clouds
+  at each of speed 0/5/8). Added constant-bit partition
   short-circuits and an 8-point `O(1)` probe before splitting-axis scans,
   fixed-dimension (`dim = 3..=8`; `3..=6` on WebAssembly) tree traversal with
   inlined folded internal-node number coding, bitmask adaptive block
@@ -58,7 +108,8 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Empty pairs of folded bit planes skip entropy setup on 2.2 and later.
   Unsigned attributes spanning an entire point use a single contiguous
   pass for both packing and unpacking.
-- **Faster KD-tree point-cloud decoding.** The decoder specializes tree
+- **Faster KD-tree point-cloud decoding.** Compared with stock C++ Draco 1.5.9,
+  decoding is 2.35-2.69x as fast in the same benchmark. The decoder specializes tree
   traversal and leaf unpacking for `dim = 3..=8` (`3..=6` on wasm32), inlines
   folded internal-node number decoding, bulk-loads bit streams from 64-bit
   windows (and batches `DirectBitDecoder` state in locals across wider
