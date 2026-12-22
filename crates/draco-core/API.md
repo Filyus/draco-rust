@@ -139,6 +139,13 @@ Initialization and shape: `new`, `init`, `try_init`, `size`,
 `resize_unique_entries`, `num_components`, `data_type`, `attribute_type`,
 `normalized`, `byte_stride`, and `byte_offset`.
 
+For tightly packed little-endian data, use
+`PointAttribute::from_packed_bytes(semantic, components, data_type, normalized,
+num_attribute_values, bytes)?` instead of initializing an attribute and copying
+the contents into its buffer. The constructor validates the layout and exact
+byte length, takes ownership of the supplied `Vec<u8>`, and starts with identity
+point-to-value mapping. Strided or interleaved data must be packed first.
+
 Storage: `buffer` and `buffer_mut` expose the raw `DataBuffer`.
 
 Float channels: `read_f32s(num_points, components)` reads the attribute out as
@@ -163,7 +170,11 @@ leading `byte_offset` stripped (rejecting overflowing byte counts without
 panicking), and `value_bytes(point_index)` returns the raw byte slice for one
 point (or `None` if unmapped or out of bounds). All three follow `mapped_index`,
 `byte_offset`, and `byte_stride`, and zero-fill (or return `None`) on short
-buffers without panicking.
+buffers without panicking. Use
+`read_values_strict::<T>(num_points)` for the same typed point-order read when
+missing, out-of-range or truncated values must return an error identifying
+the point rather than being zero-filled. Invalid type/layout and allocation
+failure also return errors.
 
 Point-to-value mapping: `mapped_index`, `set_identity_mapping`,
 `set_explicit_mapping`, `set_point_map_entry`, and `try_set_point_map_entry`.
@@ -308,8 +319,13 @@ let info = encoder.encode_with_info(&options, &mut buffer)?;
 
 Construction and input: `new`, `set_mesh`, and `mesh`.
 
-Encoding and results: `encode`, `encode_with_info`, `num_encoded_faces`, and
-`corner_table`.
+Encoding and results: `encode`, `encode_with_info`, `encode_to_vec`,
+`num_encoded_faces`, and `corner_table`.
+
+For a one-shot encode, `MeshEncoder::encode_to_vec(mesh, &options)?` takes
+ownership of the mesh and returns the encoded `Vec<u8>` without an extra
+output-buffer copy. Keep the explicit encoder and buffer for reuse, or use
+`encode_with_info` when you need the encode description.
 
 `EncodedMeshInfo` is derived from an encode rather than produced by it -- the
 bitstream does not depend on any of it -- and deriving it costs a sweep of
@@ -458,8 +474,38 @@ let mut buffer = EncoderBuffer::new();
 encoder.encode(&options, &mut buffer)?;
 ```
 
-**API Surface:** `new`, `set_point_cloud`, `point_cloud`, `encode`, and
-`encoded_point_cloud_info`.
+**API Surface:** `new`, `set_point_cloud`, `point_cloud`, `encode`,
+`encode_to_vec`, `encoded_point_cloud_info`, `set_scratch_capacity_limit`,
+and `release_spare_storage`.
+
+Use `PointCloudEncoder::encode_to_vec(pc, &options)?` for one-shot encodes.
+For a stream of clouds, reuse an encoder instead. The packed KD-tree working
+storage for bitstream 2.3 uses one `u32` per scalar attribute component per
+point. Estimate `4 * num_points * total_components` bytes and leave headroom
+for allocated capacity within your memory budget. At 200,000 points, XYZ
+needs about 2.4 MB, while XYZ + intensity + ring needs about 4 MB.
+
+```rust
+// Example: repeated clouds of up to 200,000 XYZ points.
+const SCRATCH_LIMIT_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
+let mut encoder = PointCloudEncoder::new();
+encoder.set_scratch_capacity_limit(SCRATCH_LIMIT_BYTES);
+for cloud in clouds {
+    encoder.set_point_cloud(cloud);
+    let mut out = EncoderBuffer::new();
+    encoder.encode(&options, &mut out)?;
+    consume(out.into_vec());
+}
+encoder.release_spare_storage();
+```
+
+The default limit of zero releases scratch after each call. If its allocated
+capacity exceeds the limit, encoding still succeeds and the scratch is
+released afterwards. `usize::MAX` retains the high-water buffer without an
+explicit cap; lowering the limit releases an oversized buffer immediately.
+This is a retention limit, not a peak-memory or input-size limit.
+`release_spare_storage` frees the scratch without changing the configured
+limit, assigned cloud or last encode report.
 
 ---
 
@@ -508,7 +554,10 @@ let size = buffer.size();
 Lifecycle and versioning: `new`, `clear`, `resize`, `set_version`,
 `version_major`, and `version_minor`.
 
-Inspection: `data` and `size`.
+Inspection: `data` and `size`. Ownership transfer: `into_vec(self)` consumes
+the encoder buffer and returns its backing vector without copying. Replace
+`buffer.data().to_vec()` when you no longer need the buffer; use the borrowed
+slice for reusing the same output buffer.
 
 Byte-aligned writes: `encode`, `encode_data`, `encode_u8`, `encode_u16`,
 `encode_u32`, `encode_u64`, `encode_varint`, and `encode_varint_signed_i32`.
@@ -766,10 +815,14 @@ matching attributes in portable integer form. The decoded attribute's
 `PointAttribute::attribute_transform_data()` retains the parameters needed for
 a later inverse transform. Repeating an attribute type has no effect.
 
-**API Surface:** `new`, `decode`, `set_skip_attribute_transform`, and
+**API Surface:** `new`, `decode`, `decode_bytes`, `set_skip_attribute_transform`, and
 `set_threads` (with
 `point_cloud_decode`), which caps the threads of a point-cloud stream read
 through the mesh decoder as `PointCloudDecoder::set_threads` does.
+Use `MeshDecoder::new().decode_bytes(data, DecodeLimits::default())?` to
+decode an owned mesh directly from a byte slice with an explicit limit
+policy. The decoder's settings still apply. Keep `decode` for a reused
+output mesh or access to the input cursor.
 
 ---
 
@@ -794,10 +847,14 @@ matching attributes in portable integer form. The decoded attribute's
 `PointAttribute::attribute_transform_data()` retains the parameters needed for
 a later inverse transform. Repeating an attribute type has no effect.
 
-**API Surface:** `new`, `decode`, `get_geometry_type`,
+**API Surface:** `new`, `decode`, `decode_bytes`, `get_geometry_type`,
 `set_skip_attribute_transform`, and `set_threads`,
 whose default `1` keeps the decode on the calling thread and whose `0` takes
 as many threads as the machine has up to sixteen.
+Use `PointCloudDecoder::new().decode_bytes(data, DecodeLimits::default())?`
+with the `point_cloud_decode` feature to create a point cloud directly,
+retaining explicit decode limits. Use `decode` to reuse output geometry or
+inspect the input cursor.
 
 ---
 
@@ -1007,55 +1064,30 @@ let (major, minor) = DEFAULT_MESH_VERSION;
 
 ```rust
 use draco_core::{
-    Mesh, MeshEncoder, MeshDecoder,
-    EncoderBuffer, DecoderBuffer, EncoderOptions,
-    PointAttribute, GeometryAttributeType, DataType,
-    PointIndex, FaceIndex, DracoError,
+    Mesh, MeshEncoder, MeshDecoder, DecodeLimits, EncoderOptions,
+    PointAttribute, GeometryAttributeType, DataType, PointIndex, FaceIndex, DracoError,
 };
 
 fn round_trip_mesh() -> Result<(), DracoError> {
-    // Create a simple triangle mesh
     let mut mesh = Mesh::new();
-    
-    // Add position attribute
-    let mut pos_att = PointAttribute::new();
-    pos_att.init(GeometryAttributeType::Position, 3, DataType::Float32, false, 3);
-    
     let positions: [[f32; 3]; 3] = [
         [0.0, 0.0, 0.0],
         [1.0, 0.0, 0.0],
         [0.5, 1.0, 0.0],
     ];
-    for (i, pos) in positions.iter().enumerate() {
-        let bytes: Vec<u8> = pos.iter().flat_map(|v| v.to_le_bytes()).collect();
-        pos_att.buffer_mut().write(i * 12, &bytes);
-    }
+    let bytes = positions.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+    let pos_att = PointAttribute::from_packed_bytes(
+        GeometryAttributeType::Position, 3, DataType::Float32, false, 3, bytes,
+    )?;
     mesh.add_attribute(pos_att);
-    
-    // Add face
     mesh.set_num_faces(1);
     mesh.set_face(FaceIndex(0), [PointIndex(0), PointIndex(1), PointIndex(2)]);
-    
-    // Encode
-    let mut encoder = MeshEncoder::new();
-    encoder.set_mesh(mesh);
-    
-    let options = EncoderOptions::new();
-    let mut encode_buffer = EncoderBuffer::new();
-    encoder.encode(&options, &mut encode_buffer)?;
-    
-    println!("Encoded size: {} bytes", encode_buffer.size());
-    
-    // Decode
-    let mut decode_buffer = DecoderBuffer::new(encode_buffer.data());
-    let mut decoder = MeshDecoder::new();
-    let mut decoded_mesh = Mesh::new();
-    decoder.decode(&mut decode_buffer, &mut decoded_mesh)?;
-    
-    println!("Decoded mesh: {} faces, {} points",
-        decoded_mesh.num_faces(),
-        decoded_mesh.num_points());
-    
+
+    let encoded = MeshEncoder::encode_to_vec(mesh, &EncoderOptions::new())?;
+    println!("Encoded size: {} bytes", encoded.len());
+
+    let decoded = MeshDecoder::new().decode_bytes(&encoded, DecodeLimits::default())?;
+    println!("Decoded mesh: {} faces, {} points", decoded.num_faces(), decoded.num_points());
     Ok(())
 }
 ```

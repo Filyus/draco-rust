@@ -474,13 +474,23 @@ impl PointCloudEncoder {
     /// Lowering the limit immediately frees a buffer whose allocated capacity
     /// exceeds it, even if the last cloud used only part of that capacity.
     /// A larger cloud can still be encoded and the temporary buffer is
-    /// released afterwards. This limit does not bound peak memory usage.
+    /// released afterwards. This limit applies to the packed working buffer
+    /// used by bitstream 2.3 KD-tree encoding, not to peak memory usage.
+    ///
+    /// Estimate the scratch length in bytes as four times the point count
+    /// times the total number of scalar attribute components (XYZ has three;
+    /// XYZ plus intensity and ring has five). Leave room for allocated
+    /// capacity and choose a limit within the application's memory budget.
+    /// For instance, 200,000 XYZ points need about 2.4 MB of packed storage;
+    /// a 4 MiB limit is a reasonable starting point for that workload.
     ///
     /// ```
     /// use draco_core::PointCloudEncoder;
     ///
+    /// // Example: repeated clouds of up to 200,000 XYZ points.
+    /// const SCRATCH_LIMIT_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
     /// let mut encoder = PointCloudEncoder::new();
-    /// encoder.set_scratch_capacity_limit(64 * 1024);
+    /// encoder.set_scratch_capacity_limit(SCRATCH_LIMIT_BYTES);
     /// ```
     pub fn set_scratch_capacity_limit(&mut self, bytes: usize) {
         self.scratch_capacity_limit = bytes;
