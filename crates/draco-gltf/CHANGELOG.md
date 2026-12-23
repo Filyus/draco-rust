@@ -9,6 +9,14 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### API
+
+- `Import::compress_primitives` compresses a selection of distinct primitives
+  atomically. Reports follow the requested order. DracoOnly compacts shared
+  resources once, and a failed batch leaves the scene unchanged. After a
+  multi-primitive batch, Draco reads reuse the final validation until the
+  next document edit.
+
 ### glTF
 
 - `strict-validation` now rejects duplicate animation targets within a clip,

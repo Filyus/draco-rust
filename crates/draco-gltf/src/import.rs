@@ -320,7 +320,7 @@ impl Import {
     /// [`Self::validate`] against the import's own registry, run once per
     /// state of the document rather than on every read.
     #[cfg(any(feature = "draco-decode", feature = "draco-encode"))]
-    fn validate_once(&self) -> Result<()> {
+    pub(crate) fn validate_once(&self) -> Result<()> {
         self.checked.validate_once(|document| {
             document.validate(self.profile)?;
             self.extensions.validate(document).map(drop)

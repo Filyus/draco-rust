@@ -5251,6 +5251,10 @@ fn experimental_splat_writer_roundtrips_alongside_a_draco_mesh() {
     assert_eq!(scene.to_bytes(OutputFormat::GlbV2).unwrap(), original);
 
     options.mode = CompressionMode::DracoOnly;
+    let mut batch = scene.clone();
+    batch
+        .compress_primitives(&[splat, triangle_location], options)
+        .unwrap();
     scene.compress_primitive(mesh, 0, options).unwrap();
     let primitive = scene.document().primitive(mesh, 0).unwrap();
     assert!(crate::extensions::splat_draco_extension(primitive.value()).is_some());
@@ -5262,6 +5266,7 @@ fn experimental_splat_writer_roundtrips_alongside_a_draco_mesh() {
         .unwrap();
 
     let bytes = scene.to_bytes(OutputFormat::GlbV2).unwrap();
+    assert_eq!(batch.to_bytes(OutputFormat::GlbV2).unwrap(), bytes);
     let mut scene = parse(&bytes, ValidationProfile::Gltf20).unwrap();
     let decoded = scene.read_primitives(&[splat, triangle_location]).unwrap();
     let assert_splats = |actual: &crate::PackedGeometry| {

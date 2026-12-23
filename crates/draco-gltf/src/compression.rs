@@ -917,6 +917,37 @@ pub(crate) fn encode_draco_mesh(
     Ok((output.data().to_vec(), info))
 }
 
+struct Written {
+    report: CompressionReport,
+    replaced: Vec<(usize, usize)>,
+    splat: Option<crate::PackedGeometry>,
+}
+
+struct Prepared {
+    encoded: EncodedPrimitive,
+    normalized: Vec<(String, bool)>,
+    source_mode: u32,
+    splats: bool,
+    morph_fallback: Option<crate::PackedGeometry>,
+}
+
+fn decode_for_write(
+    encoded: &EncodedPrimitive,
+    normalized: &[(String, bool)],
+) -> Result<crate::PackedGeometry> {
+    decode_encoded(
+        &encoded.bytes,
+        &encoded.mapping,
+        (encoded.layout.points, encoded.layout.index_count),
+        normalized,
+        if encoded.layout.point_cloud {
+            crate::PrimitiveMode::Points
+        } else {
+            crate::PrimitiveMode::Triangles
+        },
+    )
+}
+
 impl Import {
     /// Compresses one ordinary triangle, triangle-strip or triangle-fan
     /// primitive atomically.
@@ -940,48 +971,149 @@ impl Import {
         primitive: usize,
         options: CompressionOptions,
     ) -> Result<CompressionReport> {
-        // Only the document is kept to roll back to. The buffers are only
-        // appended to, and replaced whole by compaction, which hands the old
-        // ones back: copying them for every primitive made compressing a
-        // scene quadratic in its size.
-        let checked = self.checked.clone();
-        let declared = self.resources.buffers.len();
-        let mut replaced = None;
-        let result = self.compress_primitive_inner(&mut replaced, mesh, primitive, options);
-        if result.is_err() {
-            self.checked = checked;
-            if let Some(buffers) = replaced {
-                self.resources.buffers = buffers;
-            }
-            self.resources.buffers.truncate(declared);
-        }
-        result
+        let location = crate::PrimitiveIndex::new(mesh, primitive);
+        let source_bytes = self.compression_source_bytes()?;
+        // Snapshot before reading a previously edited document. A read
+        // rebuilds its tape, which the rollback copy need not duplicate.
+        self.compression_transaction(|target| {
+            let item = target.prepare_compression(location, options, true)?;
+            let Written {
+                mut report,
+                replaced,
+                splat,
+            } = target.append_compressed(location, item, options, None)?;
+            let output_bytes = target.finish_compression(
+                options,
+                &replaced,
+                false,
+                splat.map(|geometry| (location, geometry)),
+            )?;
+            report.set_totals(source_bytes, output_bytes);
+            Ok(report)
+        })
     }
 
-    /// `replaced` receives the buffers compaction replaced, for the caller
-    /// to restore if a later step fails.
-    fn compress_primitive_inner(
+    /// Compresses distinct ordinary primitives atomically, in the given order.
+    /// An empty selection does nothing. A singleton has the same behavior as
+    /// [`Self::compress_primitive`]. Larger selections validate the final scene
+    /// once. Draco-only output compacts shared resources after the last write.
+    ///
+    /// One report per input describes its stream. The source, output and
+    /// reclaimed byte counts in each are totals for the entire transaction,
+    /// not additive. `max_output_bytes` bounds the final resolved buffers.
+    /// The batch stages encoded streams, decoded morph fallbacks and any
+    /// experimental splat geometries needed for validation in memory.
+    pub fn compress_primitives(
         &mut self,
-        replaced_buffers: &mut Option<Vec<Vec<u8>>>,
-        mesh: crate::MeshIndex,
-        primitive: usize,
+        locations: &[crate::PrimitiveIndex],
         options: CompressionOptions,
-    ) -> Result<CompressionReport> {
-        let source_bytes = self
-            .resources
+    ) -> Result<Vec<CompressionReport>> {
+        if locations.is_empty() {
+            return Ok(Vec::new());
+        }
+        if let &[location] = locations {
+            return self
+                .compress_primitive(location.mesh, location.primitive, options)
+                .map(|report| vec![report]);
+        }
+        let source_bytes = self.compression_source_bytes()?;
+        // Read from the unchanged source tape. Only morph targets need
+        // decoded fallback geometry here for the vertex order check.
+        let mut seen = std::collections::HashSet::new();
+        let mut prepared = Vec::new();
+        let mut payload = 0usize;
+        for &location in locations {
+            if !seen.insert(location) {
+                return Err(Error::Extension("primitive selected more than once".into()));
+            }
+            let item = self.prepare_compression(location, options, prepared.is_empty())?;
+            payload = payload
+                .checked_add(item.encoded.bytes.len())
+                .ok_or_else(|| Error::ResourceLimit("encoded size overflow".into()))?;
+            if options
+                .max_output_bytes
+                .is_some_and(|limit| payload > limit)
+            {
+                return Err(Error::ResourceLimit(
+                    "encoded payload exceeds output limit".into(),
+                ));
+            }
+            prepared.push(item);
+        }
+        self.compression_transaction(|target| {
+            let mut slots = crate::writer::RootSlots::default();
+            let mut reports = Vec::with_capacity(locations.len());
+            let mut replacements = Vec::new();
+            let mut splats = Vec::new();
+            for (&location, item) in locations.iter().zip(prepared) {
+                let Written {
+                    report,
+                    replaced,
+                    splat,
+                } = target.append_compressed(
+                    location,
+                    item,
+                    options,
+                    Some((&mut slots, reports.is_empty())),
+                )?;
+                if let Some(geometry) = splat {
+                    splats.push((location, geometry));
+                }
+                reports.push(report);
+                // Both ID remappers take the first replacement for a source.
+                // Reverse groups so the last primitive sharing that source wins,
+                // while the first replacement within each group still wins.
+                replacements.extend(replaced.into_iter().rev());
+            }
+            replacements.reverse();
+            let output_bytes = target.finish_compression(options, &replacements, true, splats)?;
+            for report in &mut reports {
+                report.set_totals(source_bytes, output_bytes);
+            }
+            Ok(reports)
+        })
+    }
+
+    fn compression_source_bytes(&self) -> Result<usize> {
+        self.resources
             .buffers
             .iter()
             .try_fold(0usize, |total, buffer| {
                 total
                     .checked_add(buffer.len())
                     .ok_or_else(|| Error::ResourceLimit("total source buffer size overflow".into()))
-            })?;
+            })
+    }
+
+    fn compression_transaction<T>(
+        &mut self,
+        write: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        // Before compaction every write only appends buffers. The compacted
+        // buffer stays private until all checks succeed.
+        let checked = self.checked.clone();
+        let declared = self.resources.buffers.len();
+        let result = write(self);
+        if result.is_err() {
+            self.checked = checked;
+            self.resources.buffers.truncate(declared);
+        }
+        result
+    }
+
+    fn prepare_compression(
+        &self,
+        location: crate::PrimitiveIndex,
+        options: CompressionOptions,
+        first: bool,
+    ) -> Result<Prepared> {
+        let crate::PrimitiveIndex { mesh, primitive } = location;
         let reference = self
             .document()
             .primitive(mesh, primitive)
             .ok_or_else(|| Error::Extension("primitive out of range".into()))?;
         self.ensure_transform_safe(reference)?;
-        if options.mode == CompressionMode::DracoOnly {
+        if first && options.mode == CompressionMode::DracoOnly {
             self.ensure_document_binary_transform_safe()?;
         }
         let source_mode = reference.mode();
@@ -1062,31 +1194,53 @@ impl Import {
         } else {
             encode_primitive(geometry, mapping, &options)?
         };
-        let mut decoded = if splats || has_targets || options.mode == CompressionMode::Fallback {
-            Some(decode_encoded(
-                &encoded.bytes,
-                &encoded.mapping,
-                (encoded.layout.points, encoded.layout.index_count),
-                &normalized,
-                if encoded.layout.point_cloud {
-                    crate::PrimitiveMode::Points
-                } else {
-                    crate::PrimitiveMode::Triangles
-                },
-            )?)
-        } else {
-            None
-        };
-        if let (true, Some(decoded)) = (has_targets, &decoded) {
-            let source = self.read_primitive(crate::PrimitiveIndex::new(mesh, primitive))?;
-            if !keeps_vertex_order(&source, decoded, options.quantization.position) {
+        let mut morph_fallback = None;
+        if has_targets {
+            let decoded = decode_for_write(&encoded, &normalized)?;
+            let source = self.read_primitive(location)?;
+            if !keeps_vertex_order(&source, &decoded, options.quantization.position) {
                 return Err(Error::Extension(
                     "cannot compress a primitive with morph targets: Draco did not keep \
                      its vertices in order, and the targets would move the wrong ones"
                         .into(),
                 ));
             }
+            if options.mode == CompressionMode::Fallback {
+                crate::writer::validate_morph_targets(self, reference, decoded.vertex_count())?;
+                morph_fallback = Some(decoded);
+            }
         }
+        Ok(Prepared {
+            encoded,
+            normalized,
+            source_mode,
+            splats,
+            morph_fallback,
+        })
+    }
+
+    fn append_compressed(
+        &mut self,
+        location: crate::PrimitiveIndex,
+        item: Prepared,
+        options: CompressionOptions,
+        batch: Option<(&mut crate::writer::RootSlots, bool)>,
+    ) -> Result<Written> {
+        let crate::PrimitiveIndex { mesh, primitive } = location;
+        let Prepared {
+            encoded,
+            normalized,
+            source_mode,
+            splats,
+            morph_fallback,
+        } = item;
+        let decoded = match morph_fallback {
+            Some(geometry) => Some(geometry),
+            None if splats || options.mode == CompressionMode::Fallback => {
+                Some(decode_for_write(&encoded, &normalized)?)
+            }
+            None => None,
+        };
         let EncodedPrimitive {
             bytes,
             encoding,
@@ -1099,12 +1253,20 @@ impl Import {
         let prediction_scheme = prediction_summary(&encoded_attributes, &mapping);
         // The spec: fallback data should be "decompressed from the Draco
         // buffer, rather than the original source data".
+        let mut replaced = Vec::new();
         if let (CompressionMode::Fallback, Some(decoded)) = (options.mode, &decoded) {
-            self.write_raw_primitive_inner(crate::PrimitiveIndex::new(mesh, primitive), decoded)?;
+            if let Some((slots, first)) = batch {
+                (_, replaced) = self.rewrite_raw_primitive(location, decoded, slots)?;
+                if first {
+                    // After the first insertion the Draco name is always in use.
+                    crate::writer::remove_unused_draco_name(self.document_mut().as_value_mut());
+                }
+            } else {
+                self.write_raw_primitive_inner(location, decoded)?;
+            }
         }
         let buffer = self.resources.buffers.len();
         let view;
-        let mut replaced = Vec::new();
         {
             let root = self.document_mut().as_value_mut();
             let buffers = root["buffers"]
@@ -1157,45 +1319,69 @@ impl Import {
             add_extension_name(root, "extensionsUsed", name)?;
             if options.mode == CompressionMode::DracoOnly {
                 add_extension_name(root, "extensionsRequired", name)?;
-            }
-            if options.mode == CompressionMode::DracoOnly {
                 replaced = detach_draco_only_accessors(root, mesh.0, primitive, &mapping, &layout)?;
             }
         }
-        self.resources.buffers.push(bytes.clone());
-        if options.mode == CompressionMode::DracoOnly {
-            let compacted = compact_draco_only_resources(
+        let encoded_bytes = bytes.len();
+        self.resources.buffers.push(bytes);
+        Ok(Written {
+            report: CompressionReport {
+                mode: options.mode,
+                compressed_primitives: 1,
+                encoded_bytes,
+                encoding_method,
+                encoding_speed,
+                prediction_scheme,
+                ..Default::default()
+            },
+            replaced,
+            splat: if splats { decoded } else { None },
+        })
+    }
+
+    fn finish_compression(
+        &mut self,
+        options: CompressionOptions,
+        replacements: &[(usize, usize)],
+        batch: bool,
+        splats: impl IntoIterator<Item = (crate::PrimitiveIndex, crate::PackedGeometry)>,
+    ) -> Result<usize> {
+        let compacted = if options.mode == CompressionMode::DracoOnly {
+            Some(compact_draco_only_resources(
                 self.checked.get_mut(),
                 &self.resources.buffers,
                 &self.extensions,
-                &replaced,
+                replacements,
                 options.max_output_bytes,
-            )?;
-            *replaced_buffers = Some(std::mem::replace(
-                &mut self.resources.buffers,
-                vec![compacted],
-            ));
-        }
-        if splats {
+            )?)
+        } else {
+            if batch {
+                self.move_unique_ids_to_replacements(replacements)?;
+            }
+            None
+        };
+        // Check splats after remapping. Reading the edited document after
+        // every insertion would rebuild its tape for every splat.
+        for (location, mut geometry) in splats {
             let reference = self
                 .document()
-                .primitive(mesh, primitive)
+                .primitive(location.mesh, location.primitive)
                 .ok_or_else(|| Error::Extension("compressed splat primitive is missing".into()))?;
             crate::splat_draco::contract(self.document(), reference)?;
-            let geometry = decoded.as_mut().ok_or_else(|| {
-                Error::Extension("compressed splat geometry is unavailable for validation".into())
-            })?;
-            crate::splat_draco::validate_decoded(self.document(), reference, geometry)?;
+            crate::splat_draco::validate_decoded(self.document(), reference, &mut geometry)?;
         }
-        let output_bytes = self
-            .resources
-            .buffers
-            .iter()
-            .try_fold(0usize, |total, buffer| {
-                total
-                    .checked_add(buffer.len())
-                    .ok_or_else(|| Error::ResourceLimit("total output buffer size overflow".into()))
-            })?;
+        let output_bytes = if let Some(buffer) = &compacted {
+            buffer.len()
+        } else {
+            self.resources
+                .buffers
+                .iter()
+                .try_fold(0usize, |total, buffer| {
+                    total.checked_add(buffer.len()).ok_or_else(|| {
+                        Error::ResourceLimit("total output buffer size overflow".into())
+                    })
+                })?
+        };
         if let Some(limit) = options.max_output_bytes {
             if output_bytes > limit {
                 return Err(Error::ResourceLimit(format!(
@@ -1203,16 +1389,20 @@ impl Import {
                 )));
             }
         }
-        Ok(CompressionReport {
-            mode: options.mode,
-            compressed_primitives: 1,
-            encoded_bytes: bytes.len(),
-            source_bytes,
-            output_bytes,
-            reclaimed_bytes: source_bytes.saturating_sub(output_bytes),
-            encoding_method,
-            encoding_speed,
-            prediction_scheme,
-        })
+        if batch {
+            self.validate_once()?;
+        }
+        if let Some(buffer) = compacted {
+            self.resources.buffers = vec![buffer];
+        }
+        Ok(output_bytes)
+    }
+}
+
+impl CompressionReport {
+    fn set_totals(&mut self, source_bytes: usize, output_bytes: usize) {
+        self.source_bytes = source_bytes;
+        self.output_bytes = output_bytes;
+        self.reclaimed_bytes = source_bytes.saturating_sub(output_bytes);
     }
 }

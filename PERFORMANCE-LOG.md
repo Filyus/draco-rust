@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-162 rounds: 114 landed, 20 diagnostic, 15 null, 8 retracted, 5 rejected.
+163 rounds: 114 landed, 21 diagnostic, 15 null, 8 retracted, 5 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -203,6 +203,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Windows Heap State In KD-Tree Timings](#windows-heap-state-in-kd-tree-timings) | diagnostic | 4096 one-bit XYZ points, encode +13 to +25% before heap warm-up and -35 to -38% after |
 | [Reusing Packed KD-Tree Points](#reusing-packed-kd-tree-points) | landed | 4096 one-bit XYZ points, repeated encode -48 to -56% early and -3 to -6% with heap warm-up |
 | [Bounded Corner Walks](#bounded-corner-walks) | landed | Bunny decode within 0.6% by median, 8192 tetrahedra +1.2 to +1.6% |
+| [glTF Batch Compression Allocations](#gltf-batch-compression-allocations) | diagnostic | 32 shared triangles, one rollback clone and one DracoOnly compaction |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8931,3 +8932,38 @@ difference to a particular check. The tetrahedra exercise one start-face
 decision per four faces. Both series suggest a small cost there.
 These runs measure whole-mesh decoding on one desktop CPU. They do not
 isolate legacy prediction, encoding or embedded hardware.
+
+## glTF Batch Compression Allocations
+
+2026-12-23, AMD Ryzen AI 7 350, Windows x64, Rust 1.100.0, debug tests
+with default features. The reference is the single-primitive loop at
+`da0552c2`. The candidate stages the streams, writes to the document in
+request order and validates the complete result before committing it.
+This is a local API experiment.
+
+The fixture in `transform_peak_memory` uses 32 triangle primitives sharing
+one POSITION accessor. Each row measures the entire selection. Allocation
+calls include reallocations at their new size. Peak counts a moving
+reallocation with both blocks live. Output counts resolved buffer bytes.
+
+| Mode | Path | Calls | Requested bytes | Peak bytes | Output bytes |
+| --- | --- | ---: | ---: | ---: | ---: |
+| DracoOnly | reference | 48,281 | 12,322,177 | 211,303 | 2,302 |
+| DracoOnly | candidate singles | 48,249 | 12,319,937 | 210,657 | 2,302 |
+| DracoOnly | candidate batch | 6,063 | 765,235 | 140,076 | 2,302 |
+| Fallback | reference | 50,798 | 7,354,123 | 294,472 | 3,812 |
+| Fallback | candidate singles | 50,766 | 7,351,883 | 294,472 | 3,812 |
+| Fallback | candidate batch | 7,424 | 550,708 | 227,059 | 3,812 |
+
+Temporary counters at the rollback clone, document validation and successful
+compaction recorded 32 clones for the loop and one for the batch. The loop
+made zero full document validations on this fixture. The batch added one
+final validation. DracoOnly built 32 compacted buffers totalling 39,192
+bytes in the loop and one of 2,302 bytes in the batch. Fallback never
+compacted. The eight-primitive control also went from eight clones to one.
+
+Run `cargo test -p draco-gltf --test transform_peak_memory -- --nocapture`
+in the crates workspace for the candidate's allocation comparison.
+The regression test checks relative calls and bytes. These counts depend
+on the allocator and build. Decoded morph fallbacks and splats can raise
+peak memory on other scenes. Corpus timings remain unmeasured.

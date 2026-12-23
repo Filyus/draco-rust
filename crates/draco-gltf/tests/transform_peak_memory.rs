@@ -17,7 +17,12 @@ struct Counting;
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 
+static CALLS: AtomicUsize = AtomicUsize::new(0);
+static REQUESTED: AtomicUsize = AtomicUsize::new(0);
+
 fn grew(size: usize) {
+    CALLS.fetch_add(1, Ordering::Relaxed);
+    REQUESTED.fetch_add(size, Ordering::Relaxed);
     let now = CURRENT.fetch_add(size, Ordering::Relaxed) + size;
     PEAK.fetch_max(now, Ordering::Relaxed);
 }
@@ -110,6 +115,8 @@ fn import(json: &str) -> draco_gltf::Import {
 
 #[test]
 fn transforms_do_not_copy_buffers_they_leave_alone() {
+    #[cfg(feature = "draco-encode")]
+    batch_allocations();
     // The image goes into the small first buffer; the large one stays put.
     let mut embedding = import(&format!(
         r#"{{"asset":{{"version":"2.0"}},
@@ -144,4 +151,53 @@ fn transforms_do_not_copy_buffers_they_leave_alone() {
     assert!(materialized);
     assert!(peak < LARGE / 4, "materializing peaked at {peak} bytes");
     assert_eq!(materializing.resources.buffers.len(), 2);
+}
+
+// Keep both paths in this process and on the same allocator. This measures
+// requests, including reallocations at their new size, not elapsed time.
+#[cfg(feature = "draco-encode")]
+fn batch_allocations() {
+    use draco_gltf::{CompressionMode, CompressionOptions, MeshIndex, PrimitiveIndex};
+    for count in [8, 32] {
+        let primitives = vec![r#"{"attributes":{"POSITION":0}}"#; count].join(",");
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},
+            "buffers":[{{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}}],
+            "bufferViews":[{{"buffer":0,"byteLength":36}}],
+            "accessors":[{{"bufferView":0,"componentType":5126,"type":"VEC3","count":3,"min":[0,0,0],"max":[1,1,0]}}],
+            "meshes":[{{"primitives":[{primitives}]}}]}}"#
+        );
+        let selected: Vec<_> = (0..count)
+            .map(|n| PrimitiveIndex::new(MeshIndex(0), n))
+            .collect();
+        for mode in [CompressionMode::DracoOnly, CompressionMode::Fallback] {
+            let mut options = CompressionOptions::default();
+            options.mode = mode;
+            let measure = |batch: bool| {
+                let mut scene = import(&json);
+                CALLS.store(0, Ordering::Relaxed);
+                REQUESTED.store(0, Ordering::Relaxed);
+                let (_, peak) = peak_during(|| {
+                    if batch {
+                        scene.compress_primitives(&selected, options).unwrap();
+                    } else {
+                        for p in &selected {
+                            scene
+                                .compress_primitive(p.mesh, p.primitive, options)
+                                .unwrap();
+                        }
+                    }
+                });
+                let calls = CALLS.load(Ordering::Relaxed);
+                let requested = REQUESTED.load(Ordering::Relaxed);
+                let bytes: usize = scene.resources.buffers.iter().map(Vec::len).sum();
+                eprintln!("{mode:?} n={count} batch={batch} calls={calls} requested={requested} peak={peak} output={bytes}");
+                (calls, requested, bytes)
+            };
+            let single = measure(false);
+            let batch = measure(true);
+            assert_eq!(single.2, batch.2);
+            assert!(batch.0 < single.0 && batch.1 < single.1);
+        }
+    }
 }
