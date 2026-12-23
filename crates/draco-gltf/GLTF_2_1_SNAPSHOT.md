@@ -76,12 +76,13 @@ fields; the draft profile checks it in any document.
 **Promoted extensions.** When `asset.minVersion` is `"2.1"`, the formats of
 `KHR_mesh_quantization` count without the extension declaration;
 `TEXCOORD_n` and `COLOR_n` may skip indices, while `JOINTS_n` and `WEIGHTS_n`
-stay consecutive. `node.visible` and the `visible` animation path are part
-of every 2.1 document, `minVersion` or not: the property must be a boolean,
-and a channel animating it, by path or by a `KHR_animation_pointer` pointer
-`/nodes/<n>/visible`, must use `STEP` interpolation. In a 2.0 document both
-are unknown names and accepted. A channel `path` may be any string, as the
-schema allows; only `pointer` needs its extension on the target.
+stay consecutive. The same minimum version enables `node.visible` and the
+`visible` animation path. The property must be a boolean. Both the direct
+path and a `KHR_animation_pointer` to `/nodes/<n>/visible` require `STEP`
+interpolation. Without that minimum version, the reader treats the property
+and direct path as unknown, even when `asset.version` is `"2.1"`.
+A channel `path` may be any string, as the schema allows. The `pointer`
+path requires its extension on the target.
 `material.emissiveStrength` and `image/webp` need no check of this crate.
 
 **Unique array elements.** Scene root nodes, node children, skin joints and

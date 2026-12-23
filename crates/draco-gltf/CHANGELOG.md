@@ -17,7 +17,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Strict checks reject nodes that combine `matrix` with translation, rotation
   or scale. They require arrays for `node.children` and `scene.nodes` when
   present, and a nonempty `attributes` object for each mesh primitive.
-- Strict checks now ignore `asset.thumbnail` in glTF 2.0.
+- Strict checks now ignore `asset.thumbnail` in glTF 2.0. The glTF 2.1 draft
+  documentation clarifies that `node.visible` and its animation path require
+  `asset.minVersion` of `"2.1"`.
 
 ## [0.12.0](https://github.com/Filyus/draco-rust/compare/draco-gltf-v0.11.1...draco-gltf-v0.12.0) - 2026-12-13
 
