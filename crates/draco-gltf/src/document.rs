@@ -243,6 +243,15 @@ impl Document {
             .expect("the tree was built a line above")
     }
 
+    /// Validation rebuilt the read tape after a batch write. Keep just that
+    /// representation, as on import. A subsequent edit can rebuild the tree.
+    #[cfg(feature = "draco-encode")]
+    pub(crate) fn discard_cached_tree(&mut self) {
+        if self.tape.get().is_some() {
+            self.tree.take();
+        }
+    }
+
     /// Serializes JSON, preserving original bytes when the document is untouched.
     ///
     /// ```

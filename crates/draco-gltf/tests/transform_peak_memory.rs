@@ -15,16 +15,20 @@ use draco_gltf::{
 struct Counting;
 
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
+static LIVE_PEAK: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 
 static CALLS: AtomicUsize = AtomicUsize::new(0);
 static REQUESTED: AtomicUsize = AtomicUsize::new(0);
 
-fn grew(size: usize) {
+fn grew(size: usize, previous: usize) {
     CALLS.fetch_add(1, Ordering::Relaxed);
     REQUESTED.fetch_add(size, Ordering::Relaxed);
     let now = CURRENT.fetch_add(size, Ordering::Relaxed) + size;
     PEAK.fetch_max(now, Ordering::Relaxed);
+    // At the allocator boundary a successful reallocation replaces its old
+    // layout. The live total excludes that old block, even on a move.
+    LIVE_PEAK.fetch_max(now - previous, Ordering::Relaxed);
 }
 
 // SAFETY: every method forwards to `System` with the caller's arguments
@@ -36,7 +40,7 @@ unsafe impl GlobalAlloc for Counting {
         // is `System::alloc`'s.
         let pointer = unsafe { System.alloc(layout) };
         if !pointer.is_null() {
-            grew(layout.size());
+            grew(layout.size(), 0);
         }
         pointer
     }
@@ -55,7 +59,7 @@ unsafe impl GlobalAlloc for Counting {
         if !moved.is_null() {
             // Counted as a fresh block beside the old one, the most a move
             // can hold at once.
-            grew(new_size);
+            grew(new_size, layout.size());
             CURRENT.fetch_sub(layout.size(), Ordering::Relaxed);
         }
         moved
@@ -68,6 +72,7 @@ static ALLOCATOR: Counting = Counting;
 /// Bytes allocated at the peak of `run`, past what was live before it.
 fn peak_during<T>(run: impl FnOnce() -> T) -> (T, usize) {
     let before = CURRENT.load(Ordering::Relaxed);
+    LIVE_PEAK.store(before, Ordering::Relaxed);
     PEAK.store(before, Ordering::Relaxed);
     let value = run();
     (value, PEAK.load(Ordering::Relaxed) - before)
@@ -113,8 +118,16 @@ fn import(json: &str) -> draco_gltf::Import {
     .unwrap()
 }
 
+#[cfg(all(feature = "draco-encode", feature = "test"))]
+#[path = "support/batch_peak.rs"]
+mod batch_peak;
+
 #[test]
 fn transforms_do_not_copy_buffers_they_leave_alone() {
+    #[cfg(all(feature = "draco-encode", feature = "test"))]
+    if std::env::var_os("DRACO_GLTF_BATCH_PEAK").is_some() {
+        batch_peak::run();
+    }
     #[cfg(feature = "draco-encode")]
     batch_allocations();
     // The image goes into the small first buffer; the large one stays put.

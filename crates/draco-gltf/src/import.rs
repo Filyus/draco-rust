@@ -63,6 +63,13 @@ mod checked {
             &mut self.document
         }
 
+        /// The tape still describes the same JSON, so dropping the redundant
+        /// tree preserves validation without exposing mutable document access.
+        #[cfg(feature = "draco-encode")]
+        pub(crate) fn discard_cached_tree(&mut self) {
+            self.document.discard_cached_tree();
+        }
+
         pub(crate) fn into_inner(self) -> Document {
             self.document
         }

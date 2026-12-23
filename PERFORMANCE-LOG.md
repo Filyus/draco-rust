@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-163 rounds: 114 landed, 21 diagnostic, 15 null, 8 retracted, 5 rejected.
+164 rounds: 114 landed, 22 diagnostic, 15 null, 8 retracted, 5 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -204,6 +204,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Reusing Packed KD-Tree Points](#reusing-packed-kd-tree-points) | landed | 4096 one-bit XYZ points, repeated encode -48 to -56% early and -3 to -6% with heap warm-up |
 | [Bounded Corner Walks](#bounded-corner-walks) | landed | Bunny decode within 0.6% by median, 8192 tetrahedra +1.2 to +1.6% |
 | [glTF Batch Compression Allocations](#gltf-batch-compression-allocations) | diagnostic | 32 shared triangles, one rollback clone and one DracoOnly compaction |
+| [glTF Batch Peak Memory](#gltf-batch-peak-memory) | diagnostic | Peak and cumulative allocations across 34 scene and mode pairs |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -8967,3 +8968,63 @@ in the crates workspace for the candidate's allocation comparison.
 The regression test checks relative calls and bytes. These counts depend
 on the allocator and build. Decoded morph fallbacks and splats can raise
 peak memory on other scenes. Corpus timings remain unmeasured.
+
+## glTF Batch Peak Memory
+
+2026-12-23, AMD Ryzen AI 7 350, Windows x64, Rust 1.100.0, debug tests.
+From the crates workspace set `DRACO_GLTF_BATCH_PEAK=1` and run
+`cargo test -p draco-gltf --features test --test transform_peak_memory -- --nocapture --test-threads=1`.
+
+The single-test System allocator counts successful requests during compression,
+excluding input preparation and result comparison. Both paths keep reports.
+Peak is the maximum additional live layout size above the starting heap.
+Requested bytes count each reallocation at its full new size. Each MEM row
+also records a conservative peak with both layouts live during reallocation,
+signed final live change, call count and resolved output size. These are
+allocator measurements only. RSS and elapsed time were not measured.
+
+Both paths below use exact padded output reservation. The first six rows
+cover unmodified sample models. The rest repeat primitives sharing accessors.
+The larger splat repeats 64 source rows up to 2048 points per primitive.
+The larger morph has 512 distinct triangles per primitive.
+
+| Scene | N | Mode | Loop peak | Batch peak | Loop requested | Batch requested |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| AnisotropyStrengthTest | 50 | DracoOnly | 5858184 | 5605596 | 213521578 | 63671839 |
+| AnisotropyStrengthTest | 50 | Fallback | 8856485 | 8354444 | 140208379 | 97271016 |
+| TransmissionThinwallTestGrid | 14 | DracoOnly | 1295660 | 624800 | 31856139 | 14508151 |
+| TransmissionThinwallTestGrid | 14 | Fallback | 1227049 | 785129 | 22264402 | 16839403 |
+| TransmissionOrderTest | 10 | DracoOnly | 8439265 | 8407040 | 47384348 | 35370271 |
+| TransmissionOrderTest | 10 | Fallback | 8439265 | 8407040 | 52138229 | 49371942 |
+| shared | 32 | DracoOnly | 192983 | 126958 | 12258278 | 762658 |
+| shared | 32 | Fallback | 258530 | 194936 | 7357014 | 559295 |
+| shared | 256 | DracoOnly | 1547549 | 1006172 | 714992224 | 6038628 |
+| shared | 256 | Fallback | 2076770 | 1551324 | 437187413 | 4440948 |
+| morph-copies | 32 | DracoOnly | 413932 | 310879 | 30551027 | 1986984 |
+| morph-copies | 32 | Fallback | 521125 | 434593 | 16807348 | 1454455 |
+| morph-copies | 256 | DracoOnly | 3239431 | 2393769 | 1680002704 | 15626048 |
+| morph-copies | 256 | Fallback | 4157779 | 3397514 | 919395437 | 11455734 |
+| splat-copies | 32 | DracoOnly | 2393873 | 2029389 | 112733755 | 13820773 |
+| splat-copies | 128 | DracoOnly | 9560906 | 8113504 | 1620742860 | 55186379 |
+| splat-2048 | 32 | DracoOnly | 32832429 | 31997116 | 542635322 | 196922921 |
+| morph-1536 | 32 | DracoOnly | 1592648 | 1535597 | 38272481 | 14131694 |
+| morph-1536 | 32 | Fallback | 2180971 | 2070195 | 22584217 | 14919965 |
+
+All nine single-primitive controls had identical peaks (Box, CesiumMan,
+AnimatedMorphCube, tiny-splat and a synthetic triangle across supported modes).
+All 28 successes matched serialized JSON and every resolved buffer across
+both paths and a second batch. All 19 multi-primitive cases restored the
+input on a scene validation error. Four splat Fallback cases and two
+duplicate-vertex morph cases were rejected by both paths as expected.
+
+At `a82d2b97`, the 32 large splats peaked at 63769515 bytes in the loop
+and 62938851 in the batch. Exact reservation and deferring splat decoding
+alone gave 32832429 and 32943304 respectively. Reading one cloud at a time
+from the final views after releasing staged streams removed that small
+regression. The final conservative peaks were 32922541 and 32083476.
+
+Discarding the redundant JSON tree cut the retained increase for 256 morph
+copies in Fallback from 2960190 to 1590078 bytes, still 22944 above the
+loop. Editing again rebuilds the tree. Encoded streams and decoded morph
+fallbacks can still accumulate. Output limits do not cap peak memory.
+The largest unmodified scene here had 50 primitives.

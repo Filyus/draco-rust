@@ -19,6 +19,10 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### glTF
 
+- DracoOnly reserves the final buffer once. Batch compression validates
+  experimental splats one cloud at a time and releases the cached JSON tree
+  after validation. Subsequent tree edits rebuild it on demand.
+
 - `strict-validation` now rejects duplicate animation targets within a clip,
   including a node property addressed both directly and through
   `KHR_animation_pointer`. The extension requires a string `pointer`.

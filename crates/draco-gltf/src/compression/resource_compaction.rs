@@ -102,14 +102,30 @@ pub(super) fn compact_draco_only_resources(
     // whatever the accessors say, since a view only an extension reads names
     // no component type here.
     let align = 8;
-    let mut compacted = Vec::new();
+    // All retained ranges are known. Plan the padded size before copying
+    // anything so the output never grows beside the still-live input.
+    let mut total = 0usize;
     for block in &mut blocks {
-        let padding = (block.start % align + align - compacted.len() % align) % align;
-        reserve_output(&mut compacted, padding, max_output_bytes)?;
-        compacted.resize(compacted.len() + padding, 0);
-        block.output_offset = compacted.len();
-        let length = block.end - block.start;
-        reserve_output(&mut compacted, length, max_output_bytes)?;
+        let padding = (block.start % align + align - total % align) % align;
+        block.output_offset = total
+            .checked_add(padding)
+            .ok_or_else(|| Error::ResourceLimit("compressed output size overflow".into()))?;
+        total = block
+            .output_offset
+            .checked_add(block.end - block.start)
+            .ok_or_else(|| Error::ResourceLimit("compressed output size overflow".into()))?;
+    }
+    if max_output_bytes.is_some_and(|limit| total > limit) {
+        return Err(Error::ResourceLimit(format!(
+            "compressed output size {total} exceeds configured limit"
+        )));
+    }
+    let mut compacted = Vec::new();
+    compacted
+        .try_reserve_exact(total)
+        .map_err(|_| Error::ResourceLimit("unable to reserve compressed output".into()))?;
+    for block in &blocks {
+        compacted.resize(block.output_offset, 0);
         compacted.extend_from_slice(&buffers[block.buffer][block.start..block.end]);
     }
     let mut view_map = vec![None; old_views.len()];
@@ -213,26 +229,6 @@ fn remap_unique_ids(
             break;
         }
     }
-    Ok(())
-}
-
-fn reserve_output(
-    output: &mut Vec<u8>,
-    additional: usize,
-    max_output_bytes: Option<usize>,
-) -> Result<()> {
-    let total = output
-        .len()
-        .checked_add(additional)
-        .ok_or_else(|| Error::ResourceLimit("compressed output size overflow".into()))?;
-    if max_output_bytes.is_some_and(|limit| total > limit) {
-        return Err(Error::ResourceLimit(format!(
-            "compressed output size {total} exceeds configured limit"
-        )));
-    }
-    output
-        .try_reserve(additional)
-        .map_err(|_| Error::ResourceLimit("unable to reserve compressed output".into()))?;
     Ok(())
 }
 

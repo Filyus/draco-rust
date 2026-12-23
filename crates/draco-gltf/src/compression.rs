@@ -917,10 +917,20 @@ pub(crate) fn encode_draco_mesh(
     Ok((output.data().to_vec(), info))
 }
 
+// Validate batch splats from their final buffer views, one cloud at a time.
+enum SplatCheck {
+    Single(crate::PackedGeometry),
+    Staged {
+        mapping: Vec<(String, u32)>,
+        normalized: Vec<(String, bool)>,
+        counts: (usize, usize),
+    },
+}
+
 struct Written {
     report: CompressionReport,
     replaced: Vec<(usize, usize)>,
-    splat: Option<crate::PackedGeometry>,
+    splat: Option<SplatCheck>,
 }
 
 struct Prepared {
@@ -985,7 +995,7 @@ impl Import {
             let output_bytes = target.finish_compression(
                 options,
                 &replaced,
-                false,
+                None,
                 splat.map(|geometry| (location, geometry)),
             )?;
             report.set_totals(source_bytes, output_bytes);
@@ -1001,8 +1011,8 @@ impl Import {
     /// One report per input describes its stream. The source, output and
     /// reclaimed byte counts in each are totals for the entire transaction,
     /// not additive. `max_output_bytes` bounds the final resolved buffers.
-    /// The batch stages encoded streams, decoded morph fallbacks and any
-    /// experimental splat geometries needed for validation in memory.
+    /// The batch stages encoded streams and decoded morph fallbacks in
+    /// memory. It decodes experimental splats one at a time for validation.
     pub fn compress_primitives(
         &mut self,
         locations: &[crate::PrimitiveIndex],
@@ -1042,6 +1052,7 @@ impl Import {
         }
         self.compression_transaction(|target| {
             let mut slots = crate::writer::RootSlots::default();
+            let original_buffers = target.resources.buffers.len();
             let mut reports = Vec::with_capacity(locations.len());
             let mut replacements = Vec::new();
             let mut splats = Vec::new();
@@ -1066,7 +1077,12 @@ impl Import {
                 replacements.extend(replaced.into_iter().rev());
             }
             replacements.reverse();
-            let output_bytes = target.finish_compression(options, &replacements, true, splats)?;
+            let output_bytes = target.finish_compression(
+                options,
+                &replacements,
+                Some(original_buffers),
+                splats,
+            )?;
             for report in &mut reports {
                 report.set_totals(source_bytes, output_bytes);
             }
@@ -1236,7 +1252,7 @@ impl Import {
         } = item;
         let decoded = match morph_fallback {
             Some(geometry) => Some(geometry),
-            None if splats || options.mode == CompressionMode::Fallback => {
+            None if (splats && batch.is_none()) || options.mode == CompressionMode::Fallback => {
                 Some(decode_for_write(&encoded, &normalized)?)
             }
             None => None,
@@ -1335,7 +1351,18 @@ impl Import {
                 ..Default::default()
             },
             replaced,
-            splat: if splats { decoded } else { None },
+            splat: if splats {
+                Some(match decoded {
+                    Some(geometry) => SplatCheck::Single(geometry),
+                    None => SplatCheck::Staged {
+                        mapping,
+                        normalized,
+                        counts: (layout.points, layout.index_count),
+                    },
+                })
+            } else {
+                None
+            },
         })
     }
 
@@ -1343,35 +1370,63 @@ impl Import {
         &mut self,
         options: CompressionOptions,
         replacements: &[(usize, usize)],
-        batch: bool,
-        splats: impl IntoIterator<Item = (crate::PrimitiveIndex, crate::PackedGeometry)>,
+        batch_start: Option<usize>,
+        splats: impl IntoIterator<Item = (crate::PrimitiveIndex, SplatCheck)>,
     ) -> Result<usize> {
         let compacted = if options.mode == CompressionMode::DracoOnly {
-            Some(compact_draco_only_resources(
+            let output = compact_draco_only_resources(
                 self.checked.get_mut(),
                 &self.resources.buffers,
                 &self.extensions,
                 replacements,
                 options.max_output_bytes,
-            )?)
+            )?;
+            // Keep the original buffers for rollback, but release staged
+            // streams before rebuilding the tape and decoding any clouds.
+            if let Some(start) = batch_start {
+                self.resources.buffers.truncate(start);
+            }
+            Some(crate::ResourceStore {
+                buffers: vec![output],
+            })
         } else {
-            if batch {
+            if batch_start.is_some() {
                 self.move_unique_ids_to_replacements(replacements)?;
             }
             None
         };
         // Check splats after remapping. Reading the edited document after
         // every insertion would rebuild its tape for every splat.
-        for (location, mut geometry) in splats {
+        for (location, check) in splats {
             let reference = self
                 .document()
                 .primitive(location.mesh, location.primitive)
                 .ok_or_else(|| Error::Extension("compressed splat primitive is missing".into()))?;
-            crate::splat_draco::contract(self.document(), reference)?;
+            let contract = crate::splat_draco::contract(self.document(), reference)?;
+            let mut geometry = match check {
+                SplatCheck::Single(geometry) => geometry,
+                SplatCheck::Staged {
+                    mapping,
+                    normalized,
+                    counts,
+                } => decode_encoded(
+                    crate::accessor::buffer_view_bytes(
+                        self.document(),
+                        compacted.as_ref().ok_or_else(|| {
+                            Error::Extension("compressed splat requires DracoOnly".into())
+                        })?,
+                        contract.buffer_view,
+                    )?,
+                    &mapping,
+                    counts,
+                    &normalized,
+                    crate::PrimitiveMode::Points,
+                )?,
+            };
             crate::splat_draco::validate_decoded(self.document(), reference, &mut geometry)?;
         }
-        let output_bytes = if let Some(buffer) = &compacted {
-            buffer.len()
+        let output_bytes = if let Some(store) = &compacted {
+            store.buffers[0].len()
         } else {
             self.resources
                 .buffers
@@ -1389,11 +1444,12 @@ impl Import {
                 )));
             }
         }
-        if batch {
+        if batch_start.is_some() {
             self.validate_once()?;
+            self.checked.discard_cached_tree();
         }
-        if let Some(buffer) = compacted {
-            self.resources.buffers = vec![buffer];
+        if let Some(store) = compacted {
+            self.resources = store;
         }
         Ok(output_bytes)
     }
