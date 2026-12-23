@@ -3,6 +3,19 @@
 //! [`Document`] is the public scene model, and all unknown JSON remains part
 //! of that model.
 //!
+//! # Loading a scene
+//!
+//! | Input | Entry point | External buffers |
+//! | --- | --- | --- |
+//! | Native file | `open(path, profile)` | Confined to the parent directory |
+//! | Bytes | [`parse`] | Denied |
+//! | Bytes with limits | [`import_slice_with_options`] | Denied by default |
+//! | Bytes with companion files | [`import_slice_with_options`] and [`ImportOptions::confined_to`] | Confined to the given directory |
+//! | Private storage | [`import_slice_with_options`] and [`ImportOptions::resolver`] | Controlled by the resolver |
+//!
+//! Embedded data URIs work without file access. [`import_slice`] with
+//! `Some(base)` allows access outside the base directory.
+//!
 //! # Hosts with their own document model
 //!
 //! An engine with its own glTF reader can decode and encode a
@@ -265,7 +278,8 @@ pub struct ImportOptions<'a> {
     pub base_path: Option<&'a Path>,
     /// Policy applied by the default filesystem resolver.
     pub external_file_policy: ExternalFilePolicy,
-    /// Optional caller-provided synchronous resource resolver.
+    /// A custom resolver replaces the filesystem resolver for external URIs.
+    /// It enforces its own access policy. Errors never fall back to disk.
     pub resolver: Option<&'a dyn ResourceResolver>,
     /// Resource and graph quotas applied during loading.
     pub limits: ResourceLimits,
@@ -318,6 +332,35 @@ impl Default for ImportOptions<'_> {
     }
 }
 
+impl<'a> ImportOptions<'a> {
+    /// Start with default options and confine external files to a directory.
+    ///
+    /// The filesystem resolver checks canonical paths before reading. Use a
+    /// stable directory tree. A custom resolver replaces this policy entirely.
+    /// The profile selects the glTF version. Enable the `strict-validation`
+    /// feature for cross-reference and scene graph checks.
+    ///
+    /// ```no_run
+    /// use draco_gltf::{import_slice_with_options, ImportOptions, ValidationProfile};
+    /// use std::path::Path;
+    ///
+    /// # fn load(bytes: &[u8]) -> draco_gltf::Result<()> {
+    /// let mut options = ImportOptions::confined_to(Path::new("assets"));
+    /// options.profile = ValidationProfile::Gltf20;
+    /// options.limits.max_total_buffer_bytes = Some(16 << 20);
+    /// let scene = import_slice_with_options(bytes, &options)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn confined_to(base: &'a Path) -> Self {
+        Self {
+            base_path: Some(base),
+            external_file_policy: ExternalFilePolicy::ConfineToBase,
+            ..Self::default()
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 /// Opens a glTF or GLB file using the draft validation profile.
 pub fn import(path: impl AsRef<Path>) -> Result<Import> {
@@ -325,6 +368,10 @@ pub fn import(path: impl AsRef<Path>) -> Result<Import> {
 }
 
 /// Parses glTF or GLB bytes using the draft validation profile.
+///
+/// `None` denies external files. `Some(base)` allows paths outside that
+/// directory. To restrict access, use [`ImportOptions::confined_to`] with
+/// [`import_slice_with_options`].
 ///
 /// ```
 /// # use draco_gltf::import_slice;

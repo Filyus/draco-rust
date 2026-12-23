@@ -539,3 +539,59 @@ fn draco_encode_refuses_positions_that_are_not_finite() {
     };
     assert!(error.to_string().contains("not finite"), "got: {error}");
 }
+
+#[test]
+fn confined_bytes_match_open_and_preserve_legacy_policies() {
+    use draco_gltf::{import_slice_with_options, Error, GltfError, ImportOptions};
+
+    let root = fixture("testdata/Box");
+    let base = root.join("glTF");
+    let path = base.join("Box.gltf");
+    let bytes = std::fs::read(&path).unwrap();
+    let mut options = ImportOptions::confined_to(&base);
+    let scene = import_slice_with_options(&bytes, &options).unwrap();
+    let opened = draco_gltf::open(path, options.profile).unwrap();
+    assert_eq!(scene.resources.buffers, opened.resources.buffers);
+    assert_eq!(
+        scene.document().to_json_bytes().unwrap(),
+        opened.document().to_json_bytes().unwrap()
+    );
+    assert!(matches!(
+        import_slice_with_options(&bytes, &ImportOptions::default()),
+        Err(Error::Container(GltfError::ExternalResourceDenied(_)))
+    ));
+    let deny = |_: &str| Err(GltfError::ExternalResourceDenied("private".into()));
+    options.resolver = Some(&deny);
+    assert!(matches!(
+        import_slice_with_options(&bytes, &options),
+        Err(Error::Container(GltfError::ExternalResourceDenied(ref name))) if name == "private"
+    ));
+    options.resolver = None;
+    options.limits.max_resource_bytes = Some(647);
+    assert!(matches!(
+        import_slice_with_options(&bytes, &options),
+        Err(Error::Container(GltfError::ResourceLimitExceeded(_)))
+    ));
+    let missing = br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"absent.bin","byteLength":1}]}"#;
+    assert!(matches!(
+        import_slice_with_options(missing, &options),
+        Err(Error::Container(GltfError::Io(_)))
+    ));
+    let sibling = root.join("glTF_Binary");
+    for uri in ["../glTF/Box0.bin", "%2e%2e%2fglTF/Box0.bin"] {
+        let source = format!(
+            r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"uri":"{uri}","byteLength":648}}]}}"#
+        );
+        assert!(
+            matches!(import_slice_with_options(source.as_bytes(), &ImportOptions::confined_to(&sibling)),
+            Err(Error::Container(GltfError::ExternalResourceDenied(ref name))) if name == uri)
+        );
+        assert_eq!(
+            draco_gltf::import_slice(source.as_bytes(), Some(&sibling))
+                .unwrap()
+                .resources
+                .buffers,
+            scene.resources.buffers
+        );
+    }
+}

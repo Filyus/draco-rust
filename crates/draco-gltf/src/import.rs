@@ -19,8 +19,6 @@ use crate::{
 use crate::{Document, Error, ExtensionRegistry, ResourceStore, Result, ValidationProfile};
 #[cfg(feature = "resources")]
 use crate::{ExternalAssetIndex, FileIndex};
-#[cfg(not(target_arch = "wasm32"))]
-use crate::{ExternalFilePolicy, FileResourceResolver};
 
 /// The document, and whether it has passed validation since it last changed.
 ///
@@ -3134,23 +3132,19 @@ pub fn parse(bytes: &[u8], profile: ValidationProfile) -> Result<Import> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-/// Opens a glTF or GLB file and applies the selected profile's basic checks.
+/// Opens a glTF or GLB file with external buffers confined to its directory.
+///
+/// Use [`crate::ImportOptions::confined_to`] with [`crate::import_slice_with_options`]
+/// to apply custom limits to bytes you have already read.
 pub fn open(path: impl AsRef<Path>, profile: ValidationProfile) -> Result<Import> {
     let path = path.as_ref();
     let bytes = std::fs::read(path)?;
-    let resolver = FileResourceResolver::new(
-        path.parent().unwrap_or_else(|| Path::new(".")),
-        ExternalFilePolicy::ConfineToBase,
-    );
-    parse_with_options(
-        &bytes,
-        path.parent(),
-        Some(&resolver),
-        &ResourceLimits::default(),
-        &crate::DracoDecodeOptions::default(),
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    let options = crate::ImportOptions {
         profile,
-        &ExtensionRegistry::default(),
-    )
+        ..crate::ImportOptions::confined_to(base)
+    };
+    crate::import_slice_with_options(&bytes, &options)
 }
 
 /// A `files` entry may take its bytes from a JSON chunk through a buffer, but

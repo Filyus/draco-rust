@@ -16,6 +16,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   resources once, and a failed batch leaves the scene unchanged. After a
   multi-primitive batch, Draco reads reuse the final validation until the
   next document edit.
+- `ImportOptions::confined_to(base)` applies the same filesystem restriction
+  as `open` when importing bytes with custom limits or a validation profile.
+  A caller-provided resolver takes precedence.
 
 ### glTF
 
