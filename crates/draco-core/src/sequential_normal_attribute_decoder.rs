@@ -104,16 +104,16 @@ impl SequentialNormalAttributeDecoder {
         let saved_pos = buffer.position();
         let method_byte = buffer
             .decode_u8()
-            .map_err(|_| DracoError::general("Failed to read prediction method".to_string()))?;
+            .map_err(|err| err.context("Failed to read prediction method"))?;
         let carries_transform = crate::point_cloud_decoder::carries_transform_byte(method_byte);
         if carries_transform {
             buffer
                 .decode_u8()
-                .map_err(|_| DracoError::general("Failed to read transform type".to_string()))?;
+                .map_err(|err| err.context("Failed to read transform type"))?;
         }
         let quantization_bits = buffer
             .decode_u8()
-            .map_err(|_| DracoError::general("Failed to read normal quant_bits".to_string()))?;
+            .map_err(|err| err.context("Failed to read normal quant_bits"))?;
         if !AttributeOctahedronTransform::is_valid_quantization_bits(quantization_bits as i32) {
             return Err(DracoError::general(
                 "Invalid normal quantization bits".to_string(),
@@ -125,7 +125,7 @@ impl SequentialNormalAttributeDecoder {
         let header_bytes = if carries_transform { 2 } else { 1 };
         buffer
             .set_position(saved_pos)
-            .map_err(|_| DracoError::general("Failed to reset buffer position".to_string()))?;
+            .map_err(|err| err.context("Failed to reset buffer position"))?;
         Ok(bytes_consumed - header_bytes)
     }
 

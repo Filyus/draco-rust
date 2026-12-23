@@ -113,9 +113,9 @@ impl MeshEdgebreakerDecoder {
         }
 
         // Traversal decoder type is always present (C++ reads unconditionally in InitializeDecoder).
-        self.traversal_decoder_type = in_buffer.decode_u8().map_err(|_| {
-            DracoError::general("Failed to read traversal decoder type".to_string())
-        })?;
+        self.traversal_decoder_type = in_buffer
+            .decode_u8()
+            .map_err(|err| err.context("Failed to read traversal decoder type"))?;
         // Type 0 = Standard, Type 1 = Predictive (deprecated), Type 2 = Valence.
         if self.traversal_decoder_type > 2 {
             return Err(DracoError::general(format!(
@@ -137,9 +137,9 @@ impl MeshEdgebreakerDecoder {
         let mut _num_new_vertices = 0;
         if bitstream_version < 0x0202 {
             if bitstream_version < 0x0200 {
-                _num_new_vertices = in_buffer.decode_u32().map_err(|_| {
-                    DracoError::general("Failed to read num_new_vertices".to_string())
-                })?;
+                _num_new_vertices = in_buffer
+                    .decode_u32()
+                    .map_err(|err| err.context("Failed to read num_new_vertices"))?;
             } else {
                 _num_new_vertices = in_buffer
                     .decode_varint_u32()
@@ -148,9 +148,9 @@ impl MeshEdgebreakerDecoder {
         }
 
         let num_encoded_vertices = if bitstream_version < 0x0200 {
-            in_buffer.decode_u32().map_err(|_| {
-                DracoError::general("Failed to read num_encoded_vertices".to_string())
-            })?
+            in_buffer
+                .decode_u32()
+                .map_err(|err| err.context("Failed to read num_encoded_vertices"))?
         } else {
             in_buffer
                 .decode_varint_u32()
@@ -160,7 +160,7 @@ impl MeshEdgebreakerDecoder {
         let num_faces = if bitstream_version < 0x0200 {
             in_buffer
                 .decode_u32()
-                .map_err(|_| DracoError::general("Failed to read num_faces".to_string()))?
+                .map_err(|err| err.context("Failed to read num_faces"))?
         } else {
             in_buffer
                 .decode_varint_u32()
@@ -169,7 +169,7 @@ impl MeshEdgebreakerDecoder {
 
         let num_attribute_data = in_buffer
             .decode_u8()
-            .map_err(|_| DracoError::general("Failed to read attribute data count".to_string()))?;
+            .map_err(|err| err.context("Failed to read attribute data count"))?;
 
         // Reject impossible geometry counts before allocating face and
         // connectivity storage. These mirror the C++ MeshEdgebreakerDecoderImpl
@@ -202,8 +202,7 @@ impl MeshEdgebreakerDecoder {
         let num_symbols = if bitstream_version < 0x0200 {
             in_buffer
                 .decode_u32()
-                .map_err(|_| DracoError::general("Failed to read symbol count".to_string()))?
-                as usize
+                .map_err(|err| err.context("Failed to read symbol count"))? as usize
         } else {
             in_buffer
                 .decode_varint_u32()
@@ -213,7 +212,7 @@ impl MeshEdgebreakerDecoder {
         let num_split_symbols = if bitstream_version < 0x0200 {
             in_buffer
                 .decode_u32()
-                .map_err(|_| DracoError::general("Failed to read split symbol count".to_string()))?
+                .map_err(|err| err.context("Failed to read split symbol count"))?
                 as usize
         } else {
             in_buffer
@@ -498,7 +497,7 @@ impl MeshEdgebreakerDecoder {
         if bitstream_version < 0x0200 {
             num_hole_events = in_buffer
                 .decode_u32()
-                .map_err(|_| DracoError::general("Failed to read num_hole_events".to_string()))?;
+                .map_err(|err| err.context("Failed to read num_hole_events"))?;
         } else if bitstream_version < 0x0201 {
             num_hole_events = in_buffer
                 .decode_varint_u32()

@@ -12,6 +12,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `PointAttribute::read_f32s` returns an empty vector when the requested output
   length overflows or its storage cannot be reserved, including on wasm32.
+- Preserve the underlying error kind when adding context to short reads in
+  headers, metadata, EdgeBreaker counts and sequential attributes. Callers
+  can now match `ErrorKind::Buffer` at these sites.
 
 ## [2.7.0](https://github.com/Filyus/draco-rust/compare/draco-core-v2.6.0...draco-core-v2.7.0) - 2026-12-23
 

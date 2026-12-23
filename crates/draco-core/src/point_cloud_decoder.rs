@@ -375,7 +375,7 @@ impl PointCloudDecoder {
         ) && (self.flags & crate::metadata::METADATA_FLAG_MASK) != 0
         {
             let metadata = crate::metadata::GeometryMetadata::decode(in_buffer)
-                .map_err(|_| DracoError::general("Failed to decode metadata".to_string()))?;
+                .map_err(|err| err.context("Failed to decode metadata"))?;
             out_pc.set_metadata(Some(metadata));
         }
 
@@ -431,7 +431,7 @@ impl PointCloudDecoder {
         // Flags field is always present in the binary header (C++ reads unconditionally).
         self.flags = buffer
             .decode_u16()
-            .map_err(|_| DracoError::general("Failed to decode flags".to_string()))?;
+            .map_err(|err| err.context("Failed to decode flags"))?;
 
         Ok(())
     }

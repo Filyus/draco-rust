@@ -342,7 +342,7 @@ impl MeshDecoder {
         out_mesh: &mut Mesh,
     ) -> Result<(), DracoError> {
         let metadata = GeometryMetadata::decode(in_buffer)
-            .map_err(|_| DracoError::general("Failed to decode metadata".to_string()))?;
+            .map_err(|err| err.context("Failed to decode metadata"))?;
         out_mesh.set_metadata(Some(metadata));
         Ok(())
     }
@@ -372,7 +372,7 @@ impl MeshDecoder {
         // not when the bytes were added to the format.
         self.flags = buffer
             .decode_u16()
-            .map_err(|_| DracoError::general("Failed to decode flags".to_string()))?;
+            .map_err(|err| err.context("Failed to decode flags"))?;
 
         Ok(())
     }
