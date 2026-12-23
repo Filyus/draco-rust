@@ -279,13 +279,13 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
     {
         check(image, "bufferView", "bufferViews")?;
     }
-    if let Some(asset) = root.get("asset") {
+    // What glTF 2.1 adds -- the asset's thumbnail, files, external assets,
+    // shapes, unique IDs, a node's external asset and bounding volume -- are
+    // its properties only in a 2.1 document: in a 2.0 one they are unknown,
+    // which no asset is invalid for, as `visible` is without minVersion 2.1.
+    if let Some(asset) = root.get("asset").filter(|_| version_2_1) {
         check(asset, "thumbnail", "images")?;
     }
-    // The objects glTF 2.1 adds -- files, external assets, shapes, unique
-    // IDs, a node's external asset and bounding volume -- are its properties
-    // only in a 2.1 document: in a 2.0 one they are unknown, which no asset
-    // is invalid for, as `visible` is without minVersion 2.1.
     let list_2_1 = |name: &str| {
         root.get(name)
             .and_then(JsonRef::as_array)
@@ -436,39 +436,46 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
                     ]));
                 }
             }
-            if let Some(attributes) = primitive.get("attributes").and_then(JsonRef::as_object) {
-                if let Some(name) = crate::attribute_rules::invalid_attribute_semantic(
-                    attributes.iter().map(|(name, _)| name),
-                    promoted,
-                ) {
+            let attributes = primitive
+                .get("attributes")
+                .and_then(JsonRef::as_object)
+                .filter(|attributes| !attributes.is_empty())
+                .ok_or_else(|| {
+                    Error::Validation(vec![
+                        "primitive requires a non-empty attributes object".into()
+                    ])
+                })?;
+            if let Some(name) = crate::attribute_rules::invalid_attribute_semantic(
+                attributes.iter().map(|(name, _)| name),
+                promoted,
+            ) {
+                return Err(Error::Validation(vec![format!(
+                    "invalid indexed attribute semantic {name:?}"
+                )]));
+            }
+            for (semantic, index) in attributes {
+                let index = index.as_u64().ok_or_else(|| {
+                    Error::Validation(vec![format!(
+                        "attribute {semantic} is not an accessor index"
+                    )])
+                })?;
+                if usize::try_from(index)
+                    .ok()
+                    .is_none_or(|index| index >= len("accessors"))
+                {
                     return Err(Error::Validation(vec![format!(
-                        "invalid indexed attribute semantic {name:?}"
+                        "attribute {semantic} references missing accessors[{index}]"
                     )]));
                 }
-                for (semantic, index) in attributes {
-                    let index = index.as_u64().ok_or_else(|| {
-                        Error::Validation(vec![format!(
-                            "attribute {semantic} is not an accessor index"
-                        )])
-                    })?;
-                    if usize::try_from(index)
-                        .ok()
-                        .is_none_or(|index| index >= len("accessors"))
-                    {
-                        return Err(Error::Validation(vec![format!(
-                            "attribute {semantic} references missing accessors[{index}]"
-                        )]));
-                    }
-                    let index = usize::try_from(index).expect("accessor index was range checked");
-                    validate_attribute_accessor(
-                        accessors.get(index).unwrap(),
-                        semantic,
-                        false,
-                        mesh_quantization,
-                    )?;
-                    if semantic == "POSITION" {
-                        validate_position(index)?;
-                    }
+                let index = usize::try_from(index).expect("accessor index was range checked");
+                validate_attribute_accessor(
+                    accessors.get(index).unwrap(),
+                    semantic,
+                    false,
+                    mesh_quantization,
+                )?;
+                if semantic == "POSITION" {
+                    validate_position(index)?;
                 }
             }
         }
@@ -492,6 +499,16 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
             check(node, "externalAsset", "externalAssets")?;
         }
         validate_transform(&format!("nodes[{node_index}]"), node, &TRANSFORM_FIELDS)?;
+        if node.get("matrix").is_some() {
+            if let Some(field) = ["translation", "rotation", "scale"]
+                .into_iter()
+                .find(|field| node.get(field).is_some())
+            {
+                return Err(Error::Validation(vec![format!(
+                    "nodes[{node_index}] defines both matrix and {field}"
+                )]));
+            }
+        }
         // `visible` is recognized only when the asset's minimum version is at
         // least 2.1; otherwise it is an unknown property, which does not make
         // the asset invalid.
@@ -535,7 +552,7 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
                 &TRANSFORM_FIELDS[..3],
             )?;
         }
-        if let Some(children) = node.get("children").and_then(JsonRef::as_array) {
+        if let Some(children) = optional_array(node, "children", "node children")? {
             unique_elements(children, "node children")?;
             for child in children {
                 if child.as_u64().is_none_or(|index| {
@@ -555,7 +572,7 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
         .and_then(JsonRef::as_array)
         .unwrap_or_default()
     {
-        if let Some(nodes) = scene.get("nodes").and_then(JsonRef::as_array) {
+        if let Some(nodes) = optional_array(scene, "nodes", "scene nodes")? {
             unique_elements(nodes, "scene nodes")?;
             for node in nodes {
                 if node.as_u64().is_none_or(|index| {
@@ -679,6 +696,7 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
                 ]));
             }
         }
+        let mut animated = std::collections::HashSet::new();
         for channel in animation
             .get("channels")
             .and_then(JsonRef::as_array)
@@ -711,27 +729,29 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
                 // `visible` drives glTF 2.1's `node.visible`, which switches,
                 // so only a step sampler may animate it -- by path or, through
                 // KHR_animation_pointer, by `/nodes/<n>/visible`.
-                let pointer = (path == "pointer")
-                    .then(|| {
-                        target
-                            .get("extensions")?
-                            .get(crate::KHR_ANIMATION_POINTER)?
-                            .get("pointer")?
-                            .as_str()
+                let pointer = target
+                    .get("extensions")
+                    .and_then(|extensions| extensions.get(crate::KHR_ANIMATION_POINTER))
+                    .map(|extension| {
+                        extension
+                            .get("pointer")
+                            .and_then(JsonRef::as_str)
+                            .ok_or_else(|| {
+                                Error::Validation(vec![
+                                    "KHR_animation_pointer pointer is missing or is not a string"
+                                        .into(),
+                                ])
+                            })
                     })
-                    .flatten();
+                    .transpose()?;
                 // The extension defines `pointer` as the path of a channel that
                 // carries it; without it the path names nothing to write.
-                if path == "pointer"
-                    && target
-                        .get("extensions")
-                        .and_then(|extensions| extensions.get(crate::KHR_ANIMATION_POINTER))
-                        .is_none()
-                {
+                if path == "pointer" && pointer.is_none() {
                     return Err(Error::Validation(vec![
                         "animation channel path \"pointer\" has no KHR_animation_pointer".into(),
                     ]));
                 }
+                let pointer = pointer.filter(|_| path == "pointer");
                 // A boolean a pointer names is animated with STEP, as
                 // KHR_animation_pointer requires of every boolean; the 2.1
                 // `visible` property only where it is recognized.
@@ -797,6 +817,13 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
                         ]));
                     }
                 }
+                if let Some(property) = AnimatedProperty::of(target, path, pointer, promoted) {
+                    if !animated.insert(property) {
+                        return Err(Error::Validation(vec![format!(
+                            "animation has more than one channel targeting {property}"
+                        )]));
+                    }
+                }
             } else {
                 return Err(Error::Validation(vec![
                     "animation channel target is missing".into(),
@@ -810,6 +837,79 @@ pub(super) fn validate_references(root: JsonRef<'_>, profile: ValidationProfile)
         validate_unique_ids(root)?;
     }
     Ok(())
+}
+
+/// The property an animation channel writes, by which the channels of one
+/// animation must differ. A pointer to a property that a core path also names
+/// is that node property, so the two spellings compare equal.
+#[cfg(feature = "strict-validation")]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum AnimatedProperty<'a> {
+    Node { index: usize, name: &'a str },
+    Pointer(&'a str),
+}
+
+#[cfg(feature = "strict-validation")]
+impl<'a> AnimatedProperty<'a> {
+    /// `None` for a channel a reader ignores: one with a path this
+    /// specification does not define, or a core path without a node.
+    fn of(
+        target: JsonRef<'_>,
+        path: &'a str,
+        pointer: Option<&'a str>,
+        promoted: bool,
+    ) -> Option<Self> {
+        let is_node_property = |name: &str| {
+            matches!(name, "translation" | "rotation" | "scale" | "weights")
+                || (promoted && name == "visible")
+        };
+        let Some(pointer) = pointer else {
+            return index_value(target, "node")
+                .filter(|_| is_node_property(path))
+                .map(|index| Self::Node { index, name: path });
+        };
+        let node_property = pointer
+            .strip_prefix("/nodes/")
+            .and_then(|rest| rest.split_once('/'))
+            .filter(|(_, name)| is_node_property(name))
+            .and_then(|(digits, name)| {
+                // Only the canonical spelling of an index is one in a JSON
+                // pointer: `01` and `+1` do not name element 1.
+                if digits.starts_with('+') || (digits.starts_with('0') && digits.len() > 1) {
+                    return None;
+                }
+                let index = digits.parse::<usize>().ok()?;
+                Some(Self::Node { index, name })
+            });
+        Some(node_property.unwrap_or(Self::Pointer(pointer)))
+    }
+}
+
+#[cfg(feature = "strict-validation")]
+impl std::fmt::Display for AnimatedProperty<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Node { index, name } => write!(f, "nodes[{index}].{name}"),
+            Self::Pointer(pointer) => write!(f, "{pointer:?}"),
+        }
+    }
+}
+
+/// An optional member that must be an array when it is present.
+#[cfg(feature = "strict-validation")]
+fn optional_array<'a>(
+    owner: JsonRef<'a>,
+    field: &str,
+    what: &str,
+) -> Result<Option<JsonArray<'a>>> {
+    owner
+        .get(field)
+        .map(|value| {
+            value
+                .as_array()
+                .ok_or_else(|| Error::Validation(vec![format!("{what} is not an array")]))
+        })
+        .transpose()
 }
 
 #[cfg(feature = "strict-validation")]

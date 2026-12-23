@@ -1465,7 +1465,7 @@ fn morph_target_counts_are_read_once_however_long() {
 fn primitive_mode_is_one_of_seven() {
     for mode in ["4294967297", "4294967300", "\"4\"", "-1", "7", "4.5"] {
         let json = format!(
-            r#"{{"asset":{{"version":"2.0"}},"meshes":[{{"primitives":[{{"attributes":{{}},"mode":{mode}}}]}}]}}"#
+            r#"{{"asset":{{"version":"2.0"}},"accessors":[{{"componentType":5126,"type":"VEC3","count":3,"min":[0,0,0],"max":[0,0,0]}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"mode":{mode}}}]}}]}}"#
         );
         let document = Document::from_json_bytes(json.as_bytes()).unwrap();
         let primitive = document.primitive(crate::MeshIndex(0), 0).unwrap();
@@ -1485,7 +1485,7 @@ fn primitive_mode_is_one_of_seven() {
         ("4.5", false),
     ] {
         let json = format!(
-            r#"{{"asset":{{"version":"2.0"}},"extensionsUsed":["FOO_topology"],"meshes":[{{"primitives":[{{"attributes":{{}},"mode":{mode}}}]}}]}}"#
+            r#"{{"asset":{{"version":"2.0"}},"extensionsUsed":["FOO_topology"],"accessors":[{{"componentType":5126,"type":"VEC3","count":3,"min":[0,0,0],"max":[0,0,0]}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"mode":{mode}}}]}}]}}"#
         );
         let document = Document::from_json_bytes(json.as_bytes()).unwrap();
         assert_eq!(
@@ -1494,7 +1494,7 @@ fn primitive_mode_is_one_of_seven() {
             "{mode}"
         );
     }
-    let json = br#"{"asset":{"version":"2.0"},"meshes":[{"primitives":[{"attributes":{},"mode":6.0},{"attributes":{}}]}]}"#;
+    let json = br#"{"asset":{"version":"2.0"},"accessors":[{"componentType":5126,"type":"VEC3","count":3,"min":[0,0,0],"max":[0,0,0]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"mode":6.0},{"attributes":{"POSITION":0}}]}]}"#;
     let document = Document::from_json_bytes(json).unwrap();
     assert_eq!(
         document.primitive(crate::MeshIndex(0), 0).unwrap().mode(),
@@ -3299,8 +3299,14 @@ mod compression_tests {
         }
 
         for extension in ["{}", r#"{"pointer":42}"#] {
-            let source = template.replace("POINTER_EXTENSION", extension);
+            // Strict parsing rejects malformed pointers. A caller can still
+            // introduce one through the editable document before compression.
+            let source =
+                template.replace("POINTER_EXTENSION", r#"{"pointer":"/nodes/0/translation"}"#);
             let mut import = parse(source.as_bytes(), ValidationProfile::Gltf20).unwrap();
+            import.document_mut().as_value_mut()["animations"][0]["channels"][0]["target"]
+                ["extensions"][crate::KHR_ANIMATION_POINTER] =
+                crate::JsonValue::parse(extension.as_bytes()).unwrap();
             let error = import
                 .compress_primitive(crate::MeshIndex(0), 0, crate::CompressionOptions::default())
                 .unwrap_err()

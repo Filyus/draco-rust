@@ -9,6 +9,16 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### glTF
+
+- `strict-validation` now rejects duplicate animation targets within a clip,
+  including a node property addressed both directly and through
+  `KHR_animation_pointer`. The extension requires a string `pointer`.
+- Strict checks reject nodes that combine `matrix` with translation, rotation
+  or scale. They require arrays for `node.children` and `scene.nodes` when
+  present, and a nonempty `attributes` object for each mesh primitive.
+- Strict checks now ignore `asset.thumbnail` in glTF 2.0.
+
 ## [0.12.0](https://github.com/Filyus/draco-rust/compare/draco-gltf-v0.11.1...draco-gltf-v0.12.0) - 2026-12-13
 
 ### API
