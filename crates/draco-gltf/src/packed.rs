@@ -610,14 +610,12 @@ fn validate_attribute_profile(
     profile: ValidationProfile,
     quantized: bool,
 ) -> std::result::Result<(), GeometryError> {
-    let valid = Semantic::from_name(&attribute.semantic).map_or_else(
-        || {
-            !attribute.normalized
-                || matches!(
-                    attribute.component_type,
-                    ComponentType::I8 | ComponentType::U8 | ComponentType::I16 | ComponentType::U16
-                )
-        },
+    let valid = Semantic::from_name(&attribute.semantic).map_or(
+        !attribute.normalized
+            || matches!(
+                attribute.component_type,
+                ComponentType::I8 | ComponentType::U8 | ComponentType::I16 | ComponentType::U16
+            ),
         |semantic| {
             semantic.allows(
                 attribute.component_type,
