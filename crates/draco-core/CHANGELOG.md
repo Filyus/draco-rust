@@ -8,6 +8,8 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.7.1](https://github.com/Filyus/draco-rust/compare/draco-core-v2.7.0...draco-core-v2.7.1) - 2026-12-26
+
 ### Fixed
 
 - `PointAttribute::read_f32s` returns an empty vector when the requested output
@@ -15,6 +17,9 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Preserve the underlying error kind when adding context to short reads in
   headers, metadata, EdgeBreaker counts and sequential attributes. Callers
   can now match `ErrorKind::Buffer` at these sites.
+- Include the Apache-2.0 `LICENSE` file in the published crate tarball so
+  downstream notice collectors (such as `cargo-about`) can read it directly
+  from the package.
 
 ## [2.7.0](https://github.com/Filyus/draco-rust/compare/draco-core-v2.6.0...draco-core-v2.7.0) - 2026-12-23
 
