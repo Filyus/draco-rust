@@ -9,32 +9,40 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.13.0](https://github.com/Filyus/draco-rust/compare/draco-gltf-v0.12.0...draco-gltf-v0.13.0) - 2026-12-26
+
 ### API
 
-- `Import::compress_primitives` compresses a selection of distinct primitives
-  atomically. Reports follow the requested order. DracoOnly compacts shared
-  resources once, and a failed batch leaves the scene unchanged. After a
-  multi-primitive batch, Draco reads reuse the final validation until the
-  next document edit.
-- `ImportOptions::confined_to(base)` applies the same filesystem restriction
-  as `open` when importing bytes with custom limits or a validation profile.
-  A caller-provided resolver takes precedence.
+- **Breaking (`strict-validation`): tighter animation and scene checks.**
+  Duplicate animation targets within a clip are rejected, including a node
+  property addressed both directly and through `KHR_animation_pointer` (whose
+  `pointer` must now be a string). Nodes combining `matrix` with translation,
+  rotation or scale are rejected. `node.children` and `scene.nodes` must be
+  arrays when present, and mesh primitives require a nonempty `attributes`
+  object.
+- **Atomic batch compression (`Import::compress_primitives`).** Compresses a
+  selection of distinct primitives atomically, returning reports in the
+  requested order. `DracoOnly` compacts shared resources once, and a failed
+  batch leaves the scene unchanged. Subsequent Draco reads reuse the final
+  validation until the next document edit.
+- **Confined byte imports (`ImportOptions::confined_to`).** Applies the same
+  filesystem restriction as `open` when importing bytes with custom limits or
+  a validation profile. A caller-provided resolver takes precedence.
 
 ### glTF
 
-- DracoOnly reserves the final buffer once. Batch compression validates
+- `DracoOnly` reserves the final buffer once. Batch compression validates
   experimental splats one cloud at a time and releases the cached JSON tree
   after validation. Subsequent tree edits rebuild it on demand.
-
-- `strict-validation` now rejects duplicate animation targets within a clip,
-  including a node property addressed both directly and through
-  `KHR_animation_pointer`. The extension requires a string `pointer`.
-- Strict checks reject nodes that combine `matrix` with translation, rotation
-  or scale. They require arrays for `node.children` and `scene.nodes` when
-  present, and a nonempty `attributes` object for each mesh primitive.
 - Strict checks now ignore `asset.thumbnail` in glTF 2.0. The glTF 2.1 draft
   documentation clarifies that `node.visible` and its animation path require
   `asset.minVersion` of `"2.1"`.
+
+### Fixed
+
+- Include a clean Apache-2.0 `LICENSE` file in the published crate tarball so
+  downstream notice collectors (such as `cargo-about`) can read it directly
+  from the package.
 
 ## [0.12.0](https://github.com/Filyus/draco-rust/compare/draco-gltf-v0.11.1...draco-gltf-v0.12.0) - 2026-12-13
 
