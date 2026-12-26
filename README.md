@@ -1,15 +1,62 @@
-# draco-rust
+<p align="center">
+  <img src=".github/assets/readme-header.webp" width="100%" alt="draco-rust: 3D geometry compression in pure Rust. draco-core 2.7.0 encodes at 1.3 to 4.8 times and decodes at 1.2 to 4.8 times the speed of C++ Draco 1.5.9.">
+</p>
 
-[![Rust CI](https://github.com/Filyus/draco-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/Filyus/draco-rust/actions/workflows/ci.yml)
-[![Fuzz](https://github.com/Filyus/draco-rust/actions/workflows/fuzz.yml/badge.svg?event=push)](https://github.com/Filyus/draco-rust/actions/workflows/fuzz.yml)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+<p align="center">
+  <a href="https://github.com/Filyus/draco-rust/actions/workflows/ci.yml"><img src="https://github.com/Filyus/draco-rust/actions/workflows/ci.yml/badge.svg" alt="Rust CI"></a>
+  <a href="https://github.com/Filyus/draco-rust/actions/workflows/fuzz.yml"><img src="https://github.com/Filyus/draco-rust/actions/workflows/fuzz.yml/badge.svg?event=push" alt="Fuzz"></a>
+  <a href="https://crates.io/crates/draco-core"><img src="https://img.shields.io/crates/v/draco-core.svg?label=draco-core" alt="draco-core on crates.io"></a>
+  <a href="https://www.npmjs.com/package/@draco-rust/decoder"><img src="https://img.shields.io/npm/v/%40draco-rust%2Fdecoder?label=npm" alt="@draco-rust/decoder on npm"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
+</p>
 
-Draco geometry compression in pure Rust, with the file formats and glTF scene
-handling around it. Nothing here links the original library; bitstream
-compatibility is a property of the implementation, checked against reference
-fixtures and the upstream binaries themselves.
+<p align="center">
+  <b>Draco geometry compression in pure Rust</b>, with the file formats and glTF scene handling around it.<br>
+  Bitstream-compatible, no C++ linked.
+</p>
 
-This project is independent and is not an official Google Draco release.
+<p align="center">
+  <a href="https://filyus.github.io/draco-rust/">Live demo</a> ·
+  <a href="#getting-started">Getting started</a> ·
+  <a href="#crates">Crates</a> ·
+  <a href="#javascript-and-webassembly">npm</a> ·
+  <a href="PERFORMANCE.md">Performance</a>
+</p>
+
+Compatibility is a property of the implementation, checked against reference
+fixtures and the upstream binaries themselves. This project is independent and
+is not an official Google Draco release.
+
+## Performance
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/speed-dark.svg">
+  <img src=".github/assets/speed-light.svg" width="100%" alt="Speed of draco-core 2.7.0 relative to C++ Draco 1.5.9, encode and decode. Real models at speeds 0 to 9: 1.3 to 3.9 and 1.2 to 2.6 times. Real models at speed 10: 2.6 to 3.5 and 2.5 to 3.6. Synthetic meshes: 1.8 to 3.4 and 1.3 to 2.0. Point clouds: 2.3 to 3.8 and 2.0 to 4.8. Large sequential meshes: 4.7 to 4.8 and 2.2 to 2.3.">
+</picture>
+
+Faster than C++ Draco on real models, synthetic meshes and point clouds. The
+gain depends on the mesh and the speed setting: a real model at speeds 0–9
+typically encodes about 1.7x and decodes about 1.5x as fast. The one exception
+is a 722-face grid, which decodes on par (0.98x) at speed 0. Measured
+single-threaded on a Ryzen AI 7 350, Windows x64. In the browser,
+`@draco-rust/decoder` decodes 1.3–2.0x as fast as three.js's `DRACOLoader`.
+
+- [`PERFORMANCE.md`](PERFORMANCE.md) — full tables, methodology, and how to
+  benchmark and profile decode and encode.
+- [`PGO.md`](PGO.md) — profile-guided optimisation: how it relates to a source
+  library, the two-pass build, training-corpus guidance, expected benefit, and
+  the WASM-target tradeoff.
+- [`TRICKS.md`](TRICKS.md) — dated, code-level optimization techniques found in
+  this repo, each with a real before/after snippet, including what was measured
+  and rejected.
+
+## Why draco-rust
+
+- **Built for untrusted input** — typed errors, caller-set decode limits, fuzzed
+  on code changes and every night.
+- **Runs everywhere** — native Rust, browser and Node through WebAssembly.
+- **Whole scenes** — glTF and FBX with materials, skins, morph targets and
+  animation.
 
 ## Try it in a browser
 
@@ -171,21 +218,6 @@ cd web && npm ci && bash ./build.sh --app
 measured against; `--app` is the converter profile, which the front-end needs.
 The [web workspace guide](web/README.md) covers the module features, the
 TypeScript build, and the Node and Playwright suites.
-
-## Performance
-
-The crates build like any Rust library (`-Copt-level=3`) and carry no runtime
-knobs. Decode and encode are CPU-bound and branchy.
-
-- [`PERFORMANCE.md`](PERFORMANCE.md) — how to benchmark and profile
-  decode/encode, the Rust-vs-C++ speed snapshot, and per-stage breakdowns.
-- [`PGO.md`](PGO.md) — profile-guided optimisation: how it relates to a source
-  library, the two-pass build, training-corpus guidance, expected benefit, and
-  the WASM-target tradeoff.
-- [`TRICKS.md`](TRICKS.md) — dated, code-level optimization techniques found in
-  this repo, each with a real before/after snippet: dispatch, error layout,
-  corner-table and entropy-coding tricks, a five-commit KD-tree case study, and
-  what was measured and rejected.
 
 ## Repository layout
 

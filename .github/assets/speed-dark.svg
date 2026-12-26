@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 850 422" width="850" height="422" role="img" aria-label="Speed of draco-core 2.7.0 relative to C++ Draco 1.5.9, by benchmark" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif"><rect width="850" height="422" rx="8" fill="#0b1326"/>
+<text x="28" y="38" font-size="19" font-weight="700" fill="#eef3ff">draco-core 2.7.0 vs C++ Draco 1.5.9</text><text x="28" y="60" font-size="13" fill="#a9b8d8">Relative speed, lowest to highest in each benchmark. Further right is faster.</text>
+<rect x="640" y="26" width="18" height="10" rx="4" fill="#e0672a"/><text x="664" y="36" font-size="13" fill="#d5def2">Encode</text><rect x="736" y="26" width="18" height="10" rx="4" fill="#3f8ae8"/><text x="760" y="36" font-size="13" fill="#d5def2">Decode</text>
+<line x1="270" x2="270" y1="84" y2="386" stroke="#7f93bd" stroke-width="1.5"/><text x="270" y="404" font-size="12" text-anchor="middle" fill="#a9b8d8">C++ = 1×</text>
+<line x1="392" x2="392" y1="84" y2="386" stroke="#1f2c4a" stroke-width="1"/><text x="392" y="404" font-size="12" text-anchor="middle" fill="#a9b8d8">2×</text>
+<line x1="514" x2="514" y1="84" y2="386" stroke="#1f2c4a" stroke-width="1"/><text x="514" y="404" font-size="12" text-anchor="middle" fill="#a9b8d8">3×</text>
+<line x1="636" x2="636" y1="84" y2="386" stroke="#1f2c4a" stroke-width="1"/><text x="636" y="404" font-size="12" text-anchor="middle" fill="#a9b8d8">4×</text>
+<line x1="758" x2="758" y1="84" y2="386" stroke="#1f2c4a" stroke-width="1"/><text x="758" y="404" font-size="12" text-anchor="middle" fill="#a9b8d8">5×</text>
+<text x="28" y="112" font-size="14" font-weight="600" fill="#eef3ff">Real models, speeds 0–9</text><text x="28" y="130" font-size="12" fill="#93a6cf">bunny, car, lamp</text>
+<rect x="301.7" y="100" width="319.6" height="13" rx="4" fill="#e0672a"/><text x="629.4" y="111" font-size="12" fill="#d5def2">1.3–3.9×</text>
+<rect x="294.4" y="117" width="165.9" height="13" rx="4" fill="#3f8ae8"/><text x="468.3" y="128" font-size="12" fill="#d5def2">1.2–2.6×</text>
+<text x="28" y="170" font-size="14" font-weight="600" fill="#eef3ff">Real models, speed 10</text><text x="28" y="188" font-size="12" fill="#93a6cf">fastest setting</text>
+<rect x="468.9" y="158" width="100.0" height="13" rx="4" fill="#e0672a"/><text x="576.9" y="169" font-size="12" fill="#d5def2">2.6–3.5×</text>
+<rect x="457.9" y="175" width="123.2" height="13" rx="4" fill="#3f8ae8"/><text x="589.1" y="186" font-size="12" fill="#d5def2">2.5–3.6×</text>
+<text x="28" y="228" font-size="14" font-weight="600" fill="#eef3ff">Synthetic meshes</text><text x="28" y="246" font-size="12" fill="#93a6cf">12 meshes, median per speed</text>
+<rect x="365.2" y="216" width="192.8" height="13" rx="4" fill="#e0672a"/><text x="565.9" y="227" font-size="12" fill="#d5def2">1.8–3.4×</text>
+<rect x="305.4" y="233" width="86.6" height="13" rx="4" fill="#3f8ae8"/><text x="400.0" y="244" font-size="12" fill="#d5def2">1.3–2.0×</text>
+<text x="28" y="286" font-size="14" font-weight="600" fill="#eef3ff">Point clouds</text><text x="28" y="304" font-size="12" fill="#93a6cf">20k and 200k points</text>
+<rect x="432.3" y="274" width="184.2" height="13" rx="4" fill="#e0672a"/><text x="624.5" y="285" font-size="12" fill="#d5def2">2.3–3.8×</text>
+<rect x="392.0" y="291" width="339.2" height="13" rx="4" fill="#3f8ae8"/><text x="739.2" y="302" font-size="12" fill="#d5def2">2.0–4.8×</text>
+<text x="28" y="344" font-size="14" font-weight="600" fill="#eef3ff">Large sequential meshes</text><text x="28" y="362" font-size="12" fill="#93a6cf">131k to 2.9M faces, speed 10</text>
+<rect x="719.0" y="332" width="17.1" height="13" rx="4" fill="#e0672a"/><text x="744.0" y="343" font-size="12" fill="#d5def2">4.7–4.8×</text>
+<rect x="415.2" y="349" width="14.6" height="13" rx="4" fill="#3f8ae8"/><text x="437.8" y="360" font-size="12" fill="#d5def2">2.2–2.3×</text>
+</svg>
