@@ -224,15 +224,6 @@ mod ffi {
             result: *mut DracoReencodeProfileResult,
         ) -> c_int;
 
-        /// Benchmark decoding
-        pub fn draco_benchmark_decode_mesh(
-            encoded_data: *const u8,
-            encoded_size: usize,
-            iterations: u32,
-            out_num_points: *mut u32,
-            out_num_faces: *mut u32,
-        ) -> i64;
-
         /// C++-side allocation counters; zeros unless the bridge was built
         /// with `DRACO_BRIDGE_COUNT_ALLOCS` set.
         pub fn draco_alloc_counters(count: *mut u64, bytes: *mut u64);
@@ -1034,35 +1025,6 @@ pub fn decode_cpp_point_cloud_fingerprint(encoded_data: &[u8]) -> Option<CppDeco
 
 #[cfg(cpp_test_bridge_disabled)]
 pub fn decode_cpp_point_cloud_fingerprint(_encoded_data: &[u8]) -> Option<CppDecodeFingerprint> {
-    None
-}
-
-/// Benchmark C++ decoding via the Rust wrapper.
-///
-/// Returns the median per-iteration decode time in nanoseconds and output sizes.
-#[cfg(not(cpp_test_bridge_disabled))]
-pub fn benchmark_cpp_decode(encoded_data: &[u8], iterations: u32) -> Option<(i64, u32, u32)> {
-    let mut out_num_points = 0u32;
-    let mut out_num_faces = 0u32;
-    let median_ns = unsafe {
-        ffi::draco_benchmark_decode_mesh(
-            encoded_data.as_ptr(),
-            encoded_data.len(),
-            iterations,
-            &mut out_num_points as *mut u32,
-            &mut out_num_faces as *mut u32,
-        )
-    };
-
-    if median_ns < 0 {
-        None
-    } else {
-        Some((median_ns, out_num_points, out_num_faces))
-    }
-}
-
-#[cfg(cpp_test_bridge_disabled)]
-pub fn benchmark_cpp_decode(_encoded_data: &[u8], _iterations: u32) -> Option<(i64, u32, u32)> {
     None
 }
 

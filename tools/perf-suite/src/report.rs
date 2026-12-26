@@ -721,7 +721,10 @@ fn grid_decode(run: &Run, out: &mut String) {
     if rows.is_empty() {
         return no_rows(out);
     }
-    out.push_str("Synthetic grids, median per-iteration over batches, C++/Rust:\n\n");
+    out.push_str(
+        "Synthetic grids, median of alternating rounds, C++/Rust; a ratio's range \
+         is the middle half of the rounds' own ratios:\n\n",
+    );
     let (speed_list, mut table) = ratios_by_speed(&rows, grid_label, "cpp_us", "rust_us", "");
     let totals = run.table("grid_decode_total");
     for line in &mut table {
@@ -924,10 +927,8 @@ mod tests {
 
     #[test]
     fn ratio_range_uses_only_per_round_medians_with_quartiles() {
-        let old = json::parse_line(
-            r#"{"cpp_us":300,"rust_us":100,"ratio_lo":1.2,"ratio_hi":1.8}"#,
-        )
-        .unwrap();
+        let old = json::parse_line(r#"{"cpp_us":300,"rust_us":100,"ratio_lo":1.2,"ratio_hi":1.8}"#)
+            .unwrap();
         assert_eq!(ratio_range(&old, "cpp_us", "rust_us", ""), "`3.00x`");
 
         let new = json::parse_line(
