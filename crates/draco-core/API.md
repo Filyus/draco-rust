@@ -135,59 +135,44 @@ let data = attr.buffer().data();
 
 **API Surface:**
 
-Initialization and shape: `new`, `init`, `try_init`, `size`,
-`resize_unique_entries`, `num_components`, `data_type`, `attribute_type`,
-`normalized`, `byte_stride`, and `byte_offset`.
-
-For tightly packed little-endian data, use
-`PointAttribute::from_packed_bytes(semantic, components, data_type, normalized,
-num_attribute_values, bytes)?` instead of initializing an attribute and copying
-the contents into its buffer. The constructor validates the layout and exact
-byte length, takes ownership of the supplied `Vec<u8>`, and starts with identity
-point-to-value mapping. Strided or interleaved data must be packed first.
-
-Storage: `buffer` and `buffer_mut` expose the raw `DataBuffer`.
-
-Float channels: `read_f32s(num_points, components)` reads the attribute out as
-`f32`, and `DataBuffer::update_f32s_le(byte_pos, values)` writes one back in.
-They are inverses and are meant to be used as a pair, each moving the whole
-slice in one pass instead of a bounds-checked read or write per point.
-`read_f32s` widens whatever component type is stored, follows the point-to-
-value mapping, `byte_offset`, and `byte_stride`, and on success returns
-`num_points * components` values, zero-filling what the attribute has nothing
-to give — the result is a channel addressed by vertex index, so a short row
-would shift every later vertex onto the wrong values. If the output size overflows
-or the reservation fails, the result is an empty vector. `update_f32s_le` is named
-for `update` rather than for `write` because it grows the buffer past its end,
-which `write` panics on and `try_write` refuses.
-
-Typed and packed reads: `read_values::<T>(num_points)` reads `num_points *
-num_components` scalars of any Draco numeric type (`T: AttributeScalar`:
-`i8`/`u8`/`i16`/`u16`/`i32`/`u32`/`i64`/`u64`/`f32`/`f64`) without widening or
-precision loss, returning `InvalidParameter` if `data_type()` does not match
-`T`. `read_packed_bytes(num_points)` returns `Result<Vec<u8>, DracoError>` of
-tightly packed little-endian bytes in point order with stride padding and
-leading `byte_offset` stripped (rejecting overflowing byte counts without
-panicking), `take_packed_bytes(num_points)` returns the same bytes while
-handing over the decoded storage without a copy when it already lies packed
-(retaining the backing buffer's capacity and leaving the attribute empty with
-any explicit mapping cleared), and
-`value_bytes(point_index)` returns the raw byte slice for one point (or `None`
-if unmapped or out of bounds). All of them follow `mapped_index`,
-`byte_offset`, and `byte_stride`, and zero-fill (or return `None`) on short
-buffers without panicking. `take_packed_bytes(0)` and zero-width attributes
-return an empty vector without modifying the attribute. Use
-`read_values_strict::<T>(num_points)` for the same typed point-order read when
-missing, out-of-range or truncated values must return an error identifying
-the point rather than being zero-filled. Invalid type/layout and allocation
-failure also return errors.
-
-Point-to-value mapping: `mapped_index`, `set_identity_mapping`,
-`set_explicit_mapping`, `set_point_map_entry`, and `try_set_point_map_entry`.
-
-Metadata and mutators: `unique_id`, `set_unique_id`, `set_attribute_type`,
-`set_data_type`, `set_num_components`, `set_attribute_transform_data`, and
-`attribute_transform_data`.
+- **Initialization and shape:** `new`, `init`, `try_init`, `size`,
+  `resize_unique_entries`, `num_components`, `data_type`, `attribute_type`,
+  `normalized`, `byte_stride`, and `byte_offset`.
+- **Packed construction:** `PointAttribute::from_packed_bytes(semantic,
+  components, data_type, normalized, num_attribute_values, bytes)?` validates
+  the layout and exact byte length, takes ownership of the `Vec<u8>`, and sets
+  identity point-to-value mapping. Pack strided or interleaved data first.
+- **Raw storage:** `buffer` and `buffer_mut` expose the underlying `DataBuffer`.
+- **Float channels:**
+  - `read_f32s(num_points, components)` widens any stored type, follows
+    `mapped_index`, `byte_offset`, and `byte_stride`, and zero-fills missing
+    values to keep vertex rows aligned. It returns an empty `Vec` if the output
+    size overflows or reservation fails.
+  - `DataBuffer::update_f32s_le(byte_pos, values)` is its inverse. It grows
+    the buffer past its end (unlike `write` and `try_write`).
+- **Typed reads:**
+  - `read_values::<T>(num_points)` reads `num_points * num_components` scalars
+    of `T: AttributeScalar` (`i8`/`u8`/`i16`/`u16`/`i32`/`u32`/`i64`/`u64`/
+    `f32`/`f64`) without widening. It returns `InvalidParameter` on type
+    mismatch and zero-fills missing or truncated values.
+  - `read_values_strict::<T>(num_points)` does the same read but returns an
+    error naming the point on missing, out-of-range, or truncated values.
+- **Packed byte reads:**
+  - `read_packed_bytes(num_points)` returns tightly packed little-endian bytes
+    in point order with `byte_offset` and stride padding stripped. It rejects
+    overflowing lengths and zero-fills short buffers.
+  - `take_packed_bytes(num_points)` returns the same bytes. When values already
+    lie packed (identity mapping, zero offset, no stride padding), it hands over
+    the backing buffer without copying (retaining its capacity) and leaves the
+    attribute empty with any explicit mapping cleared. Zero-length and
+    zero-width requests return an empty `Vec` without touching the attribute.
+  - `value_bytes(point_index)` returns one point's raw byte slice, or `None` if
+    unmapped or out of bounds.
+- **Point-to-value mapping:** `mapped_index`, `set_identity_mapping`,
+  `set_explicit_mapping`, `set_point_map_entry`, and `try_set_point_map_entry`.
+- **Metadata and mutators:** `unique_id`, `set_unique_id`, `set_attribute_type`,
+  `set_data_type`, `set_num_components`, `set_attribute_transform_data`, and
+  `attribute_transform_data`.
 
 ---
 
