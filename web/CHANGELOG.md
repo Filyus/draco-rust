@@ -8,6 +8,32 @@ has changed in them; each package version has a section of its own.
 
 ## Unreleased
 
+## [0.6.0] - 2026-12-26
+
+- **Breaking behavior change (`@draco-rust/gltf/validate`):** updated to
+  [draco-gltf 0.13.0](https://github.com/Filyus/draco-rust/releases/tag/draco-gltf-v0.13.0),
+  tightening `strict-validation` checks: duplicate animation targets within a
+  clip are rejected (including a node property addressed both directly and
+  through `KHR_animation_pointer`, whose `pointer` must now be a string), nodes
+  combining `matrix` with translation, rotation or scale are rejected,
+  `node.children` and `scene.nodes` must be arrays when present, and mesh
+  primitives require a nonempty `attributes` object. Strict checks ignore
+  `asset.thumbnail` in glTF 2.0.
+- **`@draco-rust/gltf` (`draco-gltf 0.13.0`):** `DracoOnly` reserves the final
+  buffer once and releases the cached JSON tree after validation, reducing peak
+  memory.
+- **`@draco-rust/decoder`, `@draco-rust/encoder`, `@draco-rust/fbx`,
+  `@draco-rust/ply`, and `@draco-rust/stl` (`draco-core 2.7.1`):**
+  updated to [draco-core 2.7.1](https://github.com/Filyus/draco-rust/releases/tag/draco-core-v2.7.1)
+  (and [draco-io 0.6.2](https://github.com/Filyus/draco-rust/releases/tag/draco-io-v0.6.2)).
+  `read_f32s` returns an empty vector on length overflow or unreservable
+  storage (including on wasm32), and short reads in headers, metadata,
+  EdgeBreaker counts, and sequential attributes preserve their underlying
+  `ErrorKind::Buffer` error kind.
+- **License (`@draco-rust/*`):** dropped unused upstream Draco docs/assets
+  notices from the bundled Apache-2.0 `LICENSE` files so every package ships
+  the same clean Apache-2.0 text.
+
 ## [0.5.1] - 2026-12-23
 
 - **Updated to [draco-core 2.7.0](https://github.com/Filyus/draco-rust/releases/tag/draco-core-v2.7.0).**
