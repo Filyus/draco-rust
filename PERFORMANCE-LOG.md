@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-164 rounds: 114 landed, 22 diagnostic, 15 null, 8 retracted, 5 rejected.
+165 rounds: 115 landed, 22 diagnostic, 15 null, 8 retracted, 5 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -205,6 +205,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Bounded Corner Walks](#bounded-corner-walks) | landed | Bunny decode within 0.6% by median, 8192 tetrahedra +1.2 to +1.6% |
 | [glTF Batch Compression Allocations](#gltf-batch-compression-allocations) | diagnostic | 32 shared triangles, one rollback clone and one DracoOnly compaction |
 | [glTF Batch Peak Memory](#gltf-batch-peak-memory) | diagnostic | Peak and cumulative allocations across 34 scene and mode pairs |
+| [The Grid Decode Harness, Alternated Too](#the-grid-decode-harness-alternated-too) | landed | 722-face grid at speed 0 `0.96-1.05x -> 1.21-1.30x`, harness only |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -9028,3 +9029,47 @@ copies in Fallback from 2960190 to 1590078 bytes, still 22944 above the
 loop. Editing again rebuilds the tree. Encoded streams and decoded morph
 fallbacks can still accumulate. Output limits do not cap peak memory.
 The largest unmodified scene here had 50 primitives.
+
+## The Grid Decode Harness, Alternated Too
+
+2026-12-26, Windows 11, Ryzen AI 7 350 pinned to CPU 0, on AC power, stock C++
+Draco 1.5.9 Release (MSVC 19.44), `rustc 1.100.0`. The decoder is the same
+throughout (draco-core 2.7.1). Only the harness changes, in `af0a9bb8`.
+
+`PERFORMANCE.md` listed one cell without a lead over C++: the 20x20 grid (722
+faces) decoded at speed 0, `0.98x`. `bench_decode_cpp_vs_rust` was the one C++
+comparison that
+[Alternating Batched Rounds](#alternating-batched-rounds-in-the-perf-suite-harnesses)
+had left out. It ran every Rust batch of a cell before any C++ batch, and that
+cell was the first in the process.
+
+Old and new harness, six alternating pairs of runs, 20x20 at speed 0, C++/Rust
+microseconds:
+
+| Run | Old | New |
+| --- | ---: | ---: |
+| 1 | `78.0 / 74.0`, `1.05x` | `87.6 / 71.6`, `1.24x` |
+| 2 | `80.4 / 76.8`, `1.05x` | `89.0 / 70.6`, `1.29x` |
+| 3 | `77.3 / 76.2`, `1.02x` | `93.9 / 76.8`, `1.21x` |
+| 4 | `75.1 / 77.9`, `0.96x` | `88.1 / 69.8`, `1.29x` |
+| 5 | `77.5 / 79.6`, `0.97x` | `89.2 / 69.8`, `1.29x` |
+| 6 | `75.2 / 76.0`, `0.99x` | `90.8 / 71.4`, `1.30x` |
+
+To separate the mesh from its position, the old harness then ran with the 20x20
+grid listed twice. Same stream, same code, six runs:
+
+| 20x20 at speed 0, old harness | C++ us | Rust us | C++/Rust |
+| --- | ---: | ---: | ---: |
+| first cell in the process | `72.6-80.2` | `71.2-82.3` | `0.93-1.02x` |
+| same cell again | `66.5-71.6` | `53.6-56.2` | `1.18-1.32x` |
+
+So the `0.98x` came from being timed first, not from the mesh. On a cloud Xeon
+under Linux the old harness already read `1.16-1.18x` for this cell.
+
+**Still open:** the first cell of the new harness is slower on both sides than
+the repeated cell above, about `89 / 71` us against `67 / 54`. The ratio agrees,
+the absolute times do not, and the cause was not looked for.
+[Windows Heap State](#windows-heap-state-in-kd-tree-timings) describes a similar
+effect. Do not quote this cell's microseconds.
+
+Verdict: **landed**, harness only. No decoder change.

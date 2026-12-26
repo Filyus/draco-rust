@@ -446,8 +446,8 @@ File: `crates/draco-cpp-test-bridge/tests/bench_decode_cpp_vs_rust.rs`
 Package: `draco-cpp-test-bridge`
 
 Purpose: in-process decode benchmark, C++ bridge vs Rust. The timed region is
-matched between C++ and Rust, and the reported result uses median batches. The
-mesh is a synthetic position-only grid (a regular triangulated plane), swept
+matched between C++ and Rust, and the reported result is the median of
+alternating rounds. The mesh is a synthetic position-only grid (a regular triangulated plane), swept
 over three sizes and every C++-encoded speed -- distinct from the seeded
 mesh sweep further up, which mixes grid, fan, ribbon and torus topologies, and
 from `encode_matrix`/`decode_matrix`'s interleaved-in-one-process design.
@@ -456,15 +456,15 @@ from `encode_matrix`/`decode_matrix`'s interleaved-in-one-process design.
 cargo test --manifest-path crates/Cargo.toml -p draco-cpp-test-bridge --test bench_decode_cpp_vs_rust --release -- --nocapture
 ```
 
-Measured 2026-12-22 at `ab401149` on one logical CPU of a Ryzen AI 7 350 against stock C++ Draco 1.5.9 Release.
+Measured 2026-12-26 at `af0a9bb8` (draco-core 2.7.1) on one logical CPU of a Ryzen AI 7 350 against stock C++ Draco 1.5.9 Release.
 
-Synthetic grids, median per-iteration over batches, C++/Rust:
+Synthetic grids, C++/Rust: the median over six runs of the harness, with the lowest and highest run beside it. Each run is itself the median of alternating rounds:
 
 | grid | faces | @0 | @1 | @5 | @10 | overall |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 20x20 | 722 | `0.98x` | `1.24x` | `1.37x` | `1.74x` | `1.18x` |
-| 50x50 | 4,802 | `1.32x` | `1.33x` | `1.40x` | `1.98x` | `1.37x` |
-| 100x100 | 19,602 | `1.41x` | `1.36x` | `1.45x` | `2.02x` | `1.44x` |
+| 20x20 | 722 | `1.29x [1.21..1.30]` | `1.25x [1.11..1.28]` | `1.35x [1.34..1.36]` | `1.78x [1.77..1.83]` | `1.31x [1.22..1.32]` |
+| 50x50 | 4,802 | `1.31x [1.24..1.35]` | `1.31x [1.25..1.34]` | `1.40x [1.36..1.44]` | `1.97x [1.95..2.02]` | `1.37x [1.34..1.38]` |
+| 100x100 | 19,602 | `1.34x [1.26..1.42]` | `1.31x [1.23..1.37]` | `1.51x [1.32..1.54]` | `2.05x [2.02..2.11]` | `1.41x [1.33..1.43]` |
 
 ### Encode Through The C++ Bridge
 
