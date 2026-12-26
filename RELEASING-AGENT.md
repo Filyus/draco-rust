@@ -40,7 +40,7 @@ bumps `draco-core`, releasing the dependents that should pick it up is a
 
 1. **Preconditions.** On `main`, clean tree, in sync with `origin/main`:
    ```sh
-   git fetch origin
+   git fetch origin --tags
    git status --short                                    # must be empty
    git rev-list --left-right --count origin/main...HEAD  # must be "0  0"
    ```
@@ -164,7 +164,7 @@ bumps `draco-core`, releasing the dependents that should pick it up is a
 
 6. **Show the diff and pause:**
    ```sh
-   git diff -- crates/<crate>/Cargo.toml crates/<crate>/CHANGELOG.md crates/<crate>/README.md README.md
+   git diff -- crates/<crate>/Cargo.toml crates/<crate>/CHANGELOG.md crates/<crate>/README.md README.md web/Cargo.lock
    ```
    Wait for the maintainer to OK the changelog wording. Do **not** commit first.
    This pause is owed for every crate separately: a maintainer who delegated the
@@ -174,8 +174,9 @@ bumps `draco-core`, releasing the dependents that should pick it up is a
    mechanical and reversible until the `release` environment gate, which no
    amount of asking can pass on the maintainer's behalf.
 
-7. **After the maintainer OKs**, commit exactly the release files with the exact
-   subject, then push:
+7. **After the maintainer OKs**, commit exactly the release files (including
+   `web/Cargo.lock` when it picks up the new version) with the exact subject,
+   then push:
    ```sh
    git commit -m "release: prepare <crate> vX.Y.Z"
    git push origin main
