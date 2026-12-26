@@ -189,7 +189,6 @@ dependencies = [
  "draco-core",
  "foldhash",
  "miniz_oxide",
- "thiserror",
  "zmij",
 ]
 
