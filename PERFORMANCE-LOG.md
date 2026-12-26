@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-165 rounds: 115 landed, 22 diagnostic, 15 null, 8 retracted, 5 rejected.
+167 rounds: 117 landed, 22 diagnostic, 15 null, 8 retracted, 5 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -206,6 +206,8 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [glTF Batch Compression Allocations](#gltf-batch-compression-allocations) | diagnostic | 32 shared triangles, one rollback clone and one DracoOnly compaction |
 | [glTF Batch Peak Memory](#gltf-batch-peak-memory) | diagnostic | Peak and cumulative allocations across 34 scene and mode pairs |
 | [The Grid Decode Harness, Alternated Too](#the-grid-decode-harness-alternated-too) | landed | 722-face grid at speed 0 `0.96-1.05x -> 1.21-1.30x`, harness only |
+| [Real Models From One Source Stream](#real-models-from-one-source-stream) | landed | car encode at speed 1 `3.88x -> 1.90x`, bunny (drc) at speed 4 `1.54x -> 2.09x`, harness only |
+| [Symbol Tables Over The Symbols That Occur](#symbol-tables-over-the-symbols-that-occur) | landed | 8 faces at 16 bits encode `0.36-0.40x -> 6.7-12x`, 244-face sphere decode `0.77-0.83x -> 2.3-3.1x`, same bytes |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -9073,3 +9075,79 @@ the absolute times do not, and the cause was not looked for.
 effect. Do not quote this cell's microseconds.
 
 Verdict: **landed**, harness only. No decoder change.
+
+## Real Models From One Source Stream
+
+2026-12-26, the harness fixed in `f600a28b`. After
+[the grid](#the-grid-decode-harness-alternated-too), every other comparison
+with C++ was read for the same kind of bias, in either direction. The seeded
+sweep, `model_matrix`, the point clouds, the large sequential meshes, grid
+encode and the encode/decode matrix alternate their rounds and give both sides
+the same input. `bench_real_models` alternated too, but its inputs differed:
+
+- C++ re-encoded the stream the port had just written, while the port encoded
+  the original mesh. That stream is already in the coder's own order, which is
+  easier on the caches: C++ encoded the Bunny up to 27% faster from it. This
+  understated the port.
+- The port quantized attribute 0 and C++ quantized POSITION. In `car.drc`
+  attribute 0 is the normal, so the port left the positions alone. This
+  overstated the port at speeds 0 and 1. `model_matrix` had the same defect
+  fixed earlier.
+
+Both sides now start from one source stream and quantize POSITION by name, and
+the harness fails when the two outputs differ in size. Same laptop as the
+published table, three runs, C++/Rust encode at the median:
+
+| Model | Speed | 2026-12-22 | One source |
+| --- | ---: | ---: | ---: |
+| car | 0 | `3.15x` | `1.84x` |
+| car | 1 | `3.88x` | `1.90x` |
+| Stanford bunny | 4 | `1.28x` | `1.61x` |
+| bunny (drc) | 4 | `1.54x` | `2.09x` |
+
+`f600a28b` also carries the round below. These models have too many faces for
+it to explain the difference, but the two were not timed apart on the laptop.
+
+Verdict: **landed**, harness only.
+
+## Symbol Tables Over The Symbols That Occur
+
+2026-12-26, `e469f212`. The same audit alternated `bench_decode_real_files` and
+found a real loss: a 244-face sphere decoded at `0.77-0.83x` of C++ at speeds
+1-10. No harness covered meshes that small, so a sweep over 8-4802 faces and
+8-16 bits followed. Decode was the smaller problem. The port encoded 8 faces at
+16 bits at `0.36-0.40x`, 32 faces at `0.41-0.50x`, and 98 faces at
+`0.54-0.80x`.
+
+The cause is an alphabet far wider than the mesh. At 16 bits a few hundred
+values draw on 2^16 symbols, and the raw coder made several passes over all of
+them: histogram, entropy, probabilities, sort, twenty bytes of reciprocal per
+symbol, table scan. The decoder zeroed, summed and scanned its table likewise.
+
+Both sides now work on a list of the symbols that occur. The encoder sorts the
+values to count them, and finds a symbol's step by binary search, where the
+alphabet is more than sixteen times the number of values. Otherwise it keeps
+the histogram and the direct index. The bytes are unchanged: checked against
+C++ over 385 small-mesh cases and the parity suite.
+
+Cloud Xeon, Linux, before and after, C++/Rust encode over speeds 0-10:
+
+| Faces | Bits | Before | After |
+| ---: | ---: | ---: | ---: |
+| 8 | 14 | `0.47-0.52x` | `2.76-4.16x` |
+| 8 | 16 | `0.36-0.40x` | `6.71-11.99x` |
+| 32 | 16 | `0.41-0.50x` | `3.51-7.78x` |
+| 98 | 16 | `0.54-0.80x` | `2.36-4.81x` |
+
+Grids of 4802, 33282 and 178802 faces did not get slower at 11 and 14 bits. At
+18 bits most cells improved, the 4802-face encode at speed 5 from `1.07x` to
+`3.60x`. The laptop figures are in
+[`PERFORMANCE.md`](PERFORMANCE.md#small-meshes-quantization-and-speed), measured
+by the new `small_mesh_matrix`.
+
+**Still open:** 98 faces at 11 bits is the weakest encode, `1.13-1.36x` at
+speeds 0-7 except for one reading of `1.61x`. The port takes longer there than
+at 14 bits, probably because that alphabet falls just short of the sparse rule.
+A lower threshold was not tried.
+
+Verdict: **landed**.
