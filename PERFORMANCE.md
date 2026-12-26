@@ -105,6 +105,11 @@ figures in this document stay those of one quiet machine.
 
 ## Speed Snapshot
 
+<!-- The README pictures and speed text are built from this file. After a new
+measurement or a release, set the versions below and run
+python3 tools/readme_figures.py -->
+<!-- readme-figures: draco-core main vs C++ Draco 1.5.9, MSVC -->
+
 The tables below compare `ab401149` with stock C++ Draco 1.5.9 on
 2026-12-22 (local date), Windows x64, Ryzen AI 7 350, logical CPU 0.
 Ratios above 1x favor Rust. With the reference paths set as above, run

@@ -122,6 +122,11 @@ log's index before starting a round: an idea already sitting there as `null` or
 `rejected` has been paid for once. `PERFORMANCE.md` carries only what is
 currently true, and a round updates it only when it moves a headline figure.
 
+The README header, speed charts and speed text are built from the tables in
+`PERFORMANCE.md`: run `python3 tools/readme_figures.py` after changing one, and
+do not edit the pictures or the `readme-figures` blocks by hand. CI checks that
+they match.
+
 `draco-io` depends on a published `draco-core`, and `draco-gltf` on published
 `draco-core` + `draco-io`, so `cargo package`/`cargo publish` for a dependent
 crate can fail before its dependencies are published at the pinned versions.

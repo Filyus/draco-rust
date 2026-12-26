@@ -83,6 +83,10 @@ Prepare the bump and changelog by hand, following
 - rewrite terse subjects into clear, user-facing notes;
 - remove internal noise (C++ bridge, debug output, lint/CI/bench-only, or
   demo-only commits);
+- for `draco-core`, if `PERFORMANCE.md` measured the code being released, put
+  the new version in its `readme-figures` comment and run
+  `python3 tools/readme_figures.py`, then add `PERFORMANCE.md` and
+  `.github/assets` to the release commit;
 - keep feature/code changes out of the release commit.
 
 Run the three checks that can fail on code rather than on the release itself

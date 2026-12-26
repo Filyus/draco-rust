@@ -10,6 +10,11 @@
 *.fbx binary
 *.png binary
 *.jpg binary
+*.webp binary
+
+# Built by tools/readme_figures.py; the header carries its picture as base64.
+.github/assets/*.svg linguist-generated
+.github/assets/readme-header.svg -diff
 
 # Fixtures are decoder input compared byte for byte, so git must not rewrite
 # them. `-text` disables line-ending conversion without disabling diffs, which
