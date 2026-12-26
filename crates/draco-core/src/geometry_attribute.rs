@@ -685,6 +685,68 @@ impl PointAttribute {
         Ok(out)
     }
 
+    /// Takes `num_points` values out in point order as tightly packed
+    /// little-endian bytes, as [`read_packed_bytes`](Self::read_packed_bytes)
+    /// returns them, and leaves the attribute empty.
+    ///
+    /// When the values already lie that way -- identity mapping, no offset, no
+    /// stride padding, at least `num_points` of them, which is what a decode
+    /// produces for most attributes -- the decoded storage itself is handed
+    /// over, truncated to the values asked for: no allocation and no copy. The
+    /// returned vector keeps whatever capacity the backing buffer already held
+    /// (for example when truncated or recycled across decodes); call
+    /// `shrink_to_fit()` on it if exact capacity matters. Any other layout is
+    /// read as [`read_packed_bytes`](Self::read_packed_bytes) reads it, and
+    /// both the value buffer and any explicit mapping are released afterwards.
+    ///
+    /// When `num_points == 0` or the attribute's value width is zero, returns
+    /// an empty vector without modifying the attribute or releasing its
+    /// storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::InvalidParameter`](crate::ErrorKind::InvalidParameter)
+    /// if the output byte length overflows or exceeds `isize::MAX`, or an error
+    /// if the fallback allocation fails. On error, the attribute is left
+    /// unchanged.
+    pub fn take_packed_bytes(&mut self, num_points: usize) -> Result<Vec<u8>, DracoError> {
+        let width = self.data_type().byte_length();
+        let components = self.num_components() as usize;
+        let value_size = components.checked_mul(width).ok_or_else(|| {
+            DracoError::invalid_parameter(
+                "PointAttribute take_packed_bytes value size overflow".to_string(),
+            )
+        })?;
+        if num_points == 0 || value_size == 0 {
+            return Ok(Vec::new());
+        }
+        let total_bytes = num_points
+            .checked_mul(value_size)
+            .filter(|&bytes| bytes <= isize::MAX as usize)
+            .ok_or_else(|| {
+                DracoError::invalid_parameter(
+                    "PointAttribute take_packed_bytes length overflow".to_string(),
+                )
+            })?;
+        let in_place = self.identity_mapping
+            && self.byte_offset() == 0
+            && usize::try_from(self.byte_stride()).ok() == Some(value_size)
+            && num_points <= self.num_unique_entries
+            && self.buffer.data().len() >= total_bytes;
+        let out = if in_place {
+            let (mut bytes, _) = self.take_storage();
+            bytes.truncate(total_bytes);
+            bytes
+        } else {
+            let bytes = self.read_packed_bytes(num_points)?;
+            drop(self.take_storage());
+            bytes
+        };
+        self.num_unique_entries = 0;
+        self.identity_mapping = true;
+        Ok(out)
+    }
+
     /// Reads `num_points` attribute values in point order as exact little-endian
     /// scalars of type `T`, following [`mapped_index`](Self::mapped_index),
     /// [`byte_offset`](Self::byte_offset), and [`byte_stride`](Self::byte_stride).
@@ -1292,6 +1354,156 @@ mod tests {
         assert!(attribute.try_read_f32s(0, usize::MAX).unwrap().is_empty());
         assert!(attribute.try_read_f32s(usize::MAX, 0).unwrap().is_empty());
         assert_eq!(attribute.read_f32s(1, 2), [1.0, 0.0]);
+    }
+
+    #[test]
+    fn take_packed_bytes_hands_over_the_storage() {
+        let values = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+        let mut attribute = float_attribute(3, &values);
+        let expected = attribute.read_packed_bytes(2).expect("read");
+        let held = attribute.buffer().data().as_ptr();
+        let taken = attribute.take_packed_bytes(2).expect("take");
+        assert_eq!(taken, expected);
+        assert_eq!(taken.as_ptr(), held, "handed over, not copied");
+        assert_eq!(attribute.size(), 0);
+        assert!(attribute.buffer().data().is_empty());
+        assert!(attribute.is_mapping_identity());
+        assert!(attribute.explicit_mapping().is_none());
+    }
+
+    #[test]
+    fn take_packed_bytes_truncates_to_the_points_asked() {
+        let mut attribute = float_attribute(3, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        let held = attribute.buffer().data().as_ptr();
+        let taken = attribute.take_packed_bytes(1).expect("take");
+        assert_eq!(taken.as_ptr(), held, "handed over, not copied");
+        let floats: Vec<f32> = taken
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+        assert_eq!(floats, vec![1.0, 2.0, 3.0]);
+        assert_eq!(attribute.size(), 0);
+    }
+
+    #[test]
+    fn take_packed_bytes_clears_explicit_mapping() {
+        let mut attribute = float_attribute(1, &[10.0, 20.0]);
+        attribute.set_explicit_mapping(3);
+        attribute.set_point_map_entry(PointIndex(0), AttributeValueIndex(1));
+        attribute.set_point_map_entry(PointIndex(1), AttributeValueIndex(0));
+        attribute.set_point_map_entry(PointIndex(2), AttributeValueIndex(1));
+        let expected = attribute.read_packed_bytes(3).expect("read");
+        assert_eq!(attribute.take_packed_bytes(3).expect("take"), expected);
+        assert_eq!(attribute.size(), 0);
+        assert!(attribute.buffer().data().is_empty());
+        assert!(attribute.is_mapping_identity());
+        assert!(attribute.explicit_mapping().is_none());
+        assert_eq!(
+            attribute.mapped_index(PointIndex(0)),
+            AttributeValueIndex(0)
+        );
+    }
+
+    #[test]
+    fn take_packed_bytes_preserves_attribute_on_empty_or_invalid_requests() {
+        let mut attribute = float_attribute(3, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        attribute.set_explicit_mapping(2);
+        attribute.set_point_map_entry(PointIndex(0), AttributeValueIndex(1));
+        attribute.set_point_map_entry(PointIndex(1), AttributeValueIndex(0));
+        let expected = attribute.read_packed_bytes(2).expect("read");
+
+        let empty = attribute.take_packed_bytes(0).expect("zero points");
+        assert!(empty.is_empty());
+        assert_eq!(empty.capacity(), 0);
+        assert_eq!(attribute.size(), 2);
+        assert!(!attribute.is_mapping_identity());
+        assert_eq!(attribute.read_packed_bytes(2).expect("read"), expected);
+
+        let too_many = isize::MAX as usize / (3 * size_of::<f32>()) + 1;
+        for points in [too_many, usize::MAX] {
+            let err = attribute.take_packed_bytes(points).unwrap_err();
+            assert_eq!(err.kind(), crate::ErrorKind::InvalidParameter);
+        }
+        assert_eq!(attribute.size(), 2);
+        assert!(!attribute.is_mapping_identity());
+        assert_eq!(attribute.read_packed_bytes(2).expect("read"), expected);
+
+        let mut invalid = PointAttribute::new();
+        invalid.init(
+            GeometryAttributeType::Generic,
+            0,
+            DataType::Invalid,
+            false,
+            2,
+        );
+        invalid.buffer_mut().update(&[1, 2, 3, 4], Some(0));
+        let empty = invalid.take_packed_bytes(usize::MAX).expect("zero-width");
+        assert!(empty.is_empty());
+        assert_eq!(invalid.size(), 2);
+        assert_eq!(invalid.buffer().data(), &[1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn take_packed_bytes_copies_for_offset_or_strided_layout() {
+        let mut attribute = PointAttribute::new();
+        attribute.base.init(
+            GeometryAttributeType::Position,
+            None,
+            1,
+            DataType::Float32,
+            false,
+            8,
+            4,
+        );
+        attribute.num_unique_entries = 2;
+        let mut raw = vec![0u8; 20];
+        raw[4..8].copy_from_slice(&1.5f32.to_le_bytes());
+        raw[12..16].copy_from_slice(&2.5f32.to_le_bytes());
+        attribute.buffer_mut().update(&raw, Some(0));
+        let expected = attribute.read_packed_bytes(2).expect("read");
+        assert_eq!(attribute.take_packed_bytes(2).expect("take"), expected);
+        assert_eq!(attribute.size(), 0);
+        assert!(attribute.buffer().data().is_empty());
+
+        // Packed stride with non-zero byte_offset must copy, not take in place.
+        let mut offset_packed = PointAttribute::new();
+        offset_packed.base.init(
+            GeometryAttributeType::Position,
+            None,
+            1,
+            DataType::Float32,
+            false,
+            4,
+            4,
+        );
+        offset_packed.num_unique_entries = 2;
+        let mut raw = vec![0u8; 12];
+        raw[4..8].copy_from_slice(&1.5f32.to_le_bytes());
+        raw[8..12].copy_from_slice(&2.5f32.to_le_bytes());
+        offset_packed.buffer_mut().update(&raw, Some(0));
+        let held = offset_packed.buffer().data().as_ptr();
+        let expected = offset_packed.read_packed_bytes(2).expect("read");
+        let taken = offset_packed.take_packed_bytes(2).expect("take");
+        assert_eq!(taken, expected);
+        assert_ne!(taken.as_ptr(), held, "offset buffer must be copied");
+        assert_eq!(offset_packed.size(), 0);
+        assert!(offset_packed.buffer().data().is_empty());
+    }
+
+    #[test]
+    fn take_packed_bytes_zero_fills_short_buffer_and_empties_storage() {
+        let mut attribute = float_attribute(3, &[1.0, 2.0, 3.0]);
+        let expected = attribute.read_packed_bytes(2).expect("read");
+        assert_eq!(attribute.take_packed_bytes(2).expect("take"), expected);
+        assert_eq!(attribute.size(), 0);
+        assert!(attribute.buffer().data().is_empty());
+        // A second take on the emptied attribute zero-fills cleanly.
+        assert_eq!(
+            attribute.take_packed_bytes(1).expect("second take"),
+            [0; 12]
+        );
     }
 
     /// The packed float path, which is what every WASM reader hits.

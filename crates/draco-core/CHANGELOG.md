@@ -8,6 +8,15 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `PointAttribute::take_packed_bytes(num_points)` moves an attribute's values
+  out in point order like `read_packed_bytes`. When they already lie packed
+  (identity mapping with zero offset and no stride padding), it hands over the
+  decoded buffer without copying. It clears any explicit mapping and leaves the
+  attribute empty on success. Zero-length, zero-width or invalid requests leave
+  it untouched.
+
 ## [2.7.1](https://github.com/Filyus/draco-rust/compare/draco-core-v2.7.0...draco-core-v2.7.1) - 2026-12-26
 
 ### Fixed

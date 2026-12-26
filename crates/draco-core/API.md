@@ -168,10 +168,15 @@ precision loss, returning `InvalidParameter` if `data_type()` does not match
 `T`. `read_packed_bytes(num_points)` returns `Result<Vec<u8>, DracoError>` of
 tightly packed little-endian bytes in point order with stride padding and
 leading `byte_offset` stripped (rejecting overflowing byte counts without
-panicking), and `value_bytes(point_index)` returns the raw byte slice for one
-point (or `None` if unmapped or out of bounds). All three follow `mapped_index`,
+panicking), `take_packed_bytes(num_points)` returns the same bytes while
+handing over the decoded storage without a copy when it already lies packed
+(retaining the backing buffer's capacity and leaving the attribute empty with
+any explicit mapping cleared), and
+`value_bytes(point_index)` returns the raw byte slice for one point (or `None`
+if unmapped or out of bounds). All of them follow `mapped_index`,
 `byte_offset`, and `byte_stride`, and zero-fill (or return `None`) on short
-buffers without panicking. Use
+buffers without panicking. `take_packed_bytes(0)` and zero-width attributes
+return an empty vector without modifying the attribute. Use
 `read_values_strict::<T>(num_points)` for the same typed point-order read when
 missing, out-of-range or truncated values must return an error identifying
 the point rather than being zero-filled. Invalid type/layout and allocation
