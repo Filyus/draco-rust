@@ -17,6 +17,13 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   attribute empty on success. Zero-length, zero-width or invalid requests leave
   it untouched.
 
+### Fixed
+
+- Texture coordinates beside positions quantized to 21 bits, at speeds 0 to 3,
+  are coded as C++ Draco 1.5.9 codes them. The portable predictor was still
+  used at 21 bits, where upstream stops at 20, so the bytes differed. Streams
+  written before decode as they did.
+
 ## [2.7.1](https://github.com/Filyus/draco-rust/compare/draco-core-v2.7.0...draco-core-v2.7.1) - 2026-12-26
 
 ### Fixed

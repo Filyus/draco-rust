@@ -43,9 +43,12 @@
 //!    decoder so both are guarded; this port has separate halves and only the
 //!    decoding one checked. Rust therefore wrapped silently and produced a
 //!    stream for non-manifold input C++ refuses to encode at all.
+//! 7. The portable texcoord predictor was chosen for positions of up to 21
+//!    bits. Upstream 1.5.9 stops at 20 (`b/231259902` in its encoder factory).
 //!
-//! With all six fixed, every well-formed, non-manifold and degenerate mesh
-//! sampled in a 6000-iteration run matches C++ byte for byte, and the two
+//! With all seven fixed, every well-formed, non-manifold and degenerate mesh
+//! sampled in a 6000-iteration run matches C++ byte for byte, but for three
+//! C++ could not encode in 14 GB, and the two
 //! agree on every input either one rejects. `is_asserted` says so: below
 //! upstream's maximum quantization it now carves out nothing.
 //!
@@ -63,6 +66,12 @@
 //! C++ Draco reads out of bounds in `ShannonEntropyTracker` on some of these
 //! inputs, which is a defect of upstream's rather than behaviour to reproduce.
 //! Neither it nor the `int32` defect above has been reported to upstream.
+//!
+//! A run needs memory for upstream's side. At speeds 0 and 1
+//! `ShannonEntropyTracker` keeps a counter for every value up to the largest
+//! residual, which from about 28 bits comes to gigabytes, and an allocation it
+//! cannot have ends the process with `bad_alloc`. `SWEEP_ONLY` in a loop, one
+//! case a process, keeps such a case from ending the others.
 use draco_core::draco_types::DataType;
 use draco_core::encoder_buffer::EncoderBuffer;
 use draco_core::encoder_options::EncoderOptions;
@@ -389,6 +398,34 @@ fn the_case_where_upstreams_table_estimate_goes_negative_matches() {
         cpp.len(),
         rust.len()
     );
+}
+
+/// Which predictor codes the texture coordinates turns on the position's
+/// quantization: upstream 1.5.9 stops using positions past 20 bits. The sweep
+/// draws the bits at random, and first meets 21 beside texture coordinates and
+/// a speed below 4 past its default sample.
+#[test]
+fn texture_coordinates_choose_upstreams_predictor_at_every_position_quantization() {
+    if !draco_cpp_test_bridge::is_available() {
+        println!("SKIP: no C++ bridge");
+        return;
+    }
+    let mut rng = Rng(0x5eed_1234_abcd_0001);
+    let mut case = std::iter::repeat_with(|| make_case(&mut rng))
+        .find(|case| case.kind == "grid" && case.uvs.is_some())
+        .expect("the sweep draws grids with texture coordinates");
+    for position_bits in 1..=24 {
+        for uv_bits in [10, 24] {
+            for speed in [0, 3, 4] {
+                (case.position_bits, case.uv_bits, case.speed) = (position_bits, uv_bits, speed);
+                assert_eq!(
+                    encode_rust(&case),
+                    encode_cpp(&case),
+                    "{position_bits} position bits, {uv_bits} texture bits, speed {speed}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
