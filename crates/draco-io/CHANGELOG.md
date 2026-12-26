@@ -9,6 +9,14 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.2](https://github.com/Filyus/draco-rust/compare/draco-io-v0.6.1...draco-io-v0.6.2) - 2026-12-26
+
+### Fixed
+
+- Include a clean Apache-2.0 `LICENSE` file in the published crate tarball so
+  downstream notice collectors (such as `cargo-about`) can read it directly
+  from the package.
+
 ## [0.6.1](https://github.com/Filyus/draco-rust/compare/draco-io-v0.6.0...draco-io-v0.6.1) - 2026-11-01
 
 ### Changed
