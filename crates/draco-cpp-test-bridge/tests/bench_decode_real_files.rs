@@ -288,7 +288,6 @@ fn bench_decode_real_files() {
     println!("Notes:");
     println!("  • Speedup > 1.0x means Rust is faster");
     println!("  • ✓ = decoded point/face counts match between Rust and C++");
-    println!("  • Iterations: reference files = 200, real-world files = 50");
     println!("  • C++ built with /O2 (Release), Rust with opt-level=3 + thin LTO");
     println!();
 }
