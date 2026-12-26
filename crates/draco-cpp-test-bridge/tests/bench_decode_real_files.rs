@@ -5,6 +5,7 @@
 /// about encoder bias.
 mod common;
 
+use draco_cpp_test_bridge::bench;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -21,8 +22,7 @@ fn testdata_dir() -> PathBuf {
         .join("testdata")
 }
 
-/// Decode `data` with the Rust decoder `iters` times.
-/// Returns `(avg_us, num_points, num_faces)` or `None` on failure.
+/// Mean microseconds of `iters` Rust decodes, and the decoded shape.
 fn bench_rust_decode(data: &[u8], iters: u32) -> Option<(f64, usize, usize)> {
     let mut total = Duration::ZERO;
     let mut pts = 0;
@@ -44,21 +44,41 @@ fn bench_rust_decode(data: &[u8], iters: u32) -> Option<(f64, usize, usize)> {
     ))
 }
 
-/// Decode `data` with the C++ decoder `iters` times.
-/// Returns `(avg_us, num_points, num_faces)` or `None` when the C++ test bridge is unavailable.
+/// Mean microseconds of `iters` C++ decodes, and the decoded shape.
 fn bench_cpp_decode(data: &[u8], iters: u32) -> Option<(f64, usize, usize)> {
     let r = draco_cpp_test_bridge::profile_cpp_decode(data, iters)?;
     Some((
-        r.decode_time_us as f64,
+        r.decode_time_ns as f64 / 1e3,
         r.num_points as usize,
         r.num_faces as usize,
     ))
 }
 
+type Side = Option<(f64, usize, usize)>;
+
+/// Both sides on one file, Rust then C++: medians of alternating rounds, or
+/// `None` for a side that cannot decode the file.
+fn bench_pair(data: &[u8]) -> (Side, Side) {
+    let (rust, cpp) = (bench_rust_decode(data, 1), bench_cpp_decode(data, 1));
+    let (Some((_, r_pts, r_faces)), Some((_, c_pts, c_faces))) = (rust, cpp) else {
+        return (rust, cpp);
+    };
+    let timing = bench::paired(
+        bench::ROUNDS,
+        bench::MIN_BATCH_US,
+        |k| bench_cpp_decode(data, k).map(|side| side.0),
+        |k| bench_rust_decode(data, k).expect("Rust decode failed").0,
+    )
+    .expect("C++ decode failed");
+    (
+        Some((timing.rust.median, r_pts, r_faces)),
+        Some((timing.cpp.median, c_pts, c_faces)),
+    )
+}
+
 struct FileCase {
     label: &'static str,
     path: Vec<&'static str>, // relative path components from testdata/
-    iters: u32,
 }
 
 #[test]
@@ -81,7 +101,6 @@ fn bench_decode_real_files() {
                 "reference_cpp",
                 Box::leak(format!("cpp_encoded_sphere_speed_{}.drc", s).into_boxed_str()),
             ],
-            iters: 200,
         })
         .chain((0..=10).map(|s| FileCase {
             label: Box::leak(format!("cube   speed {}", s).into_boxed_str()),
@@ -89,7 +108,6 @@ fn bench_decode_real_files() {
                 "reference_cpp",
                 Box::leak(format!("cpp_encoded_cube_speed_{}.drc", s).into_boxed_str()),
             ],
-            iters: 200,
         }))
         .collect();
 
@@ -97,12 +115,10 @@ fn bench_decode_real_files() {
         FileCase {
             label: "bunny (cpp)",
             path: vec!["bunny_cpp.drc"],
-            iters: 50,
         },
         FileCase {
             label: "bunny (cpp standard)",
             path: vec!["bunny_cpp_standard.drc"],
-            iters: 50,
         },
         // testdata/cube_att.drc is a bitstream v1.1 mesh below the current
         // Draco 1.0.0+ compatibility floor. C++ expands its split attribute
@@ -112,12 +128,10 @@ fn bench_decode_real_files() {
         FileCase {
             label: "annulus (edgbrk)",
             path: vec!["annulus_eb.drc"],
-            iters: 200,
         },
         FileCase {
             label: "car",
             path: vec!["car.drc"],
-            iters: 50,
         },
     ];
 
@@ -156,8 +170,7 @@ fn bench_decode_real_files() {
             }
         };
 
-        let rust = bench_rust_decode(&data, case.iters);
-        let cpp = bench_cpp_decode(&data, case.iters);
+        let (rust, cpp) = bench_pair(&data);
 
         match (rust, cpp) {
             (Some((r_us, r_pts, r_faces)), Some((c_us, c_pts, c_faces))) => {
@@ -229,8 +242,7 @@ fn bench_decode_real_files() {
             }
         };
 
-        let rust = bench_rust_decode(&data, case.iters);
-        let cpp = bench_cpp_decode(&data, case.iters);
+        let (rust, cpp) = bench_pair(&data);
 
         match (rust, cpp) {
             (Some((r_us, r_pts, r_faces)), Some((c_us, c_pts, c_faces))) => {

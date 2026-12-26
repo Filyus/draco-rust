@@ -16,11 +16,12 @@ mod common;
 use draco_core::decoder_buffer::DecoderBuffer;
 use draco_core::encoder_buffer::EncoderBuffer;
 use draco_core::encoder_options::EncoderOptions;
+use draco_core::geometry_attribute::GeometryAttributeType;
 use draco_core::mesh::Mesh;
 use draco_core::mesh_decoder::MeshDecoder;
 use draco_core::mesh_encoder::MeshEncoder;
 use draco_cpp_test_bridge::bench;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 /// Draco's own default speed, called out in the output so the numbers a caller
@@ -64,41 +65,51 @@ const MODELS: &[Model] = &[
     },
 ];
 
-fn load_mesh(path: &PathBuf) -> Option<Mesh> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    match ext.as_str() {
-        "obj" => draco_io::obj_reader::ObjReader::open(path)
-            .ok()?
-            .read_mesh()
-            .ok(),
-        "ply" => draco_io::ply_reader::PlyReader::open(path)
-            .ok()?
-            .read_mesh()
-            .ok(),
-        "drc" => {
-            let bytes = std::fs::read(path).ok()?;
-            let mut buffer = DecoderBuffer::new(&bytes);
-            let mut mesh = Mesh::new();
-            MeshDecoder::new().decode(&mut buffer, &mut mesh).ok()?;
-            Some(mesh)
-        }
-        _ => None,
+/// The model as a `.drc` for both sides to decode as setup, so that both
+/// encode the same mesh. A `.drc` is taken as it is. A PLY goes through the
+/// sequential coder with nothing quantized, which keeps its values and the
+/// order of its points and faces.
+fn source_stream(path: &Path) -> Option<Vec<u8>> {
+    if path.extension()? == "drc" {
+        return std::fs::read(path).ok();
     }
+    let mesh = draco_io::ply_reader::PlyReader::open(path)
+        .ok()?
+        .read_mesh()
+        .ok()?;
+    let mut options = EncoderOptions::new();
+    options.set_encoding_method(0);
+    options.set_global_int("encoding_speed", 10);
+    options.set_global_int("decoding_speed", 10);
+    encode_rust(&mesh, &options)
 }
 
-fn options(speed: i32) -> EncoderOptions {
+fn decode_rust(stream: &[u8]) -> Option<Mesh> {
+    let mut mesh = Mesh::new();
+    MeshDecoder::new()
+        .decode(&mut DecoderBuffer::new(stream), &mut mesh)
+        .ok()?;
+    Some(mesh)
+}
+
+/// Quantizes the position attribute, found by name: it is not always
+/// attribute 0 (in `car.drc` that is the normal), and the C++ profiler
+/// quantizes POSITION alone.
+fn options(mesh: &Mesh, speed: i32) -> EncoderOptions {
+    let position = mesh.named_attribute_id(GeometryAttributeType::Position);
+    assert!(position >= 0, "the model has no position attribute");
     let mut options = EncoderOptions::new();
     options.set_global_int("encoding_speed", speed);
     options.set_global_int("decoding_speed", speed);
-    options.set_attribute_int(0, "quantization_bits", QUANTIZATION);
+    options.set_attribute_int(position, "quantization_bits", QUANTIZATION);
     options
 }
 
-fn encode_rust(mesh: &Mesh, speed: i32) -> Option<Vec<u8>> {
+fn encode_rust(mesh: &Mesh, options: &EncoderOptions) -> Option<Vec<u8>> {
     let mut encoder = MeshEncoder::new();
     encoder.set_mesh(mesh.clone());
     let mut buffer = EncoderBuffer::new();
-    encoder.encode(&options(speed), &mut buffer).ok()?;
+    encoder.encode(options, &mut buffer).ok()?;
     Some(buffer.data().to_vec())
 }
 
@@ -125,7 +136,9 @@ fn bench_real_models() {
         for segment in model.path {
             path = path.join(segment);
         }
-        let Some(mesh) = load_mesh(&path) else {
+        let source = source_stream(&path);
+        let Some((source, mesh)) = source.and_then(|s| decode_rust(&s).map(|mesh| (s, mesh)))
+        else {
             println!("{}: unreadable, skipped\n", model.label);
             continue;
         };
@@ -146,37 +159,41 @@ fn bench_real_models() {
         );
 
         for speed in 0..=10 {
-            // Compress once up front at this speed. Both implementations are
-            // byte-identical, so the decoders are handed the same stream.
-            let Some(stream) = encode_rust(&mesh, speed) else {
+            // Compress once up front at this speed. Both decoders are handed
+            // this stream; both encoders start from `source`.
+            let opts = options(&mesh, speed);
+            let Some(stream) = encode_rust(&mesh, &opts) else {
                 println!("{speed:>6}   rust encode failed");
                 continue;
             };
-            if draco_cpp_test_bridge::profile_cpp_reencode_mesh(
-                &stream,
+            let Some(cpp_once) = draco_cpp_test_bridge::profile_cpp_reencode_mesh(
+                &source,
                 speed,
                 speed,
                 QUANTIZATION,
                 1,
-            )
-            .is_none()
-            {
+            ) else {
                 println!("{speed:>6}   cpp encode failed");
                 continue;
-            }
+            };
+            assert_eq!(
+                cpp_once.output_size,
+                stream.len(),
+                "{} at speed {speed}: the two sides did not do the same encode",
+                model.label
+            );
 
             // Each side times the codec call only. The mesh is cloned outside
             // the Rust timed region for the same reason the C++ profiler
             // decodes its input outside its own -- neither is the work being
             // compared -- and the C++ figures are what its profiler reports
             // for itself, so crossing the FFI is not charged to it either.
-            let opts = options(speed);
             let Some(enc) = bench::paired(
                 bench::ROUNDS,
                 bench::MIN_BATCH_US,
                 |k| {
                     draco_cpp_test_bridge::profile_cpp_reencode_mesh(
-                        &stream,
+                        &source,
                         speed,
                         speed,
                         QUANTIZATION,
