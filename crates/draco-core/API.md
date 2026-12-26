@@ -308,23 +308,17 @@ let info = encoder.encode_with_info(&options, &mut buffer)?;
 
 **API Surface:**
 
-Construction and input: `new`, `set_mesh`, and `mesh`.
-
-Encoding and results: `encode`, `encode_with_info`, `encode_to_vec`,
-`num_encoded_faces`, and `corner_table`.
-
-For a one-shot encode, `MeshEncoder::encode_to_vec(mesh, &options)?` takes
-ownership of the mesh and returns the encoded `Vec<u8>` without an extra
-output-buffer copy. Keep the explicit encoder and buffer for reuse, or use
-`encode_with_info` when you need the encode description.
-
-`EncodedMeshInfo` is derived from an encode rather than produced by it -- the
-bitstream does not depend on any of it -- and deriving it costs a sweep of
-every position for its bounds plus a copy of the encoded point order per
-attribute. So the caller decides: `encode` never does that work and
-`encode_with_info` does it exactly once, in the call that asked. There is no
-accessor to retrieve it afterwards; a caller who needs the description asks
-for it when encoding.
+- **Construction and input:** `new`, `set_mesh`, and `mesh`.
+- **Encoding and results:** `encode`, `encode_with_info`, `encode_to_vec`,
+  `num_encoded_faces`, and `corner_table`.
+- **One-shot encoding:** `MeshEncoder::encode_to_vec(mesh, &options)?` takes
+  ownership of the mesh and returns the encoded `Vec<u8>` without copying the
+  output buffer. Keep an explicit encoder and buffer for reuse, or call
+  `encode_with_info` when you need the encode summary.
+- **Why `encode_with_info` is separate:** `EncodedMeshInfo` is derived from a
+  sweep of every position plus a copy of the encoded point order per attribute;
+  the bitstream does not depend on it. `encode` skips that work and
+  `encode_with_info` computes it once (there is no later accessor).
 
 ---
 
@@ -465,16 +459,19 @@ let mut buffer = EncoderBuffer::new();
 encoder.encode(&options, &mut buffer)?;
 ```
 
-**API Surface:** `new`, `set_point_cloud`, `point_cloud`, `encode`,
-`encode_to_vec`, `encoded_point_cloud_info`, `set_scratch_capacity_limit`,
-and `release_spare_storage`.
+**API Surface:**
+
+- **Construction and input:** `new`, `set_point_cloud`, and `point_cloud`.
+- **Encoding and results:** `encode`, `encode_to_vec`, and
+  `encoded_point_cloud_info`.
+- **Scratch retention:** `set_scratch_capacity_limit` and
+  `release_spare_storage`.
 
 Use `PointCloudEncoder::encode_to_vec(pc, &options)?` for one-shot encodes.
 For a stream of clouds, reuse an encoder instead. The packed KD-tree working
 storage for bitstream 2.3 uses one `u32` per scalar attribute component per
-point. Estimate `4 * num_points * total_components` bytes and leave headroom
-for allocated capacity within your memory budget. At 200,000 points, XYZ
-needs about 2.4 MB, while XYZ + intensity + ring needs about 4 MB.
+point (~`4 * num_points * total_components` bytes, plus headroom: ~2.4 MB for
+200,000 XYZ points, ~4 MB for XYZ + intensity + ring).
 
 ```rust
 // Example: repeated clouds of up to 200,000 XYZ points.
@@ -542,19 +539,15 @@ let size = buffer.size();
 
 **API Surface:**
 
-Lifecycle and versioning: `new`, `clear`, `resize`, `set_version`,
-`version_major`, and `version_minor`.
-
-Inspection: `data` and `size`. Ownership transfer: `into_vec(self)` consumes
-the encoder buffer and returns its backing vector without copying. Replace
-`buffer.data().to_vec()` when you no longer need the buffer; use the borrowed
-slice for reusing the same output buffer.
-
-Byte-aligned writes: `encode`, `encode_data`, `encode_u8`, `encode_u16`,
-`encode_u32`, `encode_u64`, `encode_varint`, and `encode_varint_signed_i32`.
-
-Bit-level writes: `start_bit_encoding`, `encode_least_significant_bits32`, and
-`end_bit_encoding`.
+- **Lifecycle and versioning:** `new`, `clear`, `resize`, `set_version`,
+  `version_major`, and `version_minor`.
+- **Inspection and ownership:** `data`, `size`, and `into_vec(self)` (consumes
+  the buffer and returns its backing `Vec<u8>` without copying; use `data()`
+  when reusing the buffer).
+- **Byte-aligned writes:** `encode`, `encode_data`, `encode_u8`, `encode_u16`,
+  `encode_u32`, `encode_u64`, `encode_varint`, and `encode_varint_signed_i32`.
+- **Bit-level writes:** `start_bit_encoding`, `encode_least_significant_bits32`,
+  and `end_bit_encoding`.
 
 ---
 
@@ -806,14 +799,16 @@ matching attributes in portable integer form. The decoded attribute's
 `PointAttribute::attribute_transform_data()` retains the parameters needed for
 a later inverse transform. Repeating an attribute type has no effect.
 
-**API Surface:** `new`, `decode`, `decode_bytes`, `set_skip_attribute_transform`, and
-`set_threads` (with
-`point_cloud_decode`), which caps the threads of a point-cloud stream read
-through the mesh decoder as `PointCloudDecoder::set_threads` does.
-Use `MeshDecoder::new().decode_bytes(data, DecodeLimits::default())?` to
-decode an owned mesh directly from a byte slice with an explicit limit
-policy. The decoder's settings still apply. Keep `decode` for a reused
-output mesh or access to the input cursor.
+**API Surface:**
+
+- **Lifecycle:** `new`, `decode`, and `decode_bytes`.
+- **Configuration:** `set_skip_attribute_transform` and `set_threads` (with
+  `point_cloud_decode`, caps threads for point-cloud streams just like
+  `PointCloudDecoder::set_threads`).
+- **One-shot decoding:** `MeshDecoder::new().decode_bytes(data,
+  DecodeLimits::default())?` returns an owned `Mesh` directly from a byte slice
+  with an explicit limit policy. Use `decode` to reuse an output mesh or
+  inspect the input cursor.
 
 ---
 
@@ -838,14 +833,15 @@ matching attributes in portable integer form. The decoded attribute's
 `PointAttribute::attribute_transform_data()` retains the parameters needed for
 a later inverse transform. Repeating an attribute type has no effect.
 
-**API Surface:** `new`, `decode`, `decode_bytes`, `get_geometry_type`,
-`set_skip_attribute_transform`, and `set_threads`,
-whose default `1` keeps the decode on the calling thread and whose `0` takes
-as many threads as the machine has up to sixteen.
-Use `PointCloudDecoder::new().decode_bytes(data, DecodeLimits::default())?`
-with the `point_cloud_decode` feature to create a point cloud directly,
-retaining explicit decode limits. Use `decode` to reuse output geometry or
-inspect the input cursor.
+**API Surface:**
+
+- **Lifecycle:** `new`, `decode`, `decode_bytes`, and `get_geometry_type`.
+- **Configuration:** `set_skip_attribute_transform` and `set_threads` (default
+  `1` on the calling thread; `0` uses up to 16 threads).
+- **One-shot decoding:** `PointCloudDecoder::new().decode_bytes(data,
+  DecodeLimits::default())?` (with `point_cloud_decode`) creates a `PointCloud`
+  directly with explicit decode limits. Use `decode` to reuse output geometry
+  or inspect the input cursor.
 
 ---
 
