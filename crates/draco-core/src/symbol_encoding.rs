@@ -17,7 +17,7 @@ use crate::rans_symbol_decoder::RAnsSymbolDecoder;
 #[cfg(feature = "encoder")]
 use crate::encoder_buffer::EncoderBuffer;
 #[cfg(feature = "encoder")]
-use crate::rans_symbol_encoder::RAnsSymbolEncoder;
+use crate::rans_symbol_encoder::{is_sparse, RAnsSymbolEncoder};
 
 pub struct SymbolEncodingOptions {
     pub compression_level: i32,
@@ -70,8 +70,8 @@ pub struct SymbolPlan {
     max_value: u32,
     tagged_bits: u64,
     raw_bits: u64,
-    raw_frequencies: Vec<u64>,
-    raw_num_unique: u32,
+    /// Each symbol that occurs, ascending, with how often it does.
+    raw_counts: Vec<(u32, u64)>,
 }
 
 #[cfg(feature = "encoder")]
@@ -106,8 +106,7 @@ pub(crate) fn plan_symbols_with_threads(
             max_value: 0,
             tagged_bits: 0,
             raw_bits: 0,
-            raw_frequencies: Vec::new(),
-            raw_num_unique: 0,
+            raw_counts: Vec::new(),
         };
     }
 
@@ -139,24 +138,18 @@ pub(crate) fn plan_symbols_with_threads(
     // there: its histogram has one entry per value up to `max_value`, which a
     // single 32-bit symbol would make 32 GiB. Pricing it out keeps
     // `estimated_bits` equal to what the coder will actually write.
-    let (raw_bits, raw_frequencies, raw_num_unique) =
-        if bit_length(max_value) > K_MAX_RAW_ENCODING_BIT_LENGTH {
-            (u64::MAX, Vec::new(), 0)
-        } else {
-            compute_raw_scheme_bits_and_frequencies(
-                symbols,
-                max_value,
-                if in_pieces { threads } else { 1 },
-            )
-        };
+    let (raw_bits, raw_counts) = if bit_length(max_value) > K_MAX_RAW_ENCODING_BIT_LENGTH {
+        (u64::MAX, Vec::new())
+    } else {
+        compute_raw_scheme_bits_and_counts(symbols, max_value, if in_pieces { threads } else { 1 })
+    };
 
     SymbolPlan {
         tag_frequencies,
         max_value,
         tagged_bits,
         raw_bits,
-        raw_frequencies,
-        raw_num_unique,
+        raw_counts,
     }
 }
 
@@ -189,11 +182,9 @@ pub fn encode_symbols_with_plan(
         )
     } else {
         target_buffer.encode_u8(1); // RAW
-        encode_raw_symbols_with_frequencies(
+        encode_raw_symbols_with_counts(
             symbols,
-            plan.max_value,
-            &plan.raw_frequencies,
-            plan.raw_num_unique,
+            &plan.raw_counts,
             target_buffer,
             options.compression_level,
         )
@@ -262,14 +253,19 @@ fn count_bit_lengths(symbols: &[u32], num_components: usize) -> ([u64; 33], u32)
     (frequencies, max_value)
 }
 
+/// Each symbol that occurs, ascending, with how often it does.
+///
+/// The symbols are sorted where the alphabet is far wider than they are many,
+/// and counted in a table over the alphabet otherwise.
 #[cfg(feature = "encoder")]
-fn compute_raw_scheme_bits_and_frequencies(
-    symbols: &[u32],
-    max_value: u32,
-    threads: usize,
-) -> (u64, Vec<u64>, u32) {
-    if symbols.is_empty() {
-        return (0, Vec::new(), 0);
+fn count_symbols(symbols: &[u32], max_value: u32, threads: usize) -> Vec<(u32, u64)> {
+    if is_sparse(symbols.len(), max_value as usize + 1) {
+        let mut sorted = symbols.to_vec();
+        sorted.sort_unstable();
+        return sorted
+            .chunk_by(|a, b| a == b)
+            .map(|run| (run[0], run.len() as u64))
+            .collect();
     }
 
     // On threads, one histogram a thread over its share of the symbols, added
@@ -293,25 +289,34 @@ fn compute_raw_scheme_bits_and_frequencies(
         histogram(symbols, max_value)
     };
 
+    (0u32..)
+        .zip(frequencies)
+        .filter(|&(_, count)| count > 0)
+        .collect()
+}
+
+#[cfg(feature = "encoder")]
+fn compute_raw_scheme_bits_and_counts(
+    symbols: &[u32],
+    max_value: u32,
+    threads: usize,
+) -> (u64, Vec<(u32, u64)>) {
+    if symbols.is_empty() {
+        return (0, Vec::new());
+    }
+
+    let counts = count_symbols(symbols, max_value, threads);
     let num_symbols_d = symbols.len() as f64;
     let log2_num_symbols = num_symbols_d.log2();
     let mut total_bits = 0.0f64;
-    let mut num_unique_symbols: u32 = 0;
-    for &freq in &frequencies {
-        if freq > 0 {
-            num_unique_symbols += 1;
-            let f = freq as f64;
-            total_bits += f * (f.log2() - log2_num_symbols);
-        }
+    for &(_, count) in &counts {
+        let f = count as f64;
+        total_bits += f * (f.log2() - log2_num_symbols);
     }
 
     let data_bits = (-total_bits) as i64;
-    let table_bits = approximate_rans_frequency_table_bits(max_value, num_unique_symbols);
-    (
-        (data_bits as u64) + table_bits,
-        frequencies,
-        num_unique_symbols,
-    )
+    let table_bits = approximate_rans_frequency_table_bits(max_value, counts.len() as u32);
+    ((data_bits as u64) + table_bits, counts)
 }
 
 #[cfg(feature = "encoder")]
@@ -422,35 +427,22 @@ pub fn encode_raw_symbols(
 ) -> Status {
     // num_values is known by decoder
 
-    // Count frequencies
-    let frequencies: Vec<u64> = histogram(symbols, max_value);
-
-    let mut num_unique_symbols: u32 = 0;
-    for &f in &frequencies {
-        if f > 0 {
-            num_unique_symbols += 1;
-        }
-    }
-
-    encode_raw_symbols_with_frequencies(
+    encode_raw_symbols_with_counts(
         symbols,
-        max_value,
-        &frequencies,
-        num_unique_symbols,
+        &count_symbols(symbols, max_value, 1),
         target_buffer,
         compression_level,
     )
 }
 
 #[cfg(feature = "encoder")]
-fn encode_raw_symbols_with_frequencies(
+fn encode_raw_symbols_with_counts(
     symbols: &[u32],
-    _max_value: u32,
-    frequencies: &[u64],
-    num_unique_symbols: u32,
+    counts: &[(u32, u64)],
     target_buffer: &mut EncoderBuffer,
     compression_level: i32,
 ) -> Status {
+    let num_unique_symbols = counts.len() as u32;
     let mut unique_symbols_bit_length: u32 = if num_unique_symbols > 0 {
         32 - num_unique_symbols.leading_zeros()
     } else {
@@ -476,15 +468,15 @@ fn encode_raw_symbols_with_frequencies(
         compute_rans_precision_from_unique_symbols_bit_length(unique_symbols_bit_length);
 
     match rans_precision_bits {
-        12 => encode_raw_symbols_internal::<12>(symbols, frequencies, target_buffer),
-        13 => encode_raw_symbols_internal::<13>(symbols, frequencies, target_buffer),
-        14 => encode_raw_symbols_internal::<14>(symbols, frequencies, target_buffer),
-        15 => encode_raw_symbols_internal::<15>(symbols, frequencies, target_buffer),
-        16 => encode_raw_symbols_internal::<16>(symbols, frequencies, target_buffer),
-        17 => encode_raw_symbols_internal::<17>(symbols, frequencies, target_buffer),
-        18 => encode_raw_symbols_internal::<18>(symbols, frequencies, target_buffer),
-        19 => encode_raw_symbols_internal::<19>(symbols, frequencies, target_buffer),
-        20 => encode_raw_symbols_internal::<20>(symbols, frequencies, target_buffer),
+        12 => encode_raw_symbols_internal::<12>(symbols, counts, target_buffer),
+        13 => encode_raw_symbols_internal::<13>(symbols, counts, target_buffer),
+        14 => encode_raw_symbols_internal::<14>(symbols, counts, target_buffer),
+        15 => encode_raw_symbols_internal::<15>(symbols, counts, target_buffer),
+        16 => encode_raw_symbols_internal::<16>(symbols, counts, target_buffer),
+        17 => encode_raw_symbols_internal::<17>(symbols, counts, target_buffer),
+        18 => encode_raw_symbols_internal::<18>(symbols, counts, target_buffer),
+        19 => encode_raw_symbols_internal::<19>(symbols, counts, target_buffer),
+        20 => encode_raw_symbols_internal::<20>(symbols, counts, target_buffer),
         other => Err(DracoError::general(format!(
             "rANS precision {other} bits has no encoder: the table covers 12..=20"
         ))),
@@ -494,11 +486,11 @@ fn encode_raw_symbols_with_frequencies(
 #[cfg(feature = "encoder")]
 fn encode_raw_symbols_internal<const RANS_PRECISION_BITS: u32>(
     symbols: &[u32],
-    frequencies: &[u64],
+    counts: &[(u32, u64)],
     target_buffer: &mut EncoderBuffer,
 ) -> Status {
     let mut encoder = RAnsSymbolEncoder::<RANS_PRECISION_BITS>::new();
-    encoder.create(frequencies, frequencies.len(), target_buffer);
+    encoder.create_from_counts(counts, target_buffer);
     encoder.start_encoding_with_capacity(
         target_buffer,
         symbols.len().saturating_mul(2).saturating_add(4),
@@ -1057,6 +1049,19 @@ fn decode_tagged_symbols(
 mod tests {
     use super::*;
 
+    #[cfg(feature = "encoder")]
+    #[test]
+    fn sorting_counts_symbols_as_a_histogram_does() {
+        let symbols = [7u32, 0, 65_535, 7, 40_000, 7, 0];
+        let max_value = 65_535;
+        assert!(is_sparse(symbols.len(), max_value as usize + 1));
+        let histogram: Vec<(u32, u64)> = (0u32..)
+            .zip(histogram::<u64>(&symbols, max_value))
+            .filter(|&(_, count)| count > 0)
+            .collect();
+        assert_eq!(count_symbols(&symbols, max_value, 1), histogram);
+    }
+
     #[test]
     fn decode_raw_symbols_rejects_short_output() {
         let bytes = [0u8]; // A zero bit length would otherwise fill the sink.
@@ -1444,9 +1449,9 @@ mod roundtrip_tests {
         let symbols = [0u32, 1 << 24, 7];
         let plan = plan_symbols(&symbols, 1);
         assert!(
-            plan.raw_frequencies.is_empty(),
+            plan.raw_counts.is_empty(),
             "planned a {}-entry RAW histogram for a scheme the coder cannot pick",
-            plan.raw_frequencies.len()
+            plan.raw_counts.len()
         );
         assert_eq!(plan.estimated_bits(), plan.tagged_bits);
 

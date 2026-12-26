@@ -17,6 +17,13 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   attribute empty on success. Zero-length, zero-width or invalid requests leave
   it untouched.
 
+### Changed
+
+- **Small meshes at a fine quantization code much faster.** The symbol coder
+  counts, prices, writes and reads its tables by the symbols that occur, not by
+  the whole alphabet, which at 14 to 18 bits is far wider than a mesh of a few
+  hundred faces has values. The encoded bytes are unchanged.
+
 ## [2.7.1](https://github.com/Filyus/draco-rust/compare/draco-core-v2.7.0...draco-core-v2.7.1) - 2026-12-26
 
 ### Fixed

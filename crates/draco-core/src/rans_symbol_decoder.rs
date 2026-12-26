@@ -57,14 +57,19 @@ impl Slots {
 /// one tight loop per run instead of a capacity check and an element-wise
 /// extend per symbol, which is most of the cost on the small streams a glTF
 /// scene is full of, where the table is built for a few hundred symbols.
-fn fill_slots<T: Copy + Default + TryFrom<usize>>(
+///
+/// `used` names the symbols with a nonzero probability, in order. A small mesh
+/// at a fine quantization declares thousands of symbols and uses a few hundred.
+fn fill_slots<T: Copy + Default + TryFrom<u32>>(
     table: &[RAnsSymbol],
+    used: &[u32],
     precision: usize,
 ) -> Vec<T> {
     let mut slots = vec![T::default(); precision];
-    let mut start = 0usize;
-    for (id, sym) in table.iter().enumerate() {
-        let id = T::try_from(id).unwrap_or_default();
+    for &symbol in used {
+        let sym = table[symbol as usize];
+        let id = T::try_from(symbol).unwrap_or_default();
+        let start = sym.cum_prob as usize;
         let end = start + sym.prob as usize;
         // The caller checked that the probabilities sum to `precision`, so
         // every run lies inside the table; `get_mut` keeps a table that broke
@@ -72,7 +77,6 @@ fn fill_slots<T: Copy + Default + TryFrom<usize>>(
         if let Some(run) = slots.get_mut(start..end) {
             run.fill(id);
         }
-        start = end;
     }
     slots
 }
@@ -209,8 +213,16 @@ impl<'a> RAnsSymbolDecoder<'a> {
             return false;
         }
 
-        self.probability_table
-            .resize(num_symbols, RAnsSymbol::default());
+        // Padded to a power of two so `decode_run` can mask instead of check,
+        // and all zeros, so the parse below only writes the symbols that occur.
+        // The padding covers no LUT slot, so reaching an entry of it would
+        // already mean the LUT was built by something other than `fill_slots`.
+        let padded = num_symbols.next_power_of_two();
+        self.probability_table.clear();
+        self.probability_table.resize(padded, RAnsSymbol::default());
+        self.table_mask = (padded - 1) as u32;
+        // Each symbol listed here took at least one input byte.
+        let mut used = Vec::with_capacity(num_symbols.min(buffer.remaining_size()));
 
         // NOTE: C++ only early-returns for num_symbols == 0.
         // For num_symbols == 1, it still reads the probability table byte.
@@ -227,11 +239,8 @@ impl<'a> RAnsSymbolDecoder<'a> {
             if mode == 3 {
                 // Zero frequency offset
                 let offset = (b >> 2) as usize;
-                for j in 0..=offset {
-                    if i + j >= num_symbols {
-                        return false;
-                    }
-                    self.probability_table[i + j].prob = 0;
+                if i + offset >= num_symbols {
+                    return false;
                 }
                 i += offset;
             } else {
@@ -244,14 +253,18 @@ impl<'a> RAnsSymbolDecoder<'a> {
                     };
                     prob |= (extra as u32) << (8 * (b_idx + 1) - 2);
                 }
-                self.probability_table[i].prob = prob;
+                if prob != 0 {
+                    self.probability_table[i].prob = prob;
+                    used.push(i as u32);
+                }
             }
             i += 1;
         }
 
         // Compute cumulative probabilities and LUT
         let mut cum_prob: u32 = 0;
-        for sym in &mut self.probability_table[..num_symbols] {
+        for &symbol in &used {
+            let sym = &mut self.probability_table[symbol as usize];
             sym.cum_prob = cum_prob;
             cum_prob = cum_prob.saturating_add(sym.prob);
             if cum_prob > self.rans_precision {
@@ -263,21 +276,13 @@ impl<'a> RAnsSymbolDecoder<'a> {
         if cum_prob != self.rans_precision {
             return false;
         }
-        let table = &self.probability_table[..num_symbols];
+        let table = &self.probability_table[..];
         let precision = self.rans_precision as usize;
         self.lut = if num_symbols <= 1 << 16 {
-            Slots::Narrow(fill_slots(table, precision))
+            Slots::Narrow(fill_slots(table, &used, precision))
         } else {
-            Slots::Wide(fill_slots(table, precision))
+            Slots::Wide(fill_slots(table, &used, precision))
         };
-
-        // Pad the table to a power of two so `decode_run` can mask instead of
-        // check. The entries added here carry a zero probability and cover no
-        // LUT slot, so reaching one would already mean the LUT was built by
-        // something other than the loop above.
-        let padded = num_symbols.next_power_of_two();
-        self.probability_table.resize(padded, RAnsSymbol::default());
-        self.table_mask = (padded - 1) as u32;
         true
     }
 
@@ -798,6 +803,52 @@ mod tests {
         let mut decoder = RAnsSymbolDecoder::new(12);
 
         assert!(!decoder.create(&mut buffer));
+    }
+
+    /// A table of `num_symbols` at 12 bits of precision, 2.2 syntax.
+    fn create(decoder: &mut RAnsSymbolDecoder<'_>, num_symbols: u8, table: &[u8]) -> bool {
+        let mut bytes = vec![num_symbols];
+        bytes.extend_from_slice(table);
+        let mut buffer = DecoderBuffer::new(&bytes);
+        buffer.set_version(2, 2);
+        decoder.create(&mut buffer)
+    }
+
+    /// Token 3 with a run of `len` symbols that do not occur.
+    fn zero_run(len: u8) -> u8 {
+        (len - 1) << 2 | 3
+    }
+
+    /// Half the precision, 2048: six low bits and token 1, then the rest.
+    const HALF: [u8; 2] = [1, 32];
+
+    #[test]
+    fn a_zero_run_may_reach_the_last_symbol_and_not_past_it() {
+        let table = |run| [HALF[0], HALF[1], HALF[0], HALF[1], zero_run(run)];
+        let mut decoder = RAnsSymbolDecoder::new(12);
+        assert!(create(&mut decoder, 40, &table(38)));
+        assert!(!create(&mut decoder, 40, &table(39)));
+    }
+
+    /// Only the symbols that occur are written, so what a table leaves behind
+    /// must be gone before the next one is read.
+    #[test]
+    fn a_decoder_used_again_keeps_nothing_of_the_last_table() {
+        let mut decoder = RAnsSymbolDecoder::new(12);
+        let first = [HALF[0], HALF[1], HALF[0], HALF[1]];
+        assert!(create(&mut decoder, 2, &first));
+        let second = [zero_run(30), HALF[0], HALF[1], HALF[0], HALF[1]];
+        assert!(create(&mut decoder, 32, &second));
+
+        let probs: Vec<_> = decoder.probability_table.iter().map(|s| s.prob).collect();
+        let mut expected = vec![0; 32];
+        expected[30] = 2048;
+        expected[31] = 2048;
+        assert_eq!(probs, expected);
+        assert_eq!(decoder.lut.get(0), Some(30));
+        assert_eq!(decoder.lut.get(2047), Some(30));
+        assert_eq!(decoder.lut.get(2048), Some(31));
+        assert_eq!(decoder.lut.get(4095), Some(31));
     }
 
     #[test]

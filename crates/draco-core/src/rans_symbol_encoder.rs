@@ -11,12 +11,28 @@ use crate::rans_symbol_coding::RAnsSymbol;
 
 pub struct RAnsSymbolEncoder<const RANS_PRECISION_BITS: u32> {
     pub ans: AnsCoder,
-    probability_table: Vec<RAnsSymbol>,
     /// What writing each symbol does to the state, with the division by its
-    /// probability turned into a multiplication. Built from the table by
-    /// `create`.
+    /// probability turned into a multiplication. Built by `create`: one entry
+    /// per symbol of the alphabet, or one per entry of `step_ids`.
     steps: Vec<EncodeStep>,
-    num_symbols: usize,
+    /// The symbols `steps` covers, ascending, when the alphabet is
+    /// [sparse](is_sparse). Empty when `steps` is indexed by symbol.
+    step_ids: Vec<u32>,
+}
+
+/// Whether an alphabet of `alphabet` symbols is so much wider than the
+/// `num_values` values coded in it that a table over the whole of it costs
+/// more than searching the symbols that occur. A small mesh at a fine
+/// quantization is such a case: a few hundred values, 2^16 possible symbols.
+pub(crate) fn is_sparse(num_values: usize, alphabet: usize) -> bool {
+    alphabet / 16 > num_values
+}
+
+/// Symbol `id`, which occurs in the input, and its share of the precision.
+#[derive(Clone, Copy)]
+struct UsedSymbol {
+    id: u32,
+    prob: u32,
 }
 
 /// One symbol's write, `state -> (state / prob) * precision + state % prob +
@@ -68,9 +84,8 @@ impl<const RANS_PRECISION_BITS: u32> RAnsSymbolEncoder<RANS_PRECISION_BITS> {
     pub fn new() -> Self {
         Self {
             ans: AnsCoder::new(),
-            probability_table: Vec::new(),
             steps: Vec::new(),
-            num_symbols: 0,
+            step_ids: Vec::new(),
         }
     }
 
@@ -80,135 +95,96 @@ impl<const RANS_PRECISION_BITS: u32> RAnsSymbolEncoder<RANS_PRECISION_BITS> {
         num_symbols: usize,
         buffer: &mut EncoderBuffer,
     ) -> bool {
-        // Compute the total of the input frequencies.
-        let mut total_freq: u64 = 0;
-        let mut max_valid_symbol = 0;
-        for (i, &freq) in frequencies.iter().enumerate().take(num_symbols) {
-            total_freq += freq;
-            if freq > 0 {
-                max_valid_symbol = i;
-            }
-        }
+        let counts: Vec<(u32, u64)> = (0u32..)
+            .zip(&frequencies[..num_symbols.min(frequencies.len())])
+            .filter(|&(_, &count)| count > 0)
+            .map(|(id, &count)| (id, count))
+            .collect();
+        self.create_from_counts(&counts, buffer)
+    }
 
-        let num_symbols = max_valid_symbol + 1;
-        self.num_symbols = num_symbols;
-        self.probability_table
-            .resize(num_symbols, RAnsSymbol::default());
-        #[cfg(feature = "debug_logs")]
-        let debug_cmp = crate::debug_env_enabled("DRACO_DEBUG_CMP");
-        #[cfg(not(feature = "debug_logs"))]
-        let debug_cmp = false;
-
-        if debug_cmp {
-            debug_log!(
-                "RUST RANS create: num_symbols={} total_freq={}",
-                num_symbols,
-                total_freq
-            );
-            debug_log!(
-                "RUST RANS frequencies: {:?}",
-                &frequencies[..num_symbols.min(frequencies.len())]
-            );
-        }
-
-        if total_freq == 0 {
+    /// [`Self::create`] from the symbols that occur, ascending, each with how
+    /// often it does. The cost follows their number, not the alphabet's size.
+    pub(crate) fn create_from_counts(
+        &mut self,
+        counts: &[(u32, u64)],
+        buffer: &mut EncoderBuffer,
+    ) -> bool {
+        let Some(&(last_id, _)) = counts.last() else {
             return false;
-        }
+        };
+        let total_freq: u64 = counts.iter().map(|&(_, count)| count).sum();
+        let num_symbols = last_id as usize + 1;
 
         let total_freq_d = total_freq as f64;
         let rans_precision_d = Self::RANS_PRECISION as f64;
 
         let mut total_rans_prob: u32 = 0;
-        for i in 0..num_symbols {
-            let freq = frequencies[i];
-            let prob = freq as f64 / total_freq_d;
-            let mut rans_prob = (prob * rans_precision_d + 0.5) as u32;
-            if rans_prob == 0 && freq > 0 {
-                rans_prob = 1;
-            }
-            self.probability_table[i].prob = rans_prob;
-            total_rans_prob += rans_prob;
-        }
+        let mut table: Vec<UsedSymbol> = counts
+            .iter()
+            .map(|&(id, count)| {
+                let share = count as f64 / total_freq_d;
+                let prob = ((share * rans_precision_d + 0.5) as u32).max(1);
+                total_rans_prob += prob;
+                UsedSymbol { id, prob }
+            })
+            .collect();
 
-        if debug_cmp {
+        #[cfg(feature = "debug_logs")]
+        if crate::debug_env_enabled("DRACO_DEBUG_CMP") {
+            debug_log!(
+                "RUST RANS create: num_symbols={} total_freq={} precision={}",
+                num_symbols,
+                total_freq,
+                Self::RANS_PRECISION
+            );
+            debug_log!("RUST RANS counts: {:?}", counts);
             debug_log!(
                 "RUST RANS initial probs (before norm): {:?}",
-                self.probability_table
-                    .iter()
-                    .map(|s| s.prob)
-                    .collect::<Vec<_>>()
-            );
-            debug_log!(
-                "RUST RANS total_rans_prob: {} vs precision: {}",
-                total_rans_prob,
-                Self::RANS_PRECISION
+                table.iter().map(|s| (s.id, s.prob)).collect::<Vec<_>>()
             );
         }
 
         if total_rans_prob < Self::RANS_PRECISION {
-            let mut largest_probability = 0;
-            for i in 1..num_symbols {
-                if self.probability_table[i].prob
-                    >= self.probability_table[largest_probability].prob
-                {
-                    largest_probability = i;
-                }
+            // The last of the most probable, as upstream's stable sort leaves it.
+            if let Some(largest) = table.iter_mut().max_by_key(|sym| sym.prob) {
+                largest.prob += Self::RANS_PRECISION - total_rans_prob;
             }
-
-            if debug_cmp {
-                debug_log!(
-                    "RUST RANS largest_probability: {} prob={}",
-                    largest_probability,
-                    self.probability_table[largest_probability].prob
-                );
-                debug_log!("RUST RANS total_rans_prob before fix: {}", total_rans_prob);
-            }
-
-            self.probability_table[largest_probability].prob +=
-                Self::RANS_PRECISION - total_rans_prob;
         } else if total_rans_prob > Self::RANS_PRECISION {
-            let mut sorted_probabilities: Vec<usize> = (0..num_symbols).collect();
-            // Use stable sort to match C++ std::stable_sort behavior
-            // Rust Vec::sort_by is documented to be stable
-            sorted_probabilities.sort_by(|&a, &b| {
-                self.probability_table[a]
-                    .prob
-                    .cmp(&self.probability_table[b].prob)
-            });
-
-            if debug_cmp {
-                debug_log!("RUST RANS sorted_probabilities: {:?}", sorted_probabilities);
-                debug_log!("RUST RANS total_rans_prob before fix: {}", total_rans_prob);
-            }
+            let mut sorted: Vec<usize> = (0..table.len()).collect();
+            // Stable, to match C++ std::stable_sort.
+            sorted.sort_by_key(|&index| table[index].prob);
+            // Upstream sorts the whole alphabet and never adjusts the first
+            // entry: a symbol that does not occur, if there is one.
+            let first = usize::from(table.len() == num_symbols);
 
             let mut error = total_rans_prob as i32 - Self::RANS_PRECISION as i32;
             while error > 0 {
                 let act_total_prob_d = total_rans_prob as f64;
                 let act_rel_error_d = rans_precision_d / act_total_prob_d;
 
-                for j in (1..num_symbols).rev() {
-                    let symbol_id = sorted_probabilities[j];
-                    if self.probability_table[symbol_id].prob <= 1 {
-                        if j == num_symbols - 1 {
+                for j in (first..table.len()).rev() {
+                    let prob = &mut table[sorted[j]].prob;
+                    if *prob <= 1 {
+                        if j == table.len() - 1 {
                             return false;
                         }
                         break;
                     }
 
-                    let new_prob = (act_rel_error_d * self.probability_table[symbol_id].prob as f64)
-                        .floor() as i32;
-                    let mut fix = self.probability_table[symbol_id].prob as i32 - new_prob;
+                    let new_prob = (act_rel_error_d * f64::from(*prob)).floor() as i32;
+                    let mut fix = *prob as i32 - new_prob;
                     if fix == 0 {
                         fix = 1;
                     }
-                    if fix >= self.probability_table[symbol_id].prob as i32 {
-                        fix = self.probability_table[symbol_id].prob as i32 - 1;
+                    if fix >= *prob as i32 {
+                        fix = *prob as i32 - 1;
                     }
                     if fix > error {
                         fix = error;
                     }
 
-                    self.probability_table[symbol_id].prob -= fix as u32;
+                    *prob -= fix as u32;
                     total_rans_prob -= fix as u32;
                     error -= fix;
                     if total_rans_prob == Self::RANS_PRECISION {
@@ -218,50 +194,39 @@ impl<const RANS_PRECISION_BITS: u32> RAnsSymbolEncoder<RANS_PRECISION_BITS> {
             }
         }
 
-        let mut total_prob = 0;
-        for i in 0..num_symbols {
-            self.probability_table[i].cum_prob = total_prob;
-            total_prob += self.probability_table[i].prob;
-        }
-
-        if debug_cmp {
-            debug_log!(
-                "RUST RANS probability_table (probs): {:?}",
-                self.probability_table
-                    .iter()
-                    .map(|s| s.prob)
-                    .collect::<Vec<_>>()
-            );
-            debug_log!(
-                "RUST RANS probability_table (cums): {:?}",
-                self.probability_table
-                    .iter()
-                    .map(|s| s.cum_prob)
-                    .collect::<Vec<_>>()
-            );
-        }
-
-        if total_prob != Self::RANS_PRECISION {
+        if table.iter().map(|sym| sym.prob).sum::<u32>() != Self::RANS_PRECISION {
             return false;
         }
 
         let bound_per_prob = (Self::L_RANS_BASE / Self::RANS_PRECISION) * crate::ans::ANS_IO_BASE;
-        self.steps = self
-            .probability_table
-            .iter()
-            .map(|&sym| EncodeStep::new(sym, Self::RANS_PRECISION, bound_per_prob * sym.prob))
-            .collect();
+        let mut cum_prob = 0;
+        let steps = table.iter().map(|&UsedSymbol { id, prob }| {
+            let sym = RAnsSymbol { prob, cum_prob };
+            cum_prob += prob;
+            let step = EncodeStep::new(sym, Self::RANS_PRECISION, bound_per_prob * prob);
+            (id, step)
+        });
+        self.steps.clear();
+        self.step_ids.clear();
+        if is_sparse(total_freq as usize, num_symbols) {
+            (self.step_ids, self.steps) = steps.unzip();
+        } else {
+            self.steps.resize(num_symbols, EncodeStep::default());
+            for (id, step) in steps {
+                self.steps[id as usize] = step;
+            }
+        }
 
-        self.encode_table(buffer)
+        Self::encode_table(&table, num_symbols, buffer)
     }
 
-    fn encode_table(&self, buffer: &mut EncoderBuffer) -> bool {
+    fn encode_table(table: &[UsedSymbol], num_symbols: usize, buffer: &mut EncoderBuffer) -> bool {
         // C++ v1.x writes num_symbols as u32; v2.0+ uses varint.
         let bitstream_version = buffer.bitstream_version();
         if bitstream_version < 0x0200 {
-            buffer.encode_u32(self.num_symbols as u32);
+            buffer.encode_u32(num_symbols as u32);
         } else {
-            buffer.encode_varint(self.num_symbols as u64);
+            buffer.encode_varint(num_symbols as u64);
         }
 
         // A run of zero-probability symbols is written as one byte carrying the
@@ -277,41 +242,35 @@ impl<const RANS_PRECISION_BITS: u32> RAnsSymbolEncoder<RANS_PRECISION_BITS> {
         // breaks, and the reverse direction is exactly what writing 1.1 is.
         let pre_zero_run_table = bitstream_version != 0 && bitstream_version < 0x0102;
 
-        let mut i = 0;
-        while i < self.num_symbols {
-            let prob = self.probability_table[i].prob;
-            let mut num_extra_bytes = 0;
-            if prob >= (1 << 6) {
-                num_extra_bytes += 1;
-                if prob >= (1 << 14) {
-                    num_extra_bytes += 1;
-                    if prob >= (1 << 22) {
-                        return false;
-                    }
-                }
+        // A run byte is token 3 in the low two bits and, above them, one less
+        // than the length of the run.
+        const LONGEST_RUN: u32 = 1 << 6;
+        let mut next_id = 0;
+        for &UsedSymbol { id, prob } in table {
+            let mut gap = id - next_id;
+            next_id = id + 1;
+            while gap > 0 {
+                let run = if pre_zero_run_table {
+                    buffer.encode_u8(0);
+                    1
+                } else {
+                    let run = gap.min(LONGEST_RUN);
+                    buffer.encode_u8(((run - 1) as u8) << 2 | 3);
+                    run
+                };
+                gap -= run;
             }
 
-            if prob == 0 && !pre_zero_run_table {
-                let mut offset = 0;
-                while offset < (1 << 6) - 1 {
-                    if i + offset + 1 >= self.num_symbols {
-                        break;
-                    }
-                    let next_prob = self.probability_table[i + offset + 1].prob;
-                    if next_prob > 0 {
-                        break;
-                    }
-                    offset += 1;
-                }
-                buffer.encode_u8(((offset as u8) << 2) | 3);
-                i += offset;
-            } else {
-                buffer.encode_u8(((prob as u8) << 2) | (num_extra_bytes & 3));
-                for b in 0..num_extra_bytes {
-                    buffer.encode_u8((prob >> (8 * (b + 1) - 2)) as u8);
-                }
+            let num_extra_bytes = match prob {
+                0..=0x3F => 0,
+                0x40..=0x3FFF => 1,
+                0x4000..=0x3F_FFFF => 2,
+                _ => return false,
+            };
+            buffer.encode_u8(((prob as u8) << 2) | num_extra_bytes);
+            for b in 0..num_extra_bytes {
+                buffer.encode_u8((prob >> (8 * (b + 1) - 2)) as u8);
             }
-            i += 1;
         }
         true
     }
@@ -331,8 +290,14 @@ impl<const RANS_PRECISION_BITS: u32> RAnsSymbolEncoder<RANS_PRECISION_BITS> {
     }
 
     pub fn encode_symbol(&mut self, symbol: u32) {
-        let step = self.steps[symbol as usize];
-        self.rans_write(step);
+        let index = if self.step_ids.is_empty() {
+            symbol as usize
+        } else {
+            self.step_ids
+                .binary_search(&symbol)
+                .expect("a symbol the table was built from")
+        };
+        self.rans_write(self.steps[index]);
     }
 
     pub fn end_encoding(&mut self, buffer: &mut EncoderBuffer) {
@@ -456,5 +421,33 @@ mod tests {
             carries_zero_run_token(&table_bytes(1, 2)),
             "1.2 is expected to use the run token, or this test proves nothing"
         );
+    }
+
+    /// The sparse form of the steps is a different way to look a symbol up, not
+    /// a different coder. Counts scaled by a constant give the same
+    /// probabilities, and enough values to take the dense form.
+    #[test]
+    fn a_sparse_alphabet_codes_as_a_dense_one() {
+        let counts = [(3u32, 5u64), (4, 1), (900, 7), (40_000, 2), (65_535, 1)];
+        let encode = |scale: u64| {
+            let scaled = counts.map(|(id, count)| (id, count * scale));
+            let mut buffer = EncoderBuffer::new();
+            buffer.set_version(2, 2);
+            let mut encoder = RAnsSymbolEncoder::<12>::new();
+            assert!(encoder.create_from_counts(&scaled, &mut buffer));
+            encoder.start_encoding(&mut buffer);
+            for (id, count) in counts {
+                for _ in 0..count {
+                    encoder.encode_symbol(id);
+                }
+            }
+            encoder.end_encoding(&mut buffer);
+            (encoder.step_ids.is_empty(), buffer.data().to_vec())
+        };
+        let (dense, sparse_bytes) = encode(1);
+        assert!(!dense, "16 values over 2^16 symbols are sparse");
+        let (dense, dense_bytes) = encode(1000);
+        assert!(dense, "16000 values over 2^16 symbols are not");
+        assert_eq!(sparse_bytes, dense_bytes);
     }
 }
