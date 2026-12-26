@@ -20,6 +20,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/fuzz.yml"
+      - ".github/scripts/plan-fuzz.py"
       - "crates/**"
       - "fuzz/**"
       - "testdata/**"
@@ -27,6 +28,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/fuzz.yml"
+      - ".github/scripts/plan-fuzz.py"
       - "crates/**"
       - "fuzz/**"
       - "testdata/**"
@@ -114,131 +116,45 @@ jobs:
   # close to free, and it lets a budget be raised for one target without
   # lengthening anything else. It also stops a crash in one target from eating
   # into another's budget on a rerun.
+  # Select only the groups affected by the push/PR diff, or skip entirely for
+  # verified metadata-only commits (such as release version bumps). Soaks,
+  # force-pushes, shared/core changes, and any ancestor without a green Fuzz run
+  # fall back to all 10 groups. See .github/scripts/plan-fuzz.py.
+  plan:
+    name: plan fuzz matrix
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+      reason: ${{ steps.plan.outputs.reason }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Plan fuzz groups
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          BRANCH_NAME: ${{ github.ref_name }}
+        run: python3 .github/scripts/plan-fuzz.py
+
   fuzz:
     name: ${{ matrix.name }}
+    needs: plan
+    if: ${{ needs.plan.outputs.count != '0' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - group: decode
-            name: draco decode
-            targets: decode_drc
-            soak_seconds: 1800
-          - group: encode
-            name: draco encode
-            targets: encode_drc
-            soak_seconds: 3600
-            # Coverage over the corpus showed the valence traversal at 0%.
-            # `select_edgebreaker_traversal` leaves the standard walk only at
-            # 1,000 faces, a face costs three `u16` in this target's grammar,
-            # and libFuzzer's default `-max_len` of 4,096 leaves room for 680:
-            # the threshold was unreachable by construction. 16,384 covers the
-            # grammar's own 2,048-face ceiling, and `-len_control=0` stops
-            # libFuzzer from spending the run growing into it a few bytes at a
-            # time.
-            #
-            # Length alone does not get there -- measured, the valence files
-            # stayed at 0% after a run with these flags and a fresh corpus.
-            # Random index triples do not form a connected mesh that large, so
-            # the traversal is reached from the seed corpus rather than found:
-            # `valence_traversal_grid_mesh.bin` is a 24x24 grid, 1,058 faces,
-            # and it alone covers 93% of the valence encoder. The flags then
-            # decide what can be built on top of it: with no `-max_len`
-            # libFuzzer takes the limit from the largest seed, which pins the
-            # run at the grid's own 6,641 bytes and no larger mesh than the one
-            # it was handed.
-            extra_libfuzzer_args: "-max_len=16384 -len_control=0"
-          - group: mesh_text
-            name: OBJ/PLY/STL readers
-            targets: mesh_text_readers
-            # `dict` names a libFuzzer dictionary under fuzz/dict/. The text
-            # and JSON parsers here dispatch on whole keywords, and a
-            # byte-flipping mutator reaches a keyword one correct byte at a
-            # time; the dictionary hands it the token whole, so the run is
-            # spent past the keyword rather than on spelling it. The bitstream
-            # targets have none: their grammar is arithmetic on bytes, and
-            # there is no token to hand over.
-            #
-            # Measured on 2026-09-02 from a freshly seeded corpus, sixty
-            # seconds, two libFuzzer seeds each, with and without the
-            # dictionary (edges, then features): the FBX reader +127 and
-            # +215 edges; these readers +108 and +5; KTX2 +10 and +63; glTF
-            # -21 and -137 edges but +171 and +221 features. A minute under
-            # ASan is under two thousand executions for glTF and KTX2, so
-            # only the FBX and text-reader gains are outside the noise, and
-            # whether the glTF dictionary earns its place is a question for
-            # the soaks that follow, not for that measurement.
-            dict: mesh_text
-            soak_seconds: 1800
-          - group: mesh_text_round
-            name: OBJ/PLY/STL round trip
-            targets: mesh_text_roundtrip
-            # The writers, which nothing fuzzed: their features were not even
-            # enabled in the fuzz build. It found a corrupt PLY on its first
-            # replay of the readers' own corpus -- a colour attribute with one
-            # component declared three channels in the header and wrote one
-            # byte -- so it starts at the parser budget rather than below it.
-            dict: mesh_text
-            soak_seconds: 1800
-          - group: fbx_read
-            name: FBX reader
-            targets: fbx_read_scene
-            dict: fbx
-            soak_seconds: 1800
-          - group: fbx_round
-            name: FBX round trip
-            targets: fbx_roundtrip
-            dict: fbx
-            soak_seconds: 1800
-          - group: gltf_compress
-            name: glTF compression
-            targets: compress_gltf
-            # It was given two hours while it still climbed: +159 edges on
-            # 2026-08-28 and +143 on 2026-08-29, where every other parser here
-            # moved by single digits. Four two-hour soaks on 2026-09-24 and -25
-            # moved it by +4, +4 and +10, so it has plateaued with the rest.
-            # It keeps one hour rather than the parser budget because it is
-            # the slowest per second -- 8 executions against the FBX reader's
-            # 3,000 in the soak of 2026-10-01. Each input is compressed twice
-            # and every result read back, and libFuzzer replays the whole
-            # corpus before it mutates anything: 1,547 s of that hour. Half an
-            # hour would be almost all replay.
-            #
-            # Most of that replay went on the inputs below 100 KB, not the big
-            # ones -- the first 2,048 inputs by size took 27.5 minutes, the last
-            # 977 two and a half -- because a family of mutated fixtures holds
-            # fifty primitives each and every one was compressed twice. The
-            # target now takes the first eight a pass, about 70% less
-            # compression over the corpus; the hour stands until a soak says
-            # what the replay costs now.
-            dict: gltf
-            soak_seconds: 3600
-          - group: gltf_import
-            name: glTF import
-            targets: draco_gltf_import
-            dict: gltf
-            soak_seconds: 1800
-          - group: meshopt_decode
-            name: Meshopt buffer views
-            targets: meshopt_decode
-            extra_libfuzzer_args: "-max_len=16388"
-            soak_seconds: 1800
-          - group: ktx2
-            name: KTX2 transcode
-            targets: ktx2_transcode
-            # The one target this workflow did not run: it was wired into
-            # ClusterFuzzLite only, and that layer is manual and has never
-            # been dispatched, so no campaign had ever accumulated over the
-            # KTX2 reader.
-            #
-            # One hour, unlike the other readers, because it is the one target
-            # still climbing: four soaks on 2026-09-24 and -25 ended at 7,846,
-            # 8,309, 8,547 and 8,647 edges. The transcoder speed-ups of that day
-            # took it from 12 executions a second to about 400, so the time is
-            # now spent on attempts rather than on one slow block.
-            dict: ktx2
-            soak_seconds: 3600
+        include: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
