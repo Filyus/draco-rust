@@ -24,6 +24,13 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the whole alphabet, which at 14 to 18 bits is far wider than a mesh of a few
   hundred faces has values. The encoded bytes are unchanged.
 
+### Fixed
+
+- Texture coordinates beside positions quantized to 21 bits, at speeds 0 to 3,
+  are coded as C++ Draco 1.5.9 codes them. The portable predictor was still
+  used at 21 bits, where upstream stops at 20, so the bytes differed. Streams
+  written before decode as they did.
+
 ## [2.7.1](https://github.com/Filyus/draco-rust/compare/draco-core-v2.7.0...draco-core-v2.7.1) - 2026-12-26
 
 ### Fixed
