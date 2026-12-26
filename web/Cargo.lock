@@ -408,8 +408,6 @@ name = "obj-wasm"
 version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
- "draco-core",
- "draco-io",
  "js-sys",
  "wasm-bindgen",
  "wasm-bridge",
