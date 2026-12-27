@@ -251,6 +251,14 @@ impl ShannonEntropyTracker {
     }
 }
 
+/// The bits that coding `symbols` at their entropy takes.
+///
+/// # Panics
+///
+/// If a symbol is larger than `max_value`, for which it allocates a table.
+#[deprecated(
+    note = "unused by this crate and to be removed in 3.0; `ShannonEntropyTracker` keeps the entropy of a stream"
+)]
 pub fn compute_shannon_entropy(
     symbols: &[u32],
     max_value: usize,

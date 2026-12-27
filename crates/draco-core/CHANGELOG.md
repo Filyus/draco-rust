@@ -25,6 +25,12 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   hundred faces has values. Speed-10 encodes of up to 12,000 faces at 16 to 18
   bits take less time too. The encoded bytes are unchanged.
 
+### Deprecated
+
+- `shannon_entropy::compute_shannon_entropy`, to be removed in 3.0. Nothing in
+  the crate calls it, and it panics on a symbol above the `max_value` it is
+  given. `ShannonEntropyTracker` keeps the entropy of a stream.
+
 ### Fixed
 
 - EdgeBreaker streams at speeds 0 to 5 carry the attributes in the order C++
