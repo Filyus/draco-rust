@@ -17,6 +17,14 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   attribute empty on success. Zero-length, zero-width or invalid requests leave
   it untouched.
 
+### Changed
+
+- **Small meshes at a fine quantization code much faster.** The symbol coder
+  counts, prices, writes and reads its tables by the symbols that occur, not by
+  the whole alphabet, which at 14 to 18 bits is far wider than a mesh of a few
+  hundred faces has values. Speed-10 encodes of up to 12,000 faces at 16 to 18
+  bits take less time too. The encoded bytes are unchanged.
+
 ### Fixed
 
 - EdgeBreaker streams at speeds 0 to 5 carry the attributes in the order C++
@@ -29,6 +37,11 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   are coded as C++ Draco 1.5.9 codes them. The portable predictor was still
   used at 21 bits, where upstream stops at 20, so the bytes differed. Streams
   written before decode as they did.
+- On 32-bit targets, wasm32 among them, a crafted stream of 64 MiB or more that
+  declares nearly 2^32 symbols is refused. It used to panic.
+- A malformed symbol table no longer takes memory in proportion to the input or
+  to the alphabet it declares. 32 MiB of it could take 16 GiB before it was
+  refused.
 
 ## [2.7.1](https://github.com/Filyus/draco-rust/compare/draco-core-v2.7.0...draco-core-v2.7.1) - 2026-12-26
 
