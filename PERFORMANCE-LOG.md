@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-169 rounds: 118 landed, 23 diagnostic, 15 null, 8 retracted, 5 rejected.
+170 rounds: 119 landed, 23 diagnostic, 15 null, 8 retracted, 5 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -210,6 +210,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Symbol Tables Over The Symbols That Occur](#symbol-tables-over-the-symbols-that-occur) | landed | 8 faces at 16 bits encode `0.36-0.40x -> 6.7-12x`, 244-face sphere decode `0.77-0.83x -> 2.3-3.1x`, same bytes |
 | [What The Symbol Table Thresholds Rest On](#what-the-symbol-table-thresholds-rest-on) | landed | speed-10 encode at 16-18 bits, 722 to 12,082 faces: `0.75-0.87` of the time a binary search takes, in the cells that gain most, same bytes |
 | [What The C++ Compiler Does To Speed 10](#what-the-c-compiler-does-to-speed-10) | diagnostic | synthetic encode `3.10x` with MSVC, `1.67x` with gcc on the same laptop |
+| [Decode On Linux ARM](#decode-on-linux-arm) | landed | Neoverse-N2 against gcc 13, speed 5 `0.89x -> 0.99x`, speed 8 `0.95x -> 0.99x`; faster on x64 too, same output |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -9283,3 +9284,64 @@ The MSVC build is Draco's ordinary CMake Release, without debug iterators, so
 the published figures are right for Windows and say so now.
 
 Verdict: **diagnostic**.
+
+## Decode On Linux ARM
+
+2026-12-27. The first runs on GitHub's ARM machines read
+decode at speeds 5 to 7 at `0.84-0.99x` of C++ built with gcc 13 and
+`0.89-1.00x` with clang 18, on Neoverse-N2, and `0.85-1.02x` with gcc on
+Neoverse-V3. On x64 the same speeds were level or ahead.
+
+**Method.** All arms in one job on one machine, the builds rotated over five
+rounds, C++ in the same process. Seven meshes: the first grid, fan, ribbon and
+torus of the seeded sweep, a nearly flat grid, one with random heights, and one
+whose heights take only the two ends of the range. Figures are geometric means
+of C++ time over Rust time. A copy of one build stayed within 0.2% of it on ARM
+and 1% on x64.
+
+`perf` on the grid put the difference in two places: the parallelogram
+predictor, 150 us against 115, and the connectivity decode, 200 us against 130.
+
+| Change | Speed 5, N2, gcc | Speed 8, N2, gcc |
+| --- | ---: | ---: |
+| before | `0.889` | `0.952` |
+| three components in registers, clamp and wrap out of line | `0.957` | `0.948` |
+| the new face's own corners not checked | `0.978` | `0.972` |
+| index comparisons without a saturated bound | `0.992` | `0.988` |
+
+Before and after the first two changes, C++ with gcc unless noted:
+
+| Processor | Speed 0 | 2 | 4 | 5 | 8 | 10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Neoverse-N2 | `1.02 -> 1.05` | `1.03 -> 1.13` | `0.99 -> 1.09` | `0.89 -> 0.98` | `0.95 -> 0.97` | `1.54 -> 1.54` |
+| Neoverse-N2, clang | `1.09 -> 1.11` | `1.11 -> 1.22` | `1.06 -> 1.16` | `0.95 -> 1.05` | `1.02 -> 1.04` | `1.74 -> 1.74` |
+| Xeon 8573C | `1.26 -> 1.30` | `1.33 -> 1.45` | `1.32 -> 1.44` | `1.34 -> 1.43` | `1.45 -> 1.49` | `3.10 -> 3.05` |
+| Xeon 6975P-C, clang | `1.14 -> 1.19` | `1.24 -> 1.38` | `1.23 -> 1.37` | `1.04 -> 1.11` | `1.07 -> 1.11` | `1.96 -> 1.95` |
+
+Speed 10 runs none of the changed code; its spread is what moves there.
+
+**The predictor.** A prediction usually reads the entry restored just before
+it, so the values form one dependent chain. With the component count known only
+at run time, each prediction went through a buffer, and the clamp and the wrap
+stood on the chain as selects. Three components now stay in registers, and the
+clamp and the wrap are a predicted branch away. The branch is not free where it
+is taken often: on random heights at speed 5 the predictor with the buffer gone
+and the selects kept was 1% faster than with the branch.
+
+**The connectivity.** C, L and R tested both sides of each pair of corners for
+range and for being free, and C did it twice. The new face's corners were
+filled a few lines earlier. The instructions saved show on every processor
+tried: `1.13 -> 1.18` at speed 5 on an EPYC 9V74.
+
+**What did not hold.** A plain loop for the rANS refill instead of the
+branchless one: `0.889 -> 0.897` at speed 5, faster on random heights and
+slower on the torus and the grid, so it stays branchless. The index check was
+suspected of not vectorising on aarch64; it does, but with the mask above.
+
+What is left against C++ built with gcc on N2: random heights `0.91x` at speed 5
+and `0.95x` at speed 8, the fan `0.92x` and `0.95x`, the other grids and the
+torus at speed 8 `0.96-1.00x`. gcc's build of C++ is itself up to 10% faster
+there than clang's; part of that is inlining the per-vertex observer of the
+traversal.
+
+Verdict: **landed**.

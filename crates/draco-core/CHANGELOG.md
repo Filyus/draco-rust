@@ -24,6 +24,8 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the whole alphabet, which at 14 to 18 bits is far wider than a mesh of a few
   hundred faces has values. Speed-10 encodes of up to 12,000 faces at 16 to 18
   bits take less time too. The encoded bytes are unchanged.
+- **EdgeBreaker meshes decode faster at speeds 0 to 9**, most at speeds 2 to 7:
+  about 10% less time on Linux ARM and 5 to 10% on x64. The output is unchanged.
 
 ### Deprecated
 
