@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-165 rounds: 115 landed, 22 diagnostic, 15 null, 8 retracted, 5 rejected.
+168 rounds: 118 landed, 22 diagnostic, 15 null, 8 retracted, 5 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -206,6 +206,9 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [glTF Batch Compression Allocations](#gltf-batch-compression-allocations) | diagnostic | 32 shared triangles, one rollback clone and one DracoOnly compaction |
 | [glTF Batch Peak Memory](#gltf-batch-peak-memory) | diagnostic | Peak and cumulative allocations across 34 scene and mode pairs |
 | [The Grid Decode Harness, Alternated Too](#the-grid-decode-harness-alternated-too) | landed | 722-face grid at speed 0 `0.96-1.05x -> 1.21-1.30x`, harness only |
+| [Real Models From One Source Stream](#real-models-from-one-source-stream) | landed | car encode at speed 1 `3.88x -> 1.90x`, bunny (drc) at speed 4 `1.54x -> 2.09x`, harness only |
+| [Symbol Tables Over The Symbols That Occur](#symbol-tables-over-the-symbols-that-occur) | landed | 8 faces at 16 bits encode `0.36-0.40x -> 6.7-12x`, 244-face sphere decode `0.77-0.83x -> 2.3-3.1x`, same bytes |
+| [What The Symbol Table Thresholds Rest On](#what-the-symbol-table-thresholds-rest-on) | landed | speed-10 encode at 16-18 bits, 722 to 12,082 faces: `0.75-0.87` of the time a binary search takes, in the cells that gain most, same bytes |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -9073,3 +9076,166 @@ the absolute times do not, and the cause was not looked for.
 effect. Do not quote this cell's microseconds.
 
 Verdict: **landed**, harness only. No decoder change.
+
+## Real Models From One Source Stream
+
+2026-12-26, the harness only. After
+[the grid](#the-grid-decode-harness-alternated-too), every other comparison
+with C++ was read for the same kind of bias, in either direction. The seeded
+sweep, `model_matrix`, the point clouds, the large sequential meshes, grid
+encode and the encode/decode matrix alternate their rounds and give both sides
+the same input. `bench_real_models` alternated too, but its inputs differed:
+
+- C++ re-encoded the stream the port had just written, while the port encoded
+  the original mesh. That stream is already in the coder's own order, which is
+  easier on the caches: C++ encoded the Bunny up to 27% faster from it. This
+  understated the port.
+- The port quantized attribute 0 and C++ quantized POSITION. In `car.drc`
+  attribute 0 is the normal, so the port left the positions alone. This
+  overstated the port at speeds 0 and 1. `model_matrix` had the same defect
+  fixed earlier.
+
+Both sides now start from one source stream and quantize POSITION by name, and
+the harness fails when the two outputs differ in size. Same laptop as the
+published table, three runs, C++/Rust encode at the median:
+
+| Model | Speed | 2026-12-22 | One source |
+| --- | ---: | ---: | ---: |
+| car | 0 | `3.15x` | `1.84x` |
+| car | 1 | `3.88x` | `1.90x` |
+| Stanford bunny | 4 | `1.28x` | `1.61x` |
+| bunny (drc) | 4 | `1.54x` | `2.09x` |
+
+The build timed here also has the symbol tables of the round below. These models
+have too many faces for them to explain the difference, but the two were not
+timed apart on the laptop.
+
+Verdict: **landed**, harness only.
+
+## Symbol Tables Over The Symbols That Occur
+
+2026-12-26. The same audit alternated `bench_decode_real_files` and
+found a real loss: a 244-face sphere decoded at `0.77-0.83x` of C++ at speeds
+1-10. No harness covered meshes that small, so a sweep over 8-4802 faces and
+8-16 bits followed. Decode was the smaller problem. The port encoded 8 faces at
+16 bits at `0.36-0.40x`, 32 faces at `0.41-0.50x`, and 98 faces at
+`0.54-0.80x`.
+
+The cause is an alphabet far wider than the mesh. At 16 bits a few hundred
+values draw on 2^16 symbols, and the raw coder made several passes over all of
+them: histogram, entropy, probabilities, sort, twenty bytes of reciprocal per
+symbol, table scan. The decoder zeroed, summed and scanned its table likewise.
+
+Both sides now work on a list of the symbols that occur. Where the alphabet is
+wide for the number of values, the encoder sorts the values to count them;
+otherwise it keeps the histogram. It finds a symbol's step through one small
+table of positions. The decoder leaves the unused symbols out of its tables
+where the alphabet is large, and maps the decoded positions back. Where the
+limits lie is [the next round](#what-the-symbol-table-thresholds-rest-on). The
+bytes are unchanged.
+
+Cloud Xeon, Linux, before and after, C++/Rust encode over speeds 0-10, taken
+before those limits were settled:
+
+| Faces | Bits | Before | After |
+| ---: | ---: | ---: | ---: |
+| 8 | 14 | `0.47-0.52x` | `2.76-4.16x` |
+| 8 | 16 | `0.36-0.40x` | `6.71-11.99x` |
+| 32 | 16 | `0.41-0.50x` | `3.51-7.78x` |
+| 98 | 16 | `0.54-0.80x` | `2.36-4.81x` |
+
+Grids of 4802, 33282 and 178802 faces did not get slower at 11 and 14 bits. At
+18 bits most cells improved, the 4802-face encode at speed 5 from `1.07x` to
+`3.60x`. The laptop figures are in
+[`PERFORMANCE.md`](PERFORMANCE.md#small-meshes-quantization-and-speed), measured
+by the new `small_mesh_matrix`.
+
+Verdict: **landed**.
+
+## What The Symbol Table Thresholds Rest On
+
+2026-12-27. Which form of a table is faster depends on how wide the alphabet is
+for the values that draw on it. The candidates: count by sorting from 4 symbols
+of the alphabet a value below 1,000 values and from 8 above; find the encoder's
+steps by a binary search under the same rule, or through a table of positions
+always; leave unused symbols out of the decoder's tables from 8 symbols of the
+alphabet to one that occurs, or from 4,096 symbols; reserve room for 512 symbols
+in the decoder.
+
+One binary with a switch for each choice timed both forms on every input: 248
+generated streams of 30 to 60,000 values, and 161 taken from encodes of eleven
+wavy grids, `car.drc` and `lamp_cpp_std.drc`. Once on a cloud Xeon, four times each on the laptop
+in Windows and in WSL, medians. A rule is judged by the time it takes over
+always picking the faster form, as a geometric mean over the 161 streams.
+
+| Rule | Cloud | Windows | WSL |
+| --- | ---: | ---: | ---: |
+| Counting: 4 below 1,000 values, 8 above | `0.3%` | `1.4%` | `0.2%` |
+| Counting: 8 everywhere | `0.9%` | `1.8%` | `0.5%` |
+| Counting: 4 everywhere | `2.1%` | `0.7%` | `2.0%` |
+| Counting: half of log2 of the values | `0.2%` | `1.3%` | `0.2%` |
+| Encoder steps: binary search from the same 4 and 8 | `3.4%` | `3.5%` | `7.7%` |
+| Decoder tables: 8 to one that occurs | `2.3%` | `2.2%` | `2.9%` |
+| Decoder tables: from 4,096 symbols, half of them unused | `0.4%` | `0.3%` | `0.6%` |
+
+**Counting takes 4, 8 and 1,000.** With 8 for small meshes too, 98 faces at 11
+bits encoded at `0.71-0.77x` of C++ in some laptop runs. Where sorting overtakes a table of counters
+does move with the number of values: 3 to 6 symbols a value up to 300 values, 9
+to 17 around 1,000. A smooth rule ties on these streams and loses on the
+generated ones, `4.3-5.6%` against `1.7-3.0%`. The worst choices left are on
+Windows with alphabets of 2^16 and more, where the counters cost up to `2.8`
+times the sort on these streams; a rule that sorts there costs Linux the same.
+
+**The steps want another table, not another number.** The binary search loses to
+the full table up to 10 to 90 symbols a value at 100 to 3,000 values, depending
+on the system. A table of 4-byte positions into the
+steps of the symbols that occur beats both: `0.94` of the faster of the two on
+the real streams in the cloud and `0.87` on the generated ones. It loses `24%`
+at worst, on a million evenly spread values of 2^16. So the encoder makes no
+choice there.
+
+**For the decoder a ratio is the wrong question.** Below 4,096 symbols the full
+table wins by up to a tenth however few of them occur: it is under 32 KB, a
+first-level cache. Above, the compact one wins unless nearly all occur. Streams
+of 200,000 and a million values, cloud only, lose `4-7%` to it between 2^12 and
+2^16 symbols when few occur, as they do from one in eight, and gain
+`22-24%` above.
+
+**512 does not matter.** From 64 to the whole alphabet, decoding took the same
+time within `1%` for streams of up to 4,096 symbols that occur. Only its upper
+end has a reason: a stream must not make the decoder ask for much more than it
+carries.
+
+**Counters stay `u64`.** `u32` ones took `0.92-0.94` of the time on one cloud
+cell, 722 faces at 14 bits encoded at speed 10, and were flat elsewhere. The
+laptop showed no gain, and cannot resolve such grids: they looked 22% slower on
+a 9,800-face encode, taking them out did not bring the time back, and the old
+binary copied to another folder was just as slow, `291` us against `223`. Copies
+of one file differed by up to 12% there and a build's position by more, so a
+difference under about 20% between two builds on grids of this size is not
+evidence there.
+
+Whole meshes, the rules kept against a binary search for the steps and decoder
+tables from one in eight, in one binary with a copy of the latter as control,
+180 cells of 32 to 23,762 faces with normals and texture coordinates, time over
+theirs:
+
+| Encode, speed 10 | Cloud | Windows | WSL |
+| --- | ---: | ---: | ---: |
+| 1,744 faces (`car`), 16 bits | `0.82` | `0.81` | `0.79` |
+| 12,082 faces (`lamp`), 18 bits | `0.85` | `0.82` | `0.78` |
+| 1,922 faces, 18 bits | `0.87` | `0.75` | `0.83` |
+| 722 faces, 16 bits | `0.85` | `0.86` | `0.86` |
+| 242 to 12,082 faces, 14-18 bits, mean of 27 | `0.96` | `0.96` | `0.96` |
+| the same, 8 and 11 bits, mean of 18 | `1.02` | `1.01` | `1.01` |
+
+The last row is the price of the extra load, where the full table was small
+anyway. Over all 180 cells encode is `1.00` and decode `0.99-1.01`: the gain in
+the decoder's tables is too small a part of a decode to see. The control strayed
+by up to `13%` in single cells, so single cells that moved less say nothing.
+
+The bytes are unchanged: 2,089 of 2,100 random cases matched C++, which ran out
+of the 4 GB it was allowed in the other 11, and so did all 300 cells of
+`small_mesh_matrix`.
+
+Verdict: **landed**.

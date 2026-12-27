@@ -115,6 +115,11 @@ cargo run --release --manifest-path tools/perf-suite/Cargo.toml -- \
   --only seeded_sweep,model_matrix,point_cloud_matrix
 ```
 
+The whole suite ran again on 2026-12-26, with the symbol tables over the symbols
+that occur. The ratios of the two tables below came out within 11%, in both
+directions, so they stand. The laptop ran both sides about 1.45 times slower
+that day, so the times here are still those of 2026-12-22.
+
 ### Synthetic meshes
 
 The sweep covers 12 position-only meshes across four families. Times
@@ -426,38 +431,96 @@ File: `crates/draco-cpp-test-bridge/tests/bench_real_models.rs`
 
 Package: `draco-cpp-test-bridge`
 
-Purpose: unlike `model_matrix` (one fixed speed, `.drc` fixtures written by
-whichever encoder version produced them), this compresses each real asset with
-the Rust encoder at every speed `0..=10` first, then decodes that
-freshly-written stream on both sides -- so the stream both decoders read is
-pinned to the settings being swept rather than inherited from the fixture. Not
-previously catalogued in this document.
+Purpose: unlike `model_matrix`, which runs one speed, this compresses each
+real asset at every speed `0..=10` and then decodes the stream that wrote on
+both sides, so what the decoders read is pinned to the settings swept rather
+than inherited from the fixture. Both encoders start from the same mesh in the
+same order, quantize POSITION by name to 10 bits, and must write the same
+number of bytes or the harness fails.
 
 ```sh
 cargo test --manifest-path crates/Cargo.toml -p draco-cpp-test-bridge --test bench_real_models --release -- --nocapture
 ```
 
-Measured 2026-12-22 at `ab401149` on one logical CPU of a Ryzen AI 7 350 against stock C++ Draco 1.5.9 Release.
+Measured 2026-12-26 (after draco-core 2.7.1, before the limits of the symbol
+tables were settled) on one logical CPU of a Ryzen AI 7 350 against stock C++ Draco 1.5.9 Release. This
+replaces the table of 2026-12-22, whose two encoders were
+[not given the same work](PERFORMANCE-LOG.md#real-models-from-one-source-stream).
 
-Median of alternating rounds; a ratio's range is the middle half of the rounds' own ratios.
+The median of three runs, with the lowest and highest run beside it. Each run
+is itself the median of alternating rounds.
 
 Encode, C++/Rust:
 
 | model | faces | @0 | @1 | @2 | @3 | @4 | @5 | @6 | @7 | @8 | @9 | @10 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Stanford bunny | 69,451 | `1.41x [1.36..1.45]` | `1.51x [1.46..1.52]` | `1.26x [1.20..1.30]` | `1.32x [1.29..1.33]` | `1.28x [1.25..1.35]` | `1.39x [1.32..1.42]` | `1.36x [1.24..1.50]` | `1.34x [1.30..1.41]` | `1.39x [1.28..1.53]` | `1.48x [1.44..1.51]` | `3.45x [2.91..3.60]` |
-| bunny (drc) | 69,451 | `1.58x [1.52..1.62]` | `1.70x [1.65..1.72]` | `1.61x [1.52..1.70]` | `1.62x [1.49..1.67]` | `1.54x [1.42..1.68]` | `1.66x [1.58..1.74]` | `1.46x [1.27..1.56]` | `1.49x [1.37..1.56]` | `1.56x [1.41..1.68]` | `1.55x [1.33..1.67]` | `3.39x [2.92..3.52]` |
-| car | 1,744 | `3.15x [2.98..3.57]` | `3.88x [3.57..4.12]` | `2.07x [1.76..2.11]` | `1.81x [1.64..2.10]` | `2.01x [1.65..2.22]` | `2.02x [1.75..2.18]` | `1.71x [1.46..1.95]` | `1.82x [1.52..2.11]` | `1.82x [1.72..2.12]` | `1.85x [1.62..2.10]` | `2.63x [2.50..2.79]` |
-| lamp | 12,082 | `1.69x [1.60..1.75]` | `1.71x [1.49..1.86]` | `1.95x [1.87..2.16]` | `1.73x [1.54..1.87]` | `1.96x [1.92..2.14]` | `1.76x [1.70..1.98]` | `2.08x [1.78..2.25]` | `2.15x [1.86..2.25]` | `2.27x [2.07..2.35]` | `2.26x [1.98..2.34]` | `3.29x [3.01..3.89]` |
+| Stanford bunny | 69,451 | `1.61x [1.59..1.63]` | `1.66x [1.63..1.68]` | `1.63x [1.63..1.64]` | `1.64x [1.63..1.67]` | `1.61x [1.55..1.64]` | `1.74x [1.71..1.75]` | `1.83x [1.72..1.87]` | `1.84x [1.64..1.85]` | `1.87x [1.82..1.87]` | `1.86x [1.85..1.89]` | `3.50x [3.49..3.52]` |
+| bunny (drc) | 69,451 | `1.76x [1.73..1.78]` | `1.88x [1.87..1.93]` | `2.03x [2.03..2.07]` | `2.10x [2.07..2.11]` | `2.09x [2.03..2.12]` | `2.18x [2.16..2.19]` | `1.86x [1.85..1.89]` | `1.85x [1.84..1.89]` | `1.97x [1.92..2.03]` | `1.96x [1.88..1.98]` | `3.33x [3.20..3.40]` |
+| car | 1,744 | `1.84x [1.74..1.84]` | `1.90x [1.80..1.98]` | `1.99x [1.93..2.09]` | `2.02x [1.92..2.12]` | `2.22x [2.06..2.24]` | `2.36x [2.29..2.72]` | `1.98x [1.98..1.99]` | `1.92x [1.71..1.96]` | `1.86x [1.81..2.00]` | `1.96x [1.95..1.96]` | `2.80x [2.77..2.82]` |
+| lamp | 12,082 | `1.82x [1.75..1.84]` | `1.84x [1.81..2.01]` | `1.89x [1.88..1.91]` | `1.84x [1.76..1.91]` | `1.89x [1.66..1.90]` | `1.92x [1.78..1.96]` | `2.13x [2.01..2.14]` | `2.20x [2.14..2.22]` | `2.22x [2.22..2.25]` | `2.23x [2.21..2.35]` | `2.86x [2.84..2.87]` |
 
 Decode, C++/Rust:
 
 | model | faces | @0 | @1 | @2 | @3 | @4 | @5 | @6 | @7 | @8 | @9 | @10 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Stanford bunny | 69,451 | `1.20x [1.16..1.23]` | `1.22x [1.17..1.22]` | `1.29x [1.24..1.32]` | `1.30x [1.18..1.36]` | `1.38x [1.35..1.42]` | `1.41x [1.39..1.43]` | `1.37x [1.14..1.54]` | `1.38x [1.24..1.43]` | `1.49x [1.47..1.67]` | `1.46x [1.31..1.50]` | `2.96x [2.74..3.46]` |
-| bunny (drc) | 69,451 | `1.37x [1.20..1.40]` | `1.41x [1.24..1.60]` | `1.36x [1.22..1.44]` | `1.44x [1.28..1.62]` | `1.50x [1.47..1.63]` | `1.41x [1.30..1.55]` | `1.54x [1.52..1.58]` | `1.55x [1.51..1.70]` | `1.60x [1.34..1.72]` | `1.65x [1.54..1.68]` | `3.55x [3.48..3.67]` |
-| car | 1,744 | `1.72x [1.57..2.19]` | `2.12x [1.93..2.28]` | `2.05x [1.97..2.31]` | `1.84x [1.70..2.24]` | `2.10x [1.92..2.29]` | `2.09x [1.91..2.33]` | `2.48x [2.34..2.56]` | `2.48x [2.42..2.51]` | `2.49x [2.36..2.52]` | `2.56x [2.44..2.78]` | `3.20x [3.16..3.38]` |
-| lamp | 12,082 | `1.35x [1.19..1.43]` | `1.41x [1.40..1.57]` | `1.45x [1.22..1.55]` | `1.40x [1.27..1.46]` | `1.49x [1.46..1.73]` | `1.54x [1.35..1.67]` | `1.86x [1.82..2.21]` | `1.86x [1.78..2.06]` | `2.01x [1.91..2.06]` | `2.00x [1.83..2.25]` | `2.54x [2.53..2.59]` |
+| Stanford bunny | 69,451 | `1.25x [1.24..1.25]` | `1.28x [1.28..1.30]` | `1.33x [1.32..1.39]` | `1.33x [1.32..1.41]` | `1.32x [1.23..1.44]` | `1.42x [1.41..1.43]` | `1.42x [1.32..1.42]` | `1.43x [1.42..1.44]` | `1.51x [1.50..1.52]` | `1.50x [1.49..1.50]` | `2.94x [2.88..2.97]` |
+| bunny (drc) | 69,451 | `1.30x [1.30..1.31]` | `1.42x [1.28..1.54]` | `1.54x [1.48..1.57]` | `1.52x [1.50..1.52]` | `1.57x [1.54..1.62]` | `1.60x [1.58..1.60]` | `1.60x [1.55..1.61]` | `1.59x [1.58..1.62]` | `1.70x [1.69..1.71]` | `1.67x [1.67..1.68]` | `3.44x [3.42..3.46]` |
+| car | 1,744 | `1.64x [1.45..1.71]` | `1.86x [1.79..1.97]` | `1.98x [1.83..2.04]` | `1.97x [1.85..2.09]` | `2.03x [1.91..2.08]` | `2.08x [1.92..2.14]` | `2.11x [2.06..2.16]` | `2.14x [2.10..2.15]` | `2.19x [2.17..2.20]` | `2.15x [2.14..2.23]` | `2.29x [2.27..2.30]` |
+| lamp | 12,082 | `1.31x [1.30..1.35]` | `1.43x [1.41..1.45]` | `1.40x [1.35..1.48]` | `1.47x [1.36..1.50]` | `1.32x [1.27..1.36]` | `1.50x [1.46..1.51]` | `1.87x [1.84..1.88]` | `1.89x [1.85..1.91]` | `1.97x [1.95..2.10]` | `1.97x [1.95..2.08]` | `2.56x [2.54..2.56]` |
+
+### Small Meshes, Quantization And Speed
+
+File: `crates/draco-cpp-test-bridge/examples/small_mesh_matrix.rs`
+
+Package: `draco-cpp-test-bridge`
+
+Purpose: meshes of 8 to 722 faces, which a glTF scene is full of and no other
+harness here covers. What dominates there is the fixed price of the symbol
+tables, which grows with the quantization and not with the mesh. Wavy
+grids, position-only and then with normals and texture coordinates, the same
+mesh and the same stream on both sides, output bytes compared.
+
+```sh
+cargo run --release --manifest-path crates/Cargo.toml -p draco-cpp-test-bridge --example small_mesh_matrix
+```
+
+Measured 2026-12-27 (after draco-core 2.7.1, before the limits of the symbol
+tables were settled) on one logical CPU of a Ryzen AI 7 350, Windows, against stock C++ Draco 1.5.9 Release
+built with MSVC. Each cell is the median ratio of eight runs; the tables give
+the lowest and highest cell over speeds 0, 1, 5, 7 and 10. Position only:
+
+| faces | encode, 8 bits | encode, 11 bits | encode, 14 bits | encode, 16 bits | decode, all bits |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | `1.53-2.02x` | `1.84-2.47x` | `4.67-7.60x` | `10.66-20.74x` | `1.69-2.30x` |
+| 32 | `1.66-1.96x` | `1.89-2.48x` | `3.13-5.99x` | `6.63-14.22x` | `1.71-2.70x` |
+| 98 | `1.72-2.34x` | `1.72-2.42x` | `2.68-3.67x` | `6.08-9.36x` | `1.51-2.94x` |
+| 242 | `1.78-2.50x` | `1.77-2.94x` | `1.87-8.96x` | `3.11-4.39x` | `1.35-3.17x` |
+| 392 | `1.79-2.69x` | `1.87-2.90x` | `1.80-4.11x` | `2.58-17.23x` | `1.32-3.95x` |
+| 722 | `1.78-2.76x` | `1.83-2.83x` | `2.13-3.83x` | `2.10-7.14x` | `1.27-2.87x` |
+
+Past the medians, the lowest ratio any cell read in any of the eight runs was
+`1.51x` on encode (8 faces, 8 bits, speed 0, median `1.53x`) and `1.26x` on
+decode (722 faces, 8 bits, speed 0). Eight runs an hour earlier, of a build
+that differs only in the width of a counter, had single readings of `1.26x` on
+encode (98 faces, 11 bits, speed 0) and `1.16x` on decode (392 faces, 8 bits,
+speed 1), where their medians were `1.70x` and `1.35x`.
+
+With normals and texture coordinates, by position/normal/texture bits:
+
+| faces | encode, 11/8/10 | encode, 14/10/12 | encode, 16/12/14 | decode, all bits |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | `1.78-2.10x` | `2.56-3.80x` | `5.70-9.98x` | `2.00-2.42x` |
+| 32 | `1.81-2.42x` | `2.20-3.05x` | `3.62-6.76x` | `1.96-2.67x` |
+| 98 | `1.85-2.08x` | `2.01-2.72x` | `3.84-5.59x` | `1.83-3.24x` |
+| 242 | `1.94-2.47x` | `2.05-4.27x` | `2.57-3.96x` | `1.80-2.76x` |
+| 392 | `1.96-2.41x` | `1.98-3.12x` | `2.37-8.25x` | `1.74-3.14x` |
+| 722 | `2.01-2.46x` | `2.17-2.96x` | `1.98-4.77x` | `1.71-2.39x` |
+
+The lowest single reading there was `1.58x` on encode and `1.55x` on decode.
+The harness also runs positions at 18 and 22 bits, the latter also beside
+normals and texture coordinates. Encode ratios reach the
+hundreds there, because C++ counts the symbols in a table over the whole
+alphabet, so they say little about the coder.
 
 ### Decode Through The C++ Bridge
 
@@ -689,7 +752,8 @@ File: `web/scripts/bench-three-draco-loader.mjs`
 
 `@draco-rust/decoder/mesh/three` against three 0.186's `DRACOLoader`, which
 runs upstream's Draco 1.5.7 decoder, both on four workers in headless
-Chromium. Medians, two runs; the same-source control is within 3%:
+Chromium. Measured 2026-10-10 at `c443d97f`, not repeated since. Medians, two
+runs; the same-source control is within 3%:
 
 | scenario | draco-rust | three's `DRACOLoader` | |
 | --- | ---: | ---: | ---: |
