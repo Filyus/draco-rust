@@ -200,19 +200,19 @@ enum VertexCornersStatus {
 /// and the operator was never on trial. The boundary test of
 /// `is_index_consistent` is what makes the bias safe to keep.
 pub(crate) fn any_index_exceeds(values: impl Iterator<Item = u32>, bound: usize) -> bool {
-    let biased_bound = biased_index_bound(bound);
+    // A bound past u32 cannot be exceeded by a u32 value. Answered here rather
+    // than by saturating the bound: the compiler takes a saturated bound apart
+    // again and masks every comparison with "the bound fits", which on aarch64
+    // more than doubles the loop.
+    let Ok(bound) = u32::try_from(bound) else {
+        return false;
+    };
+    let biased_bound = (bound ^ 0x8000_0000) as i32;
     values.fold(0u32, |hit, v| hit | index_exceeds(v, biased_bound)) != 0
 }
 
-/// `bound` in the form [`index_exceeds`] compares against.
-#[inline]
-fn biased_index_bound(bound: usize) -> i32 {
-    // A bound past u32 cannot be exceeded by a u32 value anyway.
-    (u32::try_from(bound).unwrap_or(u32::MAX) ^ 0x8000_0000) as i32
-}
-
-/// `1` when `value` is neither the `INVALID` sentinel nor below the bound
-/// [`biased_index_bound`] made, `0` otherwise: one element of
+/// `1` when `value` is neither the `INVALID` sentinel nor below the bound that
+/// `biased_bound` is with its top bit toggled, `0` otherwise: one element of
 /// [`any_index_exceeds`].
 #[inline]
 fn index_exceeds(value: u32, biased_bound: i32) -> u32 {
