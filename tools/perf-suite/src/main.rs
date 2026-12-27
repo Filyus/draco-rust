@@ -16,7 +16,9 @@
 //! 4. The harnesses run one at a time, each with
 //!    `PERF_JSONL` naming the file it appends its rows to, and its printed
 //!    output kept beside that file.
-//! 5. `report.md` collects the rows into the tables `PERFORMANCE.md` carries.
+//! 5. `report.md` collects the rows into the tables `PERFORMANCE.md` carries,
+//!    and one `*.result.jsonl` holds the run without any local path, to keep
+//!    beside results from other machines (see `results`).
 //!
 //! ```text
 //! DRACO_CPP_BUILD_DIR=... DRACO_CPP_SOURCE_DIR=... [ZSTD_SOURCE_DIR=...] \
@@ -29,6 +31,7 @@ mod json;
 mod pin;
 mod preflight;
 mod report;
+mod results;
 
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
@@ -41,6 +44,7 @@ perf-suite: every comparison PERFORMANCE.md quotes, in one run
 
 usage: perf-suite [options]
        perf-suite --report <dir>
+       perf-suite --compare <dir>
 
 options:
   --out <dir>        where the logs, rows and report go
@@ -48,11 +52,15 @@ options:
   --only <names>     comma-separated step names or prefixes, e.g. model_matrix,ktx2
   --sweep-runs <n>   runs of the seeded sweep, reported as their median (default 3)
   --allow-dirty      measure a tree with uncommitted changes, and say so
-  --cpu <n>          the logical CPU every step is pinned to (default 0)
+  --label <name>     what the result file calls this machine (default <os>-<arch>);
+                     letters, digits, `-`, `_` and `.`
+  --cpu <n>          the logical CPU every step is pinned to (default 0, or
+                     unpinned where the system has no way to pin, as on macOS)
   --no-pin           let the scheduler place the steps, and say so
   --dry-run          check the preconditions and print the plan, run nothing
   --list             print the steps
   --report <dir>     rewrite the report of an earlier run from its rows
+  --compare <dir>    print one table over the *.result.jsonl files in <dir>
 
 environment:
   DRACO_CPP_BUILD_DIR, DRACO_CPP_SOURCE_DIR  the C++ Draco compared against (required)
@@ -64,11 +72,13 @@ struct Options {
     only: Vec<String>,
     sweep_runs: usize,
     allow_dirty: bool,
+    label: String,
     /// The logical CPU the steps are pinned to; `None` leaves them unpinned.
     cpu: Option<u32>,
     dry_run: bool,
     list: bool,
     report: Option<PathBuf>,
+    compare: Option<PathBuf>,
 }
 
 impl Options {
@@ -78,10 +88,12 @@ impl Options {
             only: Vec::new(),
             sweep_runs: 3,
             allow_dirty: false,
-            cpu: Some(0),
+            label: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+            cpu: cfg!(any(windows, target_os = "linux")).then_some(0),
             dry_run: false,
             list: false,
             report: None,
+            compare: None,
         };
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
@@ -102,6 +114,12 @@ impl Options {
                         .filter(|&runs| runs > 0)
                         .ok_or_else(|| "--sweep-runs takes a positive count".to_owned())?;
                 }
+                "--label" => {
+                    options.label = value()?;
+                    if !results::valid_label(&options.label) {
+                        return Err("--label takes letters, digits, `-`, `_` and `.`".to_owned());
+                    }
+                }
                 "--allow-dirty" => options.allow_dirty = true,
                 "--cpu" => {
                     options.cpu = Some(
@@ -114,6 +132,7 @@ impl Options {
                 "--dry-run" => options.dry_run = true,
                 "--list" => options.list = true,
                 "--report" => options.report = Some(value()?.into()),
+                "--compare" => options.compare = Some(value()?.into()),
                 "--help" | "-h" => return Err(String::new()),
                 _ => return Err(format!("unknown argument {arg}")),
             }
@@ -402,6 +421,11 @@ fn run(options: Options) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
+    if let Some(dir) = &options.compare {
+        print!("{}", results::compare(dir)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+
     let zstd = std::env::var_os("ZSTD_SOURCE_DIR").is_some();
     let mut plan = steps(options.sweep_runs, zstd);
     if !options.only.is_empty() {
@@ -438,7 +462,7 @@ fn run(options: Options) -> Result<ExitCode, String> {
             shown.join("\n  ")
         ));
     }
-    let date = preflight::today();
+    let (date, time) = preflight::now();
     // Absolute, because the steps run in other directories: a test binary
     // runs in its crate's, and a relative path there names nothing.
     let out = match options.out.clone() {
@@ -451,8 +475,10 @@ fn run(options: Options) -> Result<ExitCode, String> {
     let builds = builds(zstd);
     let display = |args: &[String]| format!("cargo {}", args.join(" "));
     println!(
-        "C++ Draco {} from {}",
+        "C++ Draco {} by {} ({}) from {}",
         reference.version,
+        reference.compiler,
+        reference.flags,
         reference.library.display()
     );
     println!(
@@ -487,14 +513,27 @@ fn run(options: Options) -> Result<ExitCode, String> {
     std::fs::create_dir_all(&out).map_err(|error| format!("{}: {error}", out.display()))?;
     let threads = std::thread::available_parallelism().map_or(0, usize::from);
     let mut meta = vec![
+        ("label", options.label.clone()),
         ("date", date),
+        ("time", time),
         ("commit", checkout.commit.clone()),
         ("uncommitted", checkout.changes.len().to_string()),
         ("cpu", preflight::cpu()),
         ("threads", threads.to_string()),
         ("os", std::env::consts::OS.to_owned()),
+        ("os_version", preflight::os_version()),
+        ("arch", std::env::consts::ARCH.to_owned()),
         ("rustc", preflight::rustc()),
+        (
+            "plan",
+            plan.iter()
+                .map(|step| step.name.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
         ("cpp_version", reference.version.clone()),
+        ("cpp_compiler", reference.compiler.clone()),
+        ("cpp_flags", reference.flags.clone()),
         ("cpp_library", reference.library.display().to_string()),
         ("cpp_source", reference.source_dir.display().to_string()),
         ("cpp_build", reference.build_dir.display().to_string()),
@@ -587,10 +626,13 @@ fn run(options: Options) -> Result<ExitCode, String> {
             .open(&steps_path)
             .and_then(|mut file| writeln!(file, "{line}"))
             .map_err(|error| format!("{}: {error}", steps_path.display()))?;
+        // After every step, so a run cut short leaves what it finished.
+        results::write(&out)?;
     }
 
     let report = report::write(&out)?;
     println!("\nreport: {}", report.display());
+    println!("result: {}", results::write(&out)?.display());
     Ok(if failed == 0 {
         ExitCode::SUCCESS
     } else {
@@ -638,13 +680,14 @@ mod tests {
         assert!(options.allow_dirty && !options.dry_run);
         assert_eq!(
             options.cpu,
-            Some(0),
-            "pinned to CPU 0 unless told otherwise"
+            cfg!(any(windows, target_os = "linux")).then_some(0),
+            "pinned to CPU 0 wherever the system can pin"
         );
         let parse = |args: &[&str]| Options::parse(args.iter().map(|&arg| arg.to_owned()));
         assert_eq!(parse(&["--cpu", "4"]).unwrap().cpu, Some(4));
         assert_eq!(parse(&["--cpu", "4", "--no-pin"]).unwrap().cpu, None);
         assert!(parse(&["--cpu", "fast"]).is_err());
+        assert!(parse(&["--label", "my laptop"]).is_err());
         assert!(Options::parse(["--sweep-runs", "0"].iter().map(|&a| a.to_owned())).is_err());
         assert!(Options::parse(["--sweep-runs"].iter().map(|&a| a.to_owned())).is_err());
         assert!(Options::parse(["--pause", "5"].iter().map(|&a| a.to_owned())).is_err());

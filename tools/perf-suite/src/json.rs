@@ -5,6 +5,7 @@
 //! pulling a general JSON library into a tool with no other dependency.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Json {
@@ -75,6 +76,52 @@ pub fn object(fields: &[(&str, String)]) -> String {
         .map(|(key, value)| format!("{}:{}", quote(key), quote(value)))
         .collect();
     format!("{{{}}}", body.join(","))
+}
+
+/// A row as one line, its fields sorted by name.
+pub fn line(row: &Row) -> String {
+    let body: Vec<String> = row
+        .iter()
+        .map(|(key, value)| {
+            let value = match value {
+                Json::Text(text) => quote(text),
+                Json::Number(number) if number.is_finite() => number.to_string(),
+                Json::Number(_) | Json::Null => "null".to_owned(),
+                Json::Flag(flag) => flag.to_string(),
+            };
+            format!("{}:{value}", quote(key))
+        })
+        .collect();
+    format!("{{{}}}", body.join(","))
+}
+
+/// Every row of a JSON-lines file; none if there is no such file.
+pub fn read_rows(path: &Path) -> Result<Vec<Row>, String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Ok(Vec::new());
+    };
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(index, line)| {
+            parse_line(line).map_err(|error| format!("{}:{}: {error}", path.display(), index + 1))
+        })
+        .collect()
+}
+
+/// The median of the finite values, NaN if there are none.
+pub fn median(values: impl IntoIterator<Item = f64>) -> f64 {
+    let mut values: Vec<f64> = values.into_iter().filter(|v| v.is_finite()).collect();
+    if values.is_empty() {
+        return f64::NAN;
+    }
+    values.sort_by(f64::total_cmp);
+    let mid = values.len() / 2;
+    if values.len() % 2 == 1 {
+        values[mid]
+    } else {
+        (values[mid - 1] + values[mid]) / 2.0
+    }
 }
 
 pub fn parse_line(line: &str) -> Result<Row, String> {

@@ -83,6 +83,26 @@ tables and a list of every cell whose two sides wrote different output.
 subset, and `--report <dir>` rewrites a report from an earlier run's rows.
 Without `ZSTD_SOURCE_DIR` the Zstd step is skipped and the report says so.
 
+### On Other Systems
+
+Each run also writes `<date>-<time>-<commit>-<label>.result.jsonl`: the rows
+with the processor, system, C++ compiler and flags they were taken with, and no
+local path, so it can be committed. `--label` names the machine.
+
+The `perf` workflow (`.github/workflows/perf.yml`, started by hand from the
+Actions tab) runs the suite on GitHub's Linux, Windows and macOS machines, x64
+and Arm, and adds the result files to `results/` on the `perf-results` branch,
+whose README is the table `--compare` prints over them. A result from a machine
+of one's own goes there the same way: run the suite with a `--label` and commit
+the result file to that branch. A run with uncommitted changes stays out of the
+table.
+
+C++ Draco is built there as here, in its ordinary Release configuration and so
+without link-time optimization, which this repository's release profile has.
+GitHub's machines are shared and change between runs, so only the ratios mean
+anything there, and a small difference between two runs means nothing. The
+figures in this document stay those of one quiet machine.
+
 ## Speed Snapshot
 
 The tables below compare `ab401149` with stock C++ Draco 1.5.9 on

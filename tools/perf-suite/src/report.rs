@@ -3,7 +3,7 @@
 //! Everything here is read back from the run's directory, so a report can be
 //! rewritten from an earlier run's rows with `--report <dir>`.
 
-use crate::json::{self, Fields, Row};
+use crate::json::{self, median, Fields, Row};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -22,31 +22,17 @@ struct Run {
     rows: Vec<(String, Row)>,
 }
 
-fn read_rows(path: &Path) -> Result<Vec<Row>, String> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Ok(Vec::new());
-    };
-    text.lines()
-        .enumerate()
-        .filter(|(_, line)| !line.trim().is_empty())
-        .map(|(index, line)| {
-            json::parse_line(line)
-                .map_err(|error| format!("{}:{}: {error}", path.display(), index + 1))
-        })
-        .collect()
-}
-
 impl Run {
     fn load(dir: &Path) -> Result<Run, String> {
-        let meta = read_rows(&dir.join("meta.json"))?
+        let meta = json::read_rows(&dir.join("meta.json"))?
             .into_iter()
             .next()
             .ok_or_else(|| format!("{} holds no meta.json", dir.display()))?;
-        let steps = read_rows(&dir.join("steps.jsonl"))?;
+        let steps = json::read_rows(&dir.join("steps.jsonl"))?;
         let mut rows = Vec::new();
         for step in &steps {
             let name = step.text("step");
-            for row in read_rows(&dir.join(format!("{name}.jsonl")))? {
+            for row in json::read_rows(&dir.join(format!("{name}.jsonl")))? {
                 rows.push((name.clone(), row));
             }
         }
@@ -83,20 +69,6 @@ fn speeds(rows: &[&Row]) -> Vec<i64> {
     let mut speeds = distinct(rows, speed);
     speeds.sort_unstable();
     speeds
-}
-
-fn median(values: impl IntoIterator<Item = f64>) -> f64 {
-    let mut values: Vec<f64> = values.into_iter().filter(|v| v.is_finite()).collect();
-    if values.is_empty() {
-        return f64::NAN;
-    }
-    values.sort_by(f64::total_cmp);
-    let mid = values.len() / 2;
-    if values.len() % 2 == 1 {
-        values[mid]
-    } else {
-        (values[mid - 1] + values[mid]) / 2.0
-    }
 }
 
 fn grouped(digits: &str) -> String {
@@ -227,8 +199,10 @@ fn render(run: &Run) -> String {
     );
     let _ = writeln!(
         out,
-        "C++ Draco {} from `{}`, checked free of the `DRACO_VERBOSE` patch.",
+        "C++ Draco {} by {} (`{}`) from `{}`, checked free of the `DRACO_VERBOSE` patch.",
         meta.text("cpp_version"),
+        meta.text("cpp_compiler"),
+        meta.text("cpp_flags"),
         meta.text("cpp_library"),
     );
     match meta.text("pinned_cpu").as_str() {

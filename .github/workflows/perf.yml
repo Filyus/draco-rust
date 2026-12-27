@@ -1,0 +1,146 @@
+name: perf
+
+# The comparison against C++ Draco on GitHub's own machines, started by hand.
+# Every system runs tools/perf-suite, the command the laptop figures in
+# PERFORMANCE.md come from, and the results are kept on the perf-results branch:
+# a file per run, and a README with the table over all of them.
+#
+# These machines are shared and their processors vary, so this answers how the
+# ratios look on other systems and compilers, not whether a change is faster.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: ${{ matrix.label }}
+    strategy:
+      # Each system stands on its own.
+      fail-fast: false
+      matrix:
+        # Images are pinned: a result file outlives what `-latest` meant.
+        # On x64 both compilers are told the baseline Rust also builds for; the
+        # newer Ubuntu images default to x86-64-v3 for C++ alone (see ci.yml).
+        include:
+          - { label: linux-x64-gcc, os: ubuntu-24.04, cxx: g++, cxxflags: -march=x86-64 }
+          - { label: linux-x64-clang, os: ubuntu-24.04, cxx: clang++, cxxflags: -march=x86-64 }
+          - { label: linux-arm64-gcc, os: ubuntu-24.04-arm, cxx: g++ }
+          - { label: linux-arm64-clang, os: ubuntu-24.04-arm, cxx: clang++ }
+          - { label: windows-x64-msvc, os: windows-2025 }
+          - { label: windows-arm64-msvc, os: windows-11-arm }
+          - { label: macos-arm64-clang, os: macos-15 }
+          - { label: macos-x64-clang, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # Outside the checkout, because the suite refuses a tree with changes.
+      # An empty CXX would not mean "the default", so it is set only if named.
+      - name: Build C++ Draco 1.5.9
+        env:
+          COMMIT: 554628821c3448319d7d4ae48db170b8c63e1aaf
+          MATRIX_CXX: ${{ matrix.cxx }}
+          MATRIX_CXXFLAGS: ${{ matrix.cxxflags }}
+        run: |
+          if [ -n "$MATRIX_CXX" ]; then
+            export CXX="$MATRIX_CXX" CXXFLAGS="$MATRIX_CXXFLAGS"
+            echo "CXX=$CXX" >> "$GITHUB_ENV"
+            echo "CXXFLAGS=$CXXFLAGS" >> "$GITHUB_ENV"
+          fi
+          source="$RUNNER_TEMP/draco-cpp"
+          git init -q "$source"
+          git -C "$source" fetch -q --depth 1 https://github.com/google/draco "$COMMIT"
+          git -C "$source" checkout -q FETCH_HEAD
+          cmake -S "$source" -B "$source/build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$source/build" --config Release --parallel 4 --target draco_encoder
+          echo "DRACO_CPP_SOURCE_DIR=$source" >> "$GITHUB_ENV"
+          echo "DRACO_CPP_BUILD_DIR=$source/build" >> "$GITHUB_ENV"
+
+      # Its own limit, short of the job's, so that a run that hangs still
+      # uploads the steps it finished.
+      - name: Measure
+        timeout-minutes: 70
+        run: >-
+          cargo run --release --manifest-path tools/perf-suite/Cargo.toml --
+          --label "github-${{ matrix.label }}" --out "$RUNNER_TEMP/perf"
+
+      # The logs too, and also when a step failed: that is when they are wanted.
+      - name: Keep the run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-${{ matrix.label }}
+          path: ${{ runner.temp }}/perf
+
+  publish:
+    name: add to perf-results
+    needs: measure
+    # The systems that finished are worth keeping whatever the others did.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # Two runs at once would push over each other.
+    concurrency: perf-results
+    steps:
+      # The only job that can write to the repository, so its actions are held
+      # to commits and come from GitHub alone; the image brings its own Rust.
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Collect the runs
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          pattern: perf-*
+          path: ${{ runner.temp }}/runs
+
+      - name: Commit the results
+        run: |
+          mkdir -p "$RUNNER_TEMP/runs" "$RUNNER_TEMP/new"
+          find "$RUNNER_TEMP/runs" -name '*.result.jsonl' -exec cp {} "$RUNNER_TEMP/new/" \;
+          if [ -z "$(ls "$RUNNER_TEMP/new")" ]; then
+            echo "::warning::No system produced a result; nothing to add."
+            exit 0
+          fi
+          # The measured commit's author, as on every other branch.
+          git config user.name "$(git log -1 --format=%an)"
+          git config user.email "$(git log -1 --format=%ae)"
+          branch="$RUNNER_TEMP/perf-results"
+          # A result committed by hand can land between the fetch and the push.
+          # Start over from it then: the table has to cover that result too.
+          for attempt in 1 2 3; do
+            if git fetch -q origin perf-results; then
+              git worktree add -q -B perf-results "$branch" FETCH_HEAD
+            else
+              git worktree add -q --orphan -b perf-results "$branch"
+            fi
+            mkdir -p "$branch/results"
+            cp "$RUNNER_TEMP/new/"* "$branch/results/"
+            cargo run -q --release --manifest-path tools/perf-suite/Cargo.toml -- \
+              --compare "$branch/results" > "$RUNNER_TEMP/table.md"
+            cp "$RUNNER_TEMP/table.md" "$branch/README.md"
+            git -C "$branch" add README.md results
+            # Re-running this job alone finds its results already there.
+            if git -C "$branch" diff --cached --quiet; then
+              echo "These results are already on the branch."
+              exit 0
+            fi
+            git -C "$branch" commit -q -m "perf: results for $(git rev-parse --short=8 HEAD) from GitHub's machines"
+            if git -C "$branch" push -q origin perf-results; then
+              cat "$RUNNER_TEMP/table.md" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            git worktree remove --force "$branch"
+          done
+          echo "::error::perf-results kept moving; the results are in this run's artifacts."
+          exit 1

@@ -18,6 +18,9 @@ pub struct Reference {
     pub source_dir: PathBuf,
     pub library: PathBuf,
     pub version: String,
+    /// The compiler that built it, as CMake identified it, e.g. `gcc 13.3.0`.
+    pub compiler: String,
+    pub flags: String,
 }
 
 const PATCH_MARKER: &str = "DRACO_VERBOSE";
@@ -69,11 +72,84 @@ pub fn reference() -> Result<Reference, String> {
     }
 
     let version = version(&source_dir).unwrap_or_else(|| "unknown".to_owned());
+    let (compiler, flags) = toolchain(&build_dir);
     Ok(Reference {
         build_dir,
         source_dir,
         library,
         version,
+        compiler,
+        flags,
+    })
+}
+
+/// The compiler and flags a CMake build directory records. The ratios move a
+/// lot with both (PERFORMANCE.md, "What The C++ Compiler Changes"), so a result
+/// without them cannot be read.
+fn toolchain(build_dir: &Path) -> (String, String) {
+    let cache = std::fs::read_to_string(build_dir.join("CMakeCache.txt")).unwrap_or_default();
+    let version = ["MAJOR", "MINOR", "PATCH"]
+        .map(|part| cache_value(&cache, &format!("CMAKE_CACHE_{part}_VERSION")).unwrap_or(""))
+        .join(".");
+    // One directory per CMake version that configured the build; the version
+    // may carry a suffix the cache leaves out.
+    let detected = std::fs::read_dir(build_dir.join("CMakeFiles"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&version))
+        .find_map(|entry| std::fs::read_to_string(entry.path().join("CMakeCXXCompiler.cmake")).ok())
+        .unwrap_or_default();
+    let compiler = match (
+        set_value(&detected, "CMAKE_CXX_COMPILER_ID"),
+        set_value(&detected, "CMAKE_CXX_COMPILER_VERSION"),
+    ) {
+        (Some(id), Some(version)) => {
+            let id = if id == "GNU" { "gcc" } else { id };
+            format!("{id} {version}")
+        }
+        _ => "unknown compiler".to_owned(),
+    };
+
+    // A multi-configuration generator names no build type, and the library
+    // check has already picked its Release. A single-configuration one that
+    // names none compiled without any configuration's flags.
+    let build_type = match cache_value(&cache, "CMAKE_BUILD_TYPE") {
+        Some(name) if !name.is_empty() => name.to_ascii_uppercase(),
+        _ if cache.contains("CMAKE_CONFIGURATION_TYPES:") => "RELEASE".to_owned(),
+        _ => "NONE".to_owned(),
+    };
+    let flags = [
+        cache_value(&cache, "CMAKE_CXX_FLAGS"),
+        cache_value(&cache, &format!("CMAKE_CXX_FLAGS_{build_type}")),
+    ];
+    let flags: Vec<&str> = flags
+        .into_iter()
+        .flatten()
+        .flat_map(str::split_whitespace)
+        .collect();
+    (compiler, flags.join(" "))
+}
+
+/// `NAME:TYPE=value` in a CMake cache.
+fn cache_value<'a>(cache: &'a str, name: &str) -> Option<&'a str> {
+    cache.lines().find_map(|line| {
+        let (_, value) = line
+            .strip_prefix(name)?
+            .strip_prefix(':')?
+            .split_once('=')?;
+        Some(value.trim())
+    })
+}
+
+/// `set(NAME "value")` in a CMake script.
+fn set_value<'a>(script: &'a str, name: &str) -> Option<&'a str> {
+    script.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("set(")?
+            .strip_prefix(name)?
+            .strip_prefix(" \"")?
+            .strip_suffix("\")")
     })
 }
 
@@ -206,18 +282,46 @@ pub fn cpu() -> String {
                 let line = text.lines().find(|line| line.starts_with("model name"))?;
                 Some(line.split(':').nth(1)?.trim().to_owned())
             })
+            // On Arm the kernel gives part numbers, and lscpu their names.
+            .or_else(|| {
+                let text = output("lscpu", &[])?;
+                let line = text.lines().find(|line| line.starts_with("Model name"))?;
+                Some(line.split(':').nth(1)?.trim().to_owned())
+            })
     };
     name.filter(|name| !name.is_empty())
         .unwrap_or_else(|| "unknown CPU".to_owned())
 }
 
-/// Today's UTC date, `YYYY-MM-DD`.
-pub fn today() -> String {
+/// The system's own name for its version, e.g. `Ubuntu 24.04.3 LTS`.
+pub fn os_version() -> String {
+    let name = if cfg!(windows) {
+        output("cmd", &["/c", "ver"]).map(|text| text.trim().to_owned())
+    } else if cfg!(target_os = "macos") {
+        output("sw_vers", &["-productVersion"]).map(|text| format!("macOS {}", text.trim()))
+    } else {
+        output("lsb_release", &["-ds"]).map(|text| text.trim().trim_matches('"').to_owned())
+    };
+    name.filter(|name| !name.is_empty())
+        .unwrap_or_else(|| std::env::consts::OS.to_owned())
+}
+
+/// The UTC date and time, `YYYY-MM-DD` and `HH:MM:SS`.
+pub fn now() -> (String, String) {
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
     let (year, month, day) = civil_from_days((seconds / 86_400) as i64);
-    format!("{year:04}-{month:02}-{day:02}")
+    let of_day = seconds % 86_400;
+    (
+        format!("{year:04}-{month:02}-{day:02}"),
+        format!(
+            "{:02}:{:02}:{:02}",
+            of_day / 3_600,
+            of_day / 60 % 60,
+            of_day % 60
+        ),
+    )
 }
 
 /// Howard Hinnant's days-to-civil conversion, proleptic Gregorian.
@@ -237,6 +341,35 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cmake_build_names_its_compiler_and_flags() {
+        let dir = std::env::temp_dir().join(format!("perf-suite-cmake-{}", std::process::id()));
+        let detected = dir.join("CMakeFiles/3.28.3");
+        std::fs::create_dir_all(&detected).unwrap();
+        std::fs::write(
+            detected.join("CMakeCXXCompiler.cmake"),
+            "set(CMAKE_CXX_COMPILER_ID \"GNU\")\nset(CMAKE_CXX_COMPILER_VERSION \"13.3.0\")\n",
+        )
+        .unwrap();
+        let cache = "CMAKE_CACHE_MAJOR_VERSION:INTERNAL=3\nCMAKE_CACHE_MINOR_VERSION:INTERNAL=28\n\
+                     CMAKE_CACHE_PATCH_VERSION:INTERNAL=3\nCMAKE_CXX_FLAGS:STRING=-march=x86-64\n\
+                     CMAKE_CXX_FLAGS_RELEASE:STRING=-O3 -DNDEBUG\n";
+        let mut found = Vec::new();
+        for kind in [
+            "CMAKE_BUILD_TYPE:STRING=Release\n",
+            "CMAKE_CONFIGURATION_TYPES:STRING=Debug;Release\n",
+            "CMAKE_BUILD_TYPE:STRING=\n",
+        ] {
+            std::fs::write(dir.join("CMakeCache.txt"), format!("{cache}{kind}")).unwrap();
+            found.push(toolchain(&dir));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        let gcc = |flags: &str| ("gcc 13.3.0".to_owned(), flags.to_owned());
+        assert_eq!(found[0], gcc("-march=x86-64 -O3 -DNDEBUG"));
+        assert_eq!(found[1], found[0]);
+        assert_eq!(found[2], gcc("-march=x86-64"), "no build type, no -O3");
+    }
 
     #[test]
     fn days_become_dates() {
