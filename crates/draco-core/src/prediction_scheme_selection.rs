@@ -285,8 +285,10 @@ fn select_prediction_method_for_newest(
                 } else {
                     let pos_att_id = pc.named_attribute_id(GeometryAttributeType::Position);
                     let pos_quant = options.get_attribute_int(pos_att_id, "quantization_bits", -1);
-                    // Upstream's rule as of 1.5.9: at most 20 bits a position.
-                    if pos_quant > 0 && pos_quant <= 20 && 2 * pos_quant + att_quant < 64 {
+                    // Upstream's rule as of 1.5.9: at most 20 bits a position,
+                    // and `2 * pos_quant + att_quant < 64`, here without the sum:
+                    // nothing has checked `att_quant` yet, and it may overflow.
+                    if pos_quant > 0 && pos_quant <= 20 && att_quant < 64 - 2 * pos_quant {
                         is_pos_att_valid = true;
                     }
                 }

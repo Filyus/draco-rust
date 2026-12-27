@@ -19,6 +19,12 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- EdgeBreaker streams at speeds 0 to 5 carry the attributes in the order C++
+  Draco writes them, which is that of the mesh. The position used to go first
+  whatever its place, so a mesh with another attribute before it gave a valid
+  stream of the same size but not the same bytes, and decoded with its
+  attributes reordered. One before the position that predicts from it goes
+  last, as upstream has it.
 - Texture coordinates beside positions quantized to 21 bits, at speeds 0 to 3,
   are coded as C++ Draco 1.5.9 codes them. The portable predictor was still
   used at 21 bits, where upstream stops at 20, so the bytes differed. Streams

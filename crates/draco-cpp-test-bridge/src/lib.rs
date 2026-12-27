@@ -34,6 +34,7 @@ mod ffi {
         pub num_faces: u32,
         pub num_attributes: u32,
         pub encode_time_ns: i64,
+        pub output_hash: u64,
     }
 
     /// Decode profiling result structure from C++
@@ -220,6 +221,8 @@ mod ffi {
             encoding_speed: c_int,
             decoding_speed: c_int,
             quantization_bits: c_int,
+            normal_bits: c_int,
+            uv_bits: c_int,
             iterations: u32,
             result: *mut DracoReencodeProfileResult,
         ) -> c_int;
@@ -361,6 +364,16 @@ pub struct CppReencodeProfileResult {
     pub num_attributes: u32,
     /// `encode_time_us` before rounding: the mean nanoseconds of one encode.
     pub encode_time_ns: i64,
+    /// [`stream_hash`] of the encoded bytes.
+    pub output_hash: u64,
+}
+
+/// The FNV-1a hash the C++ profiler takes of what it encoded, to compare a
+/// stream with its by more than the length.
+pub fn stream_hash(stream: &[u8]) -> u64 {
+    stream.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// Check if the C++ test bridge is available
@@ -737,13 +750,32 @@ pub fn profile_cpp_encode(
     None
 }
 
-/// Profile C++ re-encoding of a mesh decoded from existing .drc bytes.
-#[cfg(not(cpp_test_bridge_disabled))]
+/// Profile C++ re-encoding of a mesh decoded from existing .drc bytes, with
+/// only the positions quantized.
 pub fn profile_cpp_reencode_mesh(
     encoded_data: &[u8],
     encoding_speed: i32,
     decoding_speed: i32,
     quantization_bits: i32,
+    iterations: u32,
+) -> Option<CppReencodeProfileResult> {
+    profile_cpp_reencode_mesh_quantized(
+        encoded_data,
+        encoding_speed,
+        decoding_speed,
+        [quantization_bits, 0, 0],
+        iterations,
+    )
+}
+
+/// [`profile_cpp_reencode_mesh`] with the bits of positions, normals and
+/// texture coordinates. Zero leaves normals or texture coordinates unquantized.
+#[cfg(not(cpp_test_bridge_disabled))]
+pub fn profile_cpp_reencode_mesh_quantized(
+    encoded_data: &[u8],
+    encoding_speed: i32,
+    decoding_speed: i32,
+    [quantization_bits, normal_bits, uv_bits]: [i32; 3],
     iterations: u32,
 ) -> Option<CppReencodeProfileResult> {
     let mut result = ffi::DracoReencodeProfileResult {
@@ -756,6 +788,7 @@ pub fn profile_cpp_reencode_mesh(
         num_faces: 0,
         num_attributes: 0,
         encode_time_ns: 0,
+        output_hash: 0,
     };
 
     let status = unsafe {
@@ -765,6 +798,8 @@ pub fn profile_cpp_reencode_mesh(
             encoding_speed,
             decoding_speed,
             quantization_bits,
+            normal_bits,
+            uv_bits,
             iterations,
             &mut result,
         )
@@ -784,15 +819,16 @@ pub fn profile_cpp_reencode_mesh(
         num_faces: result.num_faces,
         num_attributes: result.num_attributes,
         encode_time_ns: result.encode_time_ns,
+        output_hash: result.output_hash,
     })
 }
 
 #[cfg(cpp_test_bridge_disabled)]
-pub fn profile_cpp_reencode_mesh(
+pub fn profile_cpp_reencode_mesh_quantized(
     _encoded_data: &[u8],
     _encoding_speed: i32,
     _decoding_speed: i32,
-    _quantization_bits: i32,
+    _bits: [i32; 3],
     _iterations: u32,
 ) -> Option<CppReencodeProfileResult> {
     None

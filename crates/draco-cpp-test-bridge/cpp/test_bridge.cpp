@@ -259,7 +259,16 @@ struct DracoReencodeProfileResult {
     uint32_t num_faces;
     uint32_t num_attributes;
     int64_t encode_time_ns;     // encode_time_us before rounding
+    uint64_t output_hash;       // FNV-1a of the encoded bytes
 };
+
+static uint64_t fnv1a(const char* data, size_t size) {
+    uint64_t hash = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < size; ++i) {
+        hash = (hash ^ static_cast<uint8_t>(data[i])) * 0x100000001b3ull;
+    }
+    return hash;
+}
 
 // Detailed profiling of encoding stages
 // Returns 0 on success, -1 on error
@@ -362,6 +371,8 @@ int draco_profile_reencode_mesh(
     int encoding_speed,
     int decoding_speed,
     int quantization_bits,
+    int normal_bits,
+    int uv_bits,
     uint32_t iterations,
     DracoReencodeProfileResult* result
 ) {
@@ -401,6 +412,13 @@ int draco_profile_reencode_mesh(
         draco::Encoder encoder;
         encoder.SetSpeedOptions(encoding_speed, decoding_speed);
         encoder.SetAttributeQuantization(draco::GeometryAttribute::POSITION, quantization_bits);
+        // Zero leaves the attribute as it is, unquantized.
+        if (normal_bits > 0) {
+            encoder.SetAttributeQuantization(draco::GeometryAttribute::NORMAL, normal_bits);
+        }
+        if (uv_bits > 0) {
+            encoder.SetAttributeQuantization(draco::GeometryAttribute::TEX_COORD, uv_bits);
+        }
         draco::EncoderBuffer buffer;
         auto encoder_end = std::chrono::steady_clock::now();
 
@@ -424,6 +442,9 @@ int draco_profile_reencode_mesh(
             std::chrono::duration_cast<std::chrono::nanoseconds>(all_end - all_start).count();
 
         result->output_size = buffer.size();
+        if (iter + 1 == iterations) {
+            result->output_hash = fnv1a(buffer.data(), buffer.size());
+        }
     }
 
     result->encoder_setup_us = rounded_ns_to_us(total_encoder_setup_ns / iterations);

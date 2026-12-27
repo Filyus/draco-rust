@@ -24,6 +24,7 @@ use crate::point_cloud_encoder::GeometryEncoder;
 use crate::prediction_scheme::{
     EntryToPointIdMap, PredictionSchemeMethod, PredictionSchemeTransformType,
 };
+use crate::prediction_scheme_selection::select_prediction_method;
 use crate::sequential_attribute_encoder::{
     select_sequential_encoder, SequentialAttributeEncoder, SequentialAttributeEncoderType,
 };
@@ -1625,24 +1626,66 @@ impl MeshEncoder {
         Ok(())
     }
 
+    /// The attribute groups of an EdgeBreaker stream in the order they are
+    /// written, each with its attribute connectivity: -1 for the positions.
+    ///
+    /// Upstream makes one encoder an attribute, in the order of the mesh, and
+    /// `RearrangeAttributesEncoders` then takes them in passes, leaving out one
+    /// that predicts from an attribute not yet taken. Only the position is
+    /// predicted from, so an attribute before it that does so waits for the
+    /// second pass.
+    fn split_attribute_groups(&self, mesh: &Mesh) -> Vec<(i8, Vec<i32>)> {
+        let positions: Vec<i32> = (0..mesh.num_attributes())
+            .filter(|&i| mesh.attribute(i).attribute_type() == GeometryAttributeType::Position)
+            .collect();
+        let first_position = positions.first().copied();
+        let groups = self
+            .edgebreaker_attribute_connectivity
+            .iter()
+            .enumerate()
+            .map(|(data_id, connectivity)| (data_id as i8, connectivity.attribute_id));
+        let mut before = Vec::new();
+        let mut waiting = Vec::new();
+        let mut after = Vec::new();
+        for (data_id, att_id) in groups {
+            let group = (data_id, vec![att_id]);
+            match first_position {
+                Some(position) if att_id > position => after.push(group),
+                Some(_) if self.predicts_from_position(att_id) => waiting.push(group),
+                _ => before.push(group),
+            }
+        }
+        if !positions.is_empty() {
+            before.push((-1, positions));
+        }
+        before.extend(after);
+        before.extend(waiting);
+        before
+    }
+
+    /// Whether the scheme chosen for `att_id` reads the position.
+    fn predicts_from_position(&self, att_id: i32) -> bool {
+        // An attribute coded as it is has no prediction scheme.
+        let decoder_type = self.decoder_type_for_attribute(att_id);
+        if decoder_type == 0 {
+            return false;
+        }
+        let scheme = match self.options.get_attribute_prediction_scheme(att_id) {
+            -1 => select_prediction_method(att_id, &self.options, self) as i32,
+            explicit => explicit,
+        };
+        // The geometric normal scheme (6) works on octahedral coordinates, which
+        // only quantized normals (type 3) have. Any other attribute it is chosen
+        // for is delta coded, and that reads no position.
+        matches!(scheme, 3 | 5) || (scheme == 6 && decoder_type == 3)
+    }
+
     fn encode_edgebreaker_attributes_split(&mut self, out_buffer: &mut EncoderBuffer) -> Status {
         let mesh = self
             .mesh
             .as_ref()
             .expect("mesh must be set before encoding");
-        let mut groups: Vec<(i8, Vec<i32>)> = Vec::new();
-        let mut position_attrs = Vec::new();
-        for i in 0..mesh.num_attributes() {
-            if mesh.attribute(i).attribute_type() == GeometryAttributeType::Position {
-                position_attrs.push(i);
-            }
-        }
-        if !position_attrs.is_empty() {
-            groups.push((-1, position_attrs));
-        }
-        for (data_id, attr_conn) in self.edgebreaker_attribute_connectivity.iter().enumerate() {
-            groups.push((data_id as i8, vec![attr_conn.attribute_id]));
-        }
+        let groups = self.split_attribute_groups(mesh);
 
         // The group count is one byte in the bitstream, so a mesh needing more
         // groups than that cannot be described. Truncating wrote a stream that
@@ -2493,6 +2536,37 @@ mod tests {
             .encode(&options, &mut buffer)
             .expect("sequential encode should ignore edgebreaker_method");
         assert!(!buffer.data().is_empty());
+    }
+
+    /// The order of the attributes is chosen before their bit counts are
+    /// checked, so an absurd one must get as far as that error.
+    #[test]
+    fn absurd_texture_bits_before_the_position_are_an_error() {
+        let positions = tiny_triangle_mesh();
+        let mut mesh = Mesh::new();
+        mesh.set_num_points(3);
+        let mut texture = PointAttribute::new();
+        texture.init(
+            GeometryAttributeType::TexCoord,
+            2,
+            DataType::Float32,
+            false,
+            3,
+        );
+        mesh.add_attribute(texture);
+        mesh.add_attribute(positions.attribute(0).clone());
+        mesh.set_num_faces(1);
+        mesh.set_face(FaceIndex(0), positions.face(FaceIndex(0)));
+
+        let mut options = EncoderOptions::new();
+        options.set_global_int("encoding_speed", 1);
+        options.set_global_int("decoding_speed", 1);
+        options.set_encoding_method(1);
+        options.set_attribute_int(0, "quantization_bits", i32::MAX);
+        options.set_attribute_int(1, "quantization_bits", 14);
+        let mut encoder = MeshEncoder::new();
+        encoder.set_mesh(mesh);
+        assert!(encoder.encode(&options, &mut EncoderBuffer::new()).is_err());
     }
 
     #[cfg(not(feature = "edgebreaker_valence_encode"))]

@@ -769,3 +769,201 @@ fn asymmetric_speeds_match_cpp() {
         )
     );
 }
+
+/// The mesh of `sample` with its position, normal and texture coordinates
+/// added in `order`.
+fn build_in_order(sample: &Sample, order: [GeometryAttributeType; 3]) -> Mesh {
+    let num_points = sample.positions.len() / 3;
+    let mut mesh = Mesh::new();
+    mesh.set_num_points(num_points);
+    for kind in order {
+        let (components, values) = match kind {
+            GeometryAttributeType::Position => (3, &sample.positions),
+            GeometryAttributeType::Normal => (3, sample.normals.as_ref().unwrap()),
+            _ => (2, sample.uvs.as_ref().unwrap()),
+        };
+        add_float_attribute(&mut mesh, kind, components, values, num_points);
+    }
+    mesh.set_num_faces(sample.faces.len() / 3);
+    for (face, corners) in sample.faces.as_chunks::<3>().0.iter().enumerate() {
+        mesh.set_face(FaceIndex(face as u32), corners.map(PointIndex));
+    }
+    mesh
+}
+
+/// EdgeBreaker writes the attributes in the order of the mesh, save one that
+/// predicts from a position it precedes, which goes last. Every other test here
+/// adds the position first, where the two orders cannot be told apart.
+#[test]
+fn attributes_before_the_position_are_written_where_cpp_writes_them() {
+    use draco_core::decoder_buffer::DecoderBuffer;
+    use draco_core::mesh_decoder::MeshDecoder;
+    use GeometryAttributeType::{Normal, Position, TexCoord};
+
+    if !draco_cpp_test_bridge::is_available() {
+        println!("SKIP attribute order parity: no C++ bridge");
+        return;
+    }
+
+    let encode = |mesh: &Mesh, options: &EncoderOptions| {
+        let mut encoder = MeshEncoder::new();
+        encoder.set_mesh(mesh.clone());
+        let mut buffer = EncoderBuffer::new();
+        encoder.encode(options, &mut buffer).expect("encode");
+        buffer.data().to_vec()
+    };
+    let decode = |stream: &[u8]| {
+        let mut mesh = Mesh::new();
+        MeshDecoder::new()
+            .decode(&mut DecoderBuffer::new(stream), &mut mesh)
+            .expect("decode");
+        mesh
+    };
+
+    for sample in [grid(9, (true, true, false)), fan(48)] {
+        for order in [
+            [Position, Normal, TexCoord],
+            [Position, TexCoord, Normal],
+            [Normal, Position, TexCoord],
+            [TexCoord, Position, Normal],
+            [Normal, TexCoord, Position],
+            [TexCoord, Normal, Position],
+        ] {
+            // Both encoders start from what this lossless stream decodes to.
+            let mut lossless = EncoderOptions::new();
+            lossless.set_encoding_method(0);
+            let source = encode(&build_in_order(&sample, order), &lossless);
+            let mesh = decode(&source);
+
+            // Unquantized, an attribute predicts from nothing and never waits.
+            for (normal_bits, uv_bits) in [
+                (NORMAL_BITS, UV_BITS),
+                (NORMAL_BITS, 0),
+                (0, UV_BITS),
+                (0, 0),
+            ] {
+                for speed in 0..=10 {
+                    let mut options = EncoderOptions::new();
+                    options.set_global_int("encoding_speed", speed);
+                    options.set_global_int("decoding_speed", speed);
+                    for id in 0..mesh.num_attributes() {
+                        let bits = match mesh.attribute(id).attribute_type() {
+                            Position => POSITION_BITS,
+                            Normal => normal_bits,
+                            _ => uv_bits,
+                        };
+                        if bits > 0 {
+                            options.set_attribute_int(id, "quantization_bits", bits);
+                        }
+                    }
+                    let rust = encode(&mesh, &options);
+                    let cpp = draco_cpp_test_bridge::profile_cpp_reencode_mesh_quantized(
+                        &source,
+                        speed,
+                        speed,
+                        [POSITION_BITS, normal_bits, uv_bits],
+                        1,
+                    )
+                    .expect("C++ re-encode");
+                    let case = format!(
+                        "{}, {order:?}, normals {normal_bits} bits, texture {uv_bits} bits, speed {speed}",
+                        sample.name
+                    );
+                    assert_eq!(rust.len(), cpp.output_size, "{case}: size");
+                    assert_eq!(
+                        draco_cpp_test_bridge::stream_hash(&rust),
+                        cpp.output_hash,
+                        "{case}: bytes"
+                    );
+                    assert_eq!(decode(&rust).num_faces(), mesh.num_faces(), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// Normals that are integers already have no octahedral coordinates, so the
+/// geometric normal scheme cannot be built for them: they are delta coded, wait
+/// for no position, and keep their place before it.
+#[test]
+fn integer_normals_before_the_position_stay_there_as_in_cpp() {
+    use draco_core::decoder_buffer::DecoderBuffer;
+    use draco_core::mesh_decoder::MeshDecoder;
+
+    if !draco_cpp_test_bridge::is_available() {
+        println!("SKIP integer normal order parity: no C++ bridge");
+        return;
+    }
+
+    let encode = |mesh: &Mesh, options: &EncoderOptions| {
+        let mut encoder = MeshEncoder::new();
+        encoder.set_mesh(mesh.clone());
+        let mut buffer = EncoderBuffer::new();
+        encoder.encode(options, &mut buffer).expect("encode");
+        buffer.data().to_vec()
+    };
+
+    let sample = grid(9, (true, false, false));
+    let num_points = sample.positions.len() / 3;
+    let mut normals = PointAttribute::new();
+    normals.init(
+        GeometryAttributeType::Normal,
+        3,
+        DataType::Int16,
+        false,
+        num_points,
+    );
+    let values: Vec<u8> = sample
+        .normals
+        .iter()
+        .flatten()
+        .flat_map(|&v| ((v * 1000.0) as i16).to_le_bytes())
+        .collect();
+    normals.buffer_mut().update(&values, Some(0));
+
+    let mut mesh = Mesh::new();
+    mesh.set_num_points(num_points);
+    mesh.add_attribute(normals);
+    add_float_attribute(
+        &mut mesh,
+        GeometryAttributeType::Position,
+        3,
+        &sample.positions,
+        num_points,
+    );
+    mesh.set_num_faces(sample.faces.len() / 3);
+    for (face, corners) in sample.faces.as_chunks::<3>().0.iter().enumerate() {
+        mesh.set_face(FaceIndex(face as u32), corners.map(PointIndex));
+    }
+
+    // Both encoders start from what this lossless stream decodes to.
+    let mut lossless = EncoderOptions::new();
+    lossless.set_encoding_method(0);
+    let source = encode(&mesh, &lossless);
+    let mut mesh = Mesh::new();
+    MeshDecoder::new()
+        .decode(&mut DecoderBuffer::new(&source), &mut mesh)
+        .expect("decode");
+
+    for speed in 0..=10 {
+        let mut options = EncoderOptions::new();
+        options.set_global_int("encoding_speed", speed);
+        options.set_global_int("decoding_speed", speed);
+        options.set_attribute_int(1, "quantization_bits", POSITION_BITS);
+        let rust = encode(&mesh, &options);
+        let cpp = draco_cpp_test_bridge::profile_cpp_reencode_mesh_quantized(
+            &source,
+            speed,
+            speed,
+            [POSITION_BITS, 0, 0],
+            1,
+        )
+        .expect("C++ re-encode");
+        assert_eq!(rust.len(), cpp.output_size, "speed {speed}: size");
+        assert_eq!(
+            draco_cpp_test_bridge::stream_hash(&rust),
+            cpp.output_hash,
+            "speed {speed}: bytes"
+        );
+    }
+}
