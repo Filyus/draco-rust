@@ -477,3 +477,41 @@ fn parity_encode_bytes_speeds_outside_the_documented_range() {
         );
     }
 }
+
+/// A few hundred values over an alphabet of up to 2^16 symbols, which the
+/// symbol coder counts, prices and writes by the symbols that occur rather
+/// than by the alphabet.
+#[test]
+fn parity_encode_bytes_small_meshes_at_fine_quantization() {
+    if !draco_cpp_test_bridge::is_available() {
+        println!("Skipping test - C++ bridge not available");
+        return;
+    }
+
+    for grid_size in [2usize, 3, 4, 6, 9, 14, 21] {
+        let (mut positions, faces) = create_grid_mesh_data(grid_size);
+        // Uneven, so that the corrections spread over the alphabet.
+        for (i, value) in positions.iter_mut().enumerate() {
+            *value += (i as f32 * 1.7).sin() * 0.3;
+        }
+        let rust_mesh = create_rust_mesh(&positions, &faces);
+        for quantization_bits in [8, 11, 14, 16, 18] {
+            for speed in 0..=10 {
+                let cpp = draco_cpp_test_bridge::encode_cpp_mesh(
+                    &positions,
+                    &faces,
+                    speed,
+                    speed,
+                    quantization_bits,
+                )
+                .expect("C++ encoding failed");
+                let rust = encode_rust(&rust_mesh, speed, quantization_bits);
+                assert_eq!(
+                    find_first_difference(&rust, &cpp),
+                    None,
+                    "grid {grid_size}, {quantization_bits} bits, speed {speed}"
+                );
+            }
+        }
+    }
+}
