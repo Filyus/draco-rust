@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-168 rounds: 118 landed, 22 diagnostic, 15 null, 8 retracted, 5 rejected.
+169 rounds: 118 landed, 23 diagnostic, 15 null, 8 retracted, 5 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -209,6 +209,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Real Models From One Source Stream](#real-models-from-one-source-stream) | landed | car encode at speed 1 `3.88x -> 1.90x`, bunny (drc) at speed 4 `1.54x -> 2.09x`, harness only |
 | [Symbol Tables Over The Symbols That Occur](#symbol-tables-over-the-symbols-that-occur) | landed | 8 faces at 16 bits encode `0.36-0.40x -> 6.7-12x`, 244-face sphere decode `0.77-0.83x -> 2.3-3.1x`, same bytes |
 | [What The Symbol Table Thresholds Rest On](#what-the-symbol-table-thresholds-rest-on) | landed | speed-10 encode at 16-18 bits, 722 to 12,082 faces: `0.75-0.87` of the time a binary search takes, in the cells that gain most, same bytes |
+| [What The C++ Compiler Does To Speed 10](#what-the-c-compiler-does-to-speed-10) | diagnostic | synthetic encode `3.10x` with MSVC, `1.67x` with gcc on the same laptop |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -9239,3 +9240,46 @@ of the 4 GB it was allowed in the other 11, and so did all 300 cells of
 `small_mesh_matrix`.
 
 Verdict: **landed**.
+
+## What The C++ Compiler Does To Speed 10
+
+2026-12-27. The laptop and a cloud Xeon disagreed at speed 10:
+synthetic encode `3.10x` against `1.64x`, decode `2.02x`
+against `3.15x`, large sequential encode `4.52-4.90x` against `1.82-2.61x`. The
+port's own times are close on all of them. What moves is C++.
+
+Microseconds per 1,000 faces, seeded sweep at speed 10:
+
+| C++ build | C++ encode | C++ decode | encode | decode |
+| --- | ---: | ---: | ---: | ---: |
+| laptop, MSVC 19.44 | `54.6` | `20.1` | `3.10x` | `2.02x` |
+| laptop, gcc 15.2 in WSL | `30.6` | `21.6` | `1.67x` | `1.95x` |
+| cloud, gcc 13.3 | `37.7` | `35.6` | `1.69x` | `3.07x` |
+| cloud, clang 18 | `52.9` | `21.1` | `2.35x` | `1.74x` |
+
+**Encode.** C++ Draco appends each face index through `EncoderBuffer::Encode`,
+which is a `std::vector::insert` of a few bytes. gcc inlines the insert into the
+loop; MSVC and clang call it, and it calls `memmove`. The index loop alone, on
+a 257 x 257 grid: `61` with MSVC, `40` with clang, `8.5` with gcc.
+
+**Decode.** gcc 13 compiles the 12-byte copy in
+`AttributeQuantizationTransform::InverseTransformAttribute` to `rep movsq`,
+whose start-up dwarfs the copy. The function takes `18.4` of `40.0` on a
+100 x 100 grid, and `0.8` with clang. Rebuilding that one file with
+`-mstringop-strategy=libcall` took the whole decode from `47.7-56.6` to
+`27.0-36.1` in three alternating runs. That copy accounts for most of the
+gap between the cloud's `3x` and the other builds.
+
+**Large sequential encode.** The compiler explains the laptop's step from
+`4.52-4.90x` to `3.21-3.53x`. In the cloud part of the rest is page faults on
+fresh output buffers, which weigh more on the faster side: told to keep freed
+memory, glibc gives `2.22x` instead of `1.67x` at 600 x 600 and `2.11x` instead
+of `1.71x` at 1200 x 1200, and no real change at 257 x 257, one run of each. The remainder was
+not traced. With gcc the result also depends on link order: `libdraco.a` holds
+several weak copies of `EncodeVarint<uint32_t>`, and linking the one with the
+insert inlined halved the C++ encode in WSL, `72.8` to `34.9`.
+
+The MSVC build is Draco's ordinary CMake Release, without debug iterators, so
+the published figures are right for Windows and say so now.
+
+Verdict: **diagnostic**.

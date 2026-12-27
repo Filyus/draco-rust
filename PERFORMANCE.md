@@ -143,6 +143,27 @@ meshes in each run, then the median of three runs.
 Across speeds, Rust encoded 1.78-3.36x and decoded 1.29-2.00x as fast
 as C++; speed 10 had the largest median advantage on both paths.
 
+The speed 10 row holds for C++ built with MSVC. Against gcc the encode advantage
+is about half of it: see [What The C++ Compiler Changes](#what-the-c-compiler-changes).
+
+### What The C++ Compiler Changes
+
+The native C++ Draco ratios here are against a build made with MSVC in Draco's
+ordinary CMake Release configuration (`/O2 /Ob2 /DNDEBUG`, cl 19.44). At speed
+10 the ratio depends strongly on that choice. The same sources, C++/Rust, measured 2026-12-27:
+
+| speed 10 | laptop, MSVC | laptop, gcc 15.2 (WSL) | cloud Xeon, gcc 13.3 | cloud Xeon, clang 18 |
+| --- | ---: | ---: | ---: | ---: |
+| synthetic meshes, encode | `3.10x` | `1.67x` | `1.69x` | `2.35x` |
+| synthetic meshes, decode | `2.02x` | `1.95x` | `3.07x` | `1.74x` |
+| large sequential, encode | `4.52-4.90x` | `3.21-3.53x` | `1.78-2.57x` | `2.24-3.18x` |
+
+At speeds 0-9 the sweep reads `1.80-2.58x` encode and `1.33-1.60x` decode with
+MSVC on the laptop, `1.46-1.89x` and `1.06-1.26x` with gcc there. The MSVC
+column was measured on a slightly earlier build than the others, which differs
+only in symbol tables on small meshes. The causes are in the
+[log](PERFORMANCE-LOG.md#what-the-c-compiler-does-to-speed-10).
+
 ### Point clouds
 
 The [point-cloud matrix](#point-clouds-both-operations-one-process)
@@ -400,6 +421,10 @@ DRACO_CPP_BUILD_DIR=... DRACO_CPP_SOURCE_DIR=.../src cargo run --release \
 
 Measured 2026-12-22 at `ab401149` on one logical CPU of a Ryzen AI 7 350 against stock C++ Draco 1.5.9 Release.
 Untimed output matched C++ bytes on all grids.
+
+**These ratios are for C++ built with MSVC.** Against gcc 15 on the same laptop
+the encode reads `3.21-3.53x` and the decode `1.61-1.93x`: see
+[What The C++ Compiler Changes](#what-the-c-compiler-changes).
 
 `model_matrix --table=large_sequential`, generated grids at speed 10, microseconds: the median of its rounds with the range across them, 10-bit positions.
 
