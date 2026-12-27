@@ -2,6 +2,8 @@
 
 C++ time over Rust time, so above `1x` Rust is faster. A figure is the median over the cells of that part of one `tools/perf-suite` run; with several runs it is their median, with the range across them. Each row shows the runs of the newest commit measured there.
 
+C++ Draco is its own ordinary CMake Release build, without link-time optimization. Rust is this repository's release profile, which has it (`lto = "fat"`, one codegen unit).
+
 Read the ratios and not the times: GitHub's machines are shared, and two runs may land on different processors.
 
 ## Encode
@@ -40,17 +42,21 @@ Read the ratios and not the times: GitHub's machines are shared, and two runs ma
 
 ## Systems
 
-| system | C++ compiler | processor | C++ flags | commit | last run | runs | cells with different output |
-| --- | --- | --- | --- | --- | --- | ---: | ---: |
-| github-linux-arm64-clang: Ubuntu 24.04.5 LTS aarch64 | Clang 18.1.3 | Neoverse-N2 | `-O3 -DNDEBUG` | `6c4c8962` | 2026-12-27 | 1 | 0 |
-| github-linux-arm64-gcc: Ubuntu 24.04.5 LTS aarch64 | gcc 13.3.0 | Neoverse-N2 | `-O3 -DNDEBUG` | `6a368f4a` | 2026-12-27 | 1 | 0 |
-| github-linux-arm64-gcc: Ubuntu 24.04.5 LTS aarch64 | gcc 13.3.0 | Neoverse-V3 | `-O3 -DNDEBUG` | `6c4c8962` | 2026-12-27 | 1 | 0 |
-| github-linux-x64-clang: Ubuntu 24.04.5 LTS x86_64 | Clang 18.1.3 | AMD EPYC 7763 64-Core Processor | `-march=x86-64 -O3 -DNDEBUG` | `6a368f4a` | 2026-12-27 | 1 | 0 |
-| github-linux-x64-clang: Ubuntu 24.04.5 LTS x86_64 | Clang 18.1.3 | AMD EPYC 9V74 80-Core Processor | `-march=x86-64 -O3 -DNDEBUG` | `6c4c8962` | 2026-12-27 | 1 | 0 |
-| github-linux-x64-gcc: Ubuntu 24.04.5 LTS x86_64 | gcc 13.3.0 | AMD EPYC 9V74 80-Core Processor | `-march=x86-64 -O3 -DNDEBUG` | `6a368f4a` | 2026-12-27 | 1 | 0 |
-| github-linux-x64-gcc: Ubuntu 24.04.5 LTS x86_64 | gcc 13.3.0 | INTEL(R) XEON(R) PLATINUM 8573C | `-march=x86-64 -O3 -DNDEBUG` | `6c4c8962` | 2026-12-27 | 1 | 0 |
-| github-macos-arm64-clang: macOS 15.8.3 aarch64 | AppleClang 17.0.0.17000013 | Apple M1 (Virtual) | `-O3 -DNDEBUG` | `6c4c8962` | 2026-12-27 | 1 | 0 |
-| github-macos-x64-clang: macOS 15.8.3 x86_64 | AppleClang 17.0.0.17000013 | Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz | `-O3 -DNDEBUG` | `6c4c8962` | 2026-12-27 | 1 | 0 |
-| github-windows-arm64-msvc: Microsoft Windows [Version 10.0.26200.10251] aarch64 | MSVC 19.52.37032.0 | Cobalt 100 | `/DWIN32 /D_WINDOWS /W3 /GR /EHsc /MD /O2 /Ob2 /DNDEBUG` | `6c4c8962` | 2026-12-27 | 1 | 0 |
-| github-windows-x64-msvc: Microsoft Windows [Version 10.0.26100.34034] x86_64 | MSVC 19.52.37032.0 | INTEL(R) XEON(R) PLATINUM 8573C | `/DWIN32 /D_WINDOWS /W3 /GR /EHsc /MD /O2 /Ob2 /DNDEBUG` | `6a368f4a` | 2026-12-27 | 1 | 0 |
-| github-windows-x64-msvc: Microsoft Windows [Version 10.0.26100.34034] x86_64 | MSVC 19.52.37032.0 | Intel(R) Xeon(R) 6973P-C | `/DWIN32 /D_WINDOWS /W3 /GR /EHsc /MD /O2 /Ob2 /DNDEBUG` | `6c4c8962` | 2026-12-27 | 1 | 0 |
+| system | C++ compiler | processor | C++ flags | Rust | commit | last run | runs | cells with different output |
+| --- | --- | --- | --- | --- | --- | --- | ---: | ---: |
+| github-linux-arm64-clang: Ubuntu 24.04.5 LTS aarch64 | Clang 18.1.3 | Neoverse-N2 | `-O3 -DNDEBUG` | rustc 1.101.0 (4fe83d837 2026-12-22) | `6c4c8962` | 2026-12-27 | 1 | 0 |
+| github-linux-arm64-gcc: Ubuntu 24.04.5 LTS aarch64 | gcc 13.3.0 | Neoverse-N2 | `-O3 -DNDEBUG` | rustc 1.101.0 (4fe83d837 2026-12-22) | `6a368f4a` | 2026-12-27 | 1 | 0 |
+| github-linux-arm64-gcc: Ubuntu 24.04.5 LTS aarch64 | gcc 13.3.0 | Neoverse-V3 | `-O3 -DNDEBUG` | rustc 1.101.0 (4fe83d837 2026-12-22) | `6c4c8962` | 2026-12-27 | 1 | 0 |
+| github-linux-x64-clang: Ubuntu 24.04.5 LTS x86_64 | Clang 18.1.3 | AMD EPYC 7763 64-Core Processor | `-march=x86-64 -O3 -DNDEBUG` | rustc 1.101.0 (4fe83d837 2026-12-22) | `6a368f4a` | 2026-12-27 | 1 | 0 |
+| github-linux-x64-clang: Ubuntu 24.04.5 LTS x86_64 | Clang 18.1.3 | AMD EPYC 9V74 80-Core Processor | `-march=x86-64 -O3 -DNDEBUG` | rustc 1.101.0 (4fe83d837 2026-12-22) | `6c4c8962` | 2026-12-27 | 1 | 0 |
+| github-linux-x64-gcc: Ubuntu 24.04.5 LTS x86_64 | gcc 13.3.0 | AMD EPYC 9V74 80-Core Processor | `-march=x86-64 -O3 -DNDEBUG` | rustc 1.101.0 (4fe83d837 2026-12-22) | `6a368f4a` | 2026-12-27 | 1 | 0 |
+| github-linux-x64-gcc: Ubuntu 24.04.5 LTS x86_64 | gcc 13.3.0 | INTEL(R) XEON(R) PLATINUM 8573C | `-march=x86-64 -O3 -DNDEBUG` | rustc 1.101.0 (4fe83d837 2026-12-22) | `6c4c8962` | 2026-12-27 | 1 | 0 |
+| github-macos-arm64-clang: macOS 15.8.3 aarch64 | AppleClang 17.0.0.17000013 | Apple M1 (Virtual) | `-O3 -DNDEBUG` | rustc 1.101.0 (4fe83d837 2026-12-22) | `6c4c8962` | 2026-12-27 | 1 | 0 |
+| github-macos-x64-clang: macOS 15.8.3 x86_64 | AppleClang 17.0.0.17000013 | Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz | `-O3 -DNDEBUG` | rustc 1.101.0 (4fe83d837 2026-12-22) | `6c4c8962` | 2026-12-27 | 1 | 0 |
+| github-windows-arm64-msvc: Microsoft Windows [Version 10.0.26200.10251] aarch64 | MSVC 19.52.37032.0 | Cobalt 100 | `/DWIN32 /D_WINDOWS /W3 /GR /EHsc /MD /O2 /Ob2 /DNDEBUG` | rustc 1.101.0 (4fe83d837 2026-12-22) | `6c4c8962` | 2026-12-27 | 1 | 0 |
+| github-windows-x64-msvc: Microsoft Windows [Version 10.0.26100.34034] x86_64 | MSVC 19.52.37032.0 | INTEL(R) XEON(R) PLATINUM 8573C | `/DWIN32 /D_WINDOWS /W3 /GR /EHsc /MD /O2 /Ob2 /DNDEBUG` | rustc 1.101.0 (4fe83d837 2026-12-22) | `6a368f4a` | 2026-12-27 | 1 | 0 |
+| github-windows-x64-msvc: Microsoft Windows [Version 10.0.26100.34034] x86_64 | MSVC 19.52.37032.0 | Intel(R) Xeon(R) 6973P-C | `/DWIN32 /D_WINDOWS /W3 /GR /EHsc /MD /O2 /Ob2 /DNDEBUG` | rustc 1.101.0 (4fe83d837 2026-12-22) | `6c4c8962` | 2026-12-27 | 1 | 0 |
+
+## Notes
+
+- cloud, Intel(R) Xeon(R) Processor @ 2.10GHz, 2026-12-27 03:33:52: left out, the tree had uncommitted changes
