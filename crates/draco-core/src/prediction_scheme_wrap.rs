@@ -195,7 +195,6 @@ impl PredictionSchemeEncodingTransform<i32, i32> for PredictionSchemeWrapEncodin
 
 #[cfg(feature = "decoder")]
 pub struct PredictionSchemeWrapDecodingTransform<DataType> {
-    num_components: usize,
     min_value: DataType,
     max_value: DataType,
     max_dif: DataType,
@@ -219,11 +218,60 @@ where
 {
     pub fn new() -> Self {
         Self {
-            num_components: 0,
             min_value: DataType::default(),
             max_value: DataType::default(),
             max_dif: DataType::default(),
             _marker: PhantomData,
+        }
+    }
+}
+
+#[cfg(feature = "decoder")]
+impl PredictionSchemeWrapDecodingTransform<i32> {
+    /// The whole step for one value: clamp the prediction into the range, add
+    /// the correction, wrap once.
+    ///
+    /// The add is exact: when the `i32` sum would overflow, it is taken in
+    /// `i64`, where the value sits at most half a span outside `[min, max]` --
+    /// the correction was wrapped into `min_correction..=max_correction` on the
+    /// way in -- so the single wrap lands on the value the encoder coded. C++
+    /// performs this addition in `uint32` -- its own guard against signed
+    /// overflow -- and where the `uint32` sum wraps, its single wrap cannot
+    /// reach: the reconstruction lands a whole span away, and every later
+    /// prediction reads the aliased number. See the wrap transform section in
+    /// COMPATIBILITY.md. Both arms wrap exactly once; the unit test below
+    /// states the rule as arithmetic.
+    ///
+    /// `decode_transform_data` refuses `min > max`, so at most one test in each
+    /// pair can hold.
+    #[cold]
+    #[inline(never)]
+    fn clamp_and_wrap(&self, predicted: i32, correction: i32) -> i32 {
+        let pred = if predicted < self.min_value {
+            self.min_value
+        } else if predicted > self.max_value {
+            self.max_value
+        } else {
+            predicted
+        };
+        match pred.checked_add(correction) {
+            Some(sum) => {
+                if sum < self.min_value {
+                    sum.wrapping_add(self.max_dif)
+                } else if sum > self.max_value {
+                    sum.wrapping_sub(self.max_dif)
+                } else {
+                    sum
+                }
+            }
+            None => {
+                let sum = pred as i64 + correction as i64;
+                if sum > self.max_value as i64 {
+                    (sum - self.max_dif as i64) as i32
+                } else {
+                    (sum + self.max_dif as i64) as i32
+                }
+            }
         }
     }
 }
@@ -235,65 +283,26 @@ impl PredictionSchemeDecodingTransform<i32> for PredictionSchemeWrapDecodingTran
     }
 
     #[inline]
-    fn init(&mut self, num_components: usize) -> Status {
-        self.num_components = num_components;
+    fn init(&mut self, _num_components: usize) -> Status {
         Ok(())
     }
 
     #[inline(always)]
     fn compute_original_value(&self, predicted_vals: &[i32], data: &mut [i32]) {
-        // Left branching on purpose. Both tests are thresholds on decoded data
-        // rather than on a pattern, which is the shape where folding a branch
-        // into arithmetic usually pays -- but there is no branch here to fold:
-        // LLVM already lowers each of these pairs to two `cmov`s and an add,
-        // with no jump. Spelling the fold out by hand
-        // (`val + (under - over) * max_dif`) replaces those `cmov`s with two
-        // `setcc`, a subtract and an `imul` on the dependency chain: 10
-        // instructions against 8, and 0.9% slower on a Bunny decode.
-        //
-        // `decode_transform_data` refuses `min > max`, so at most one test in
-        // each pair can hold; that is what makes the two forms equivalent at
-        // all, and a unit test pins them against each other.
-        for i in 0..self.num_components {
-            let mut pred = predicted_vals[i];
-            if pred < self.min_value {
-                pred = self.min_value;
-            } else if pred > self.max_value {
-                pred = self.max_value;
-            }
-
-            // The add is exact: when the `i32` sum would overflow, it is taken
-            // in `i64`, where the value sits at most half a span outside
-            // `[min, max]` -- the correction was wrapped into
-            // `min_correction..=max_correction` on the way in -- so the single
-            // wrap lands on the value the encoder coded. C++ performs this
-            // addition in `uint32` -- its own guard against signed overflow --
-            // and where the `uint32` sum wraps, its single wrap cannot reach:
-            // the reconstruction lands a whole span away, and every later
-            // prediction reads the aliased number. See the wrap transform
-            // section in COMPATIBILITY.md. Both arms wrap exactly once; the
-            // unit test below states the rule as arithmetic.
-            let val = match pred.checked_add(data[i]) {
-                Some(sum) => {
-                    if sum < self.min_value {
-                        sum.wrapping_add(self.max_dif)
-                    } else if sum > self.max_value {
-                        sum.wrapping_sub(self.max_dif)
-                    } else {
-                        sum
-                    }
-                }
-                None => {
-                    let sum = pred as i64 + data[i] as i64;
-                    if sum > self.max_value as i64 {
-                        (sum - self.max_dif as i64) as i32
-                    } else {
-                        (sum + self.max_dif as i64) as i32
-                    }
-                }
+        // Values lie on a dependent chain: a prediction usually reads the value
+        // restored just before it. Written as selects, the clamp and the wrap
+        // each put their compares on that chain. Neither is needed for most
+        // values, so they are a predicted branch away instead, and the chain is
+        // the add alone.
+        let (min, span) = (self.min_value, self.max_dif as u32);
+        let in_range = |v: i32| (v.wrapping_sub(min) as u32) < span;
+        for (&predicted, value) in predicted_vals.iter().zip(data) {
+            let (sum, overflowed) = predicted.overflowing_add(*value);
+            *value = if in_range(predicted) && in_range(sum) && !overflowed {
+                sum
+            } else {
+                self.clamp_and_wrap(predicted, *value)
             };
-
-            data[i] = val;
         }
     }
 
@@ -371,7 +380,7 @@ impl PredictionSchemeDecodingTransform<i32> for PredictionSchemeWrapDecodingTran
         // Upstream refuses exactly these two cases before accepting the
         // transform; this port did not, so a crafted stream was accepted where
         // C++ rejects it. Without the first check the two range tests in
-        // `compute_original_value` stop being mutually exclusive and the port
+        // `clamp_and_wrap` stop being mutually exclusive and the port
         // silently disagrees with C++ about which one wins; without the second,
         // `1 + dif` wraps and `max_dif` comes out wrong rather than refused --
         // `min = i32::MIN, max = i32::MAX` yields 0.
@@ -408,7 +417,7 @@ mod tests {
     }
 
     /// Upstream refuses an empty range before accepting the transform. Without
-    /// this, the two range tests in `compute_original_value` can both hold for
+    /// this, the two range tests in `clamp_and_wrap` can both hold for
     /// one value, and which of them wins is then a silent difference between
     /// this port and C++ rather than something either of them decided.
     #[test]
@@ -450,16 +459,16 @@ mod tests {
     /// that touch either end of the type.
     ///
     /// Written when a branchless rewrite of this loop was tried and measured
-    /// slower (see the comment on `compute_original_value`), and kept because
-    /// it is what such a rewrite has to satisfy: the arithmetic form and this
-    /// one agree only while `min <= max`, which `decode_transform_data`
-    /// enforces, and only if the wrapping is reproduced exactly.
+    /// slower, and kept because it is what any rewrite has to satisfy: the
+    /// arithmetic form and this one agree only while `min <= max`, which
+    /// `decode_transform_data` enforces, and only if the wrapping is
+    /// reproduced exactly.
     #[test]
     fn the_wrap_matches_an_independent_statement_of_the_same_rule() {
         // The rule, stated as arithmetic rather than as branches: clamp the
         // prediction into the range, add the correction exactly, wrap once.
         // The `i64` add is what makes the wrap exact -- the overflow path of
-        // `compute_original_value` exists so this statement holds everywhere.
+        // `clamp_and_wrap` exists so this statement holds everywhere.
         fn branching(pred: i32, corr: i32, min_value: i32, max_value: i32, max_dif: i32) -> i32 {
             let pred = pred.clamp(min_value, max_value);
             let sum = pred as i64 + corr as i64;

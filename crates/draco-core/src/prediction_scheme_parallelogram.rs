@@ -8,6 +8,8 @@
 
 use crate::corner_table::CornerTable;
 use crate::geometry_attribute::{GeometryAttributeType, PointAttribute};
+#[cfg(feature = "decoder")]
+use crate::geometry_indices::VertexIndex;
 use crate::geometry_indices::{CornerIndex, INVALID_CORNER_INDEX};
 use crate::mesh_prediction_scheme_data::MeshPredictionSchemeData;
 use crate::portable_attribute::PredictionParent;
@@ -451,6 +453,68 @@ where
     }
 }
 
+/// [`PredictionSchemeDecoder::compute_original_values`] for entries of a known
+/// width.
+///
+/// An entry's prediction usually reads the entry restored just before it, so
+/// the values form one dependent chain. With the width fixed they stay in
+/// registers from the neighbours to the store; with it at run time the
+/// prediction goes through a buffer on the way, a store and a load more for
+/// every link of the chain.
+#[cfg(feature = "decoder")]
+fn restore_entries<const N: usize, DataType, Transform>(
+    transform: &Transform,
+    table: &CornerTable,
+    vertex_to_data_map: &[i32],
+    data_to_corner_map: &[u32],
+    data: &mut [DataType],
+) where
+    DataType: ParallelogramDataType,
+    Transform: PredictionSchemeDecodingTransform<DataType>,
+{
+    let (entries, _) = data.as_chunks_mut::<N>();
+    // The first entry has nothing before it, and is predicted as zero.
+    let mut previous = [DataType::default(); N];
+    for (p, &corner) in data_to_corner_map.iter().enumerate() {
+        let Some((current, decoded)) = entries.get_mut(..=p).and_then(|e| e.split_last_mut())
+        else {
+            return;
+        };
+        let predicted = parallelogram_of(CornerIndex(corner), table, vertex_to_data_map, decoded)
+            .unwrap_or(previous);
+        transform.compute_original_value(&predicted, current);
+        previous = *current;
+    }
+}
+
+/// The parallelogram prediction at `corner` from the entries in `decoded`, or
+/// `None` where one of the three neighbours is missing or not restored yet.
+#[cfg(feature = "decoder")]
+#[inline(always)]
+fn parallelogram_of<const N: usize, DataType: ParallelogramDataType>(
+    corner: CornerIndex,
+    table: &CornerTable,
+    vertex_to_data_map: &[i32],
+    decoded: &[[DataType; N]],
+) -> Option<[DataType; N]> {
+    let opposite = table.opposite(corner);
+    if opposite == INVALID_CORNER_INDEX {
+        return None;
+    }
+    // A vertex without an entry maps to a negative id, which as `u32` is past
+    // the end of any slice of entries, so one lookup answers both questions.
+    let entry = |vertex: VertexIndex| {
+        let id = *vertex_to_data_map.get(vertex.0 as usize)?;
+        decoded.get(id as u32 as usize)
+    };
+    let tip = entry(table.vertex(opposite))?;
+    let next = entry(table.vertex_after(opposite))?;
+    let prev = entry(table.vertex_before(opposite))?;
+    Some(std::array::from_fn(|c| {
+        DataType::compute_parallelogram_prediction(next[c], prev[c], tip[c])
+    }))
+}
+
 #[cfg(feature = "decoder")]
 impl<'a, DataType, Transform> PredictionSchemeDecoder<'a, DataType>
     for MeshPredictionSchemeParallelogramDecoder<'a, DataType, Transform>
@@ -496,6 +560,18 @@ where
             )));
         }
 
+        // Positions, and the reason the width is worth fixing.
+        if num_components == 3 {
+            restore_entries::<3, _, _>(
+                &self.transform,
+                table,
+                vertex_to_data_map,
+                data_to_corner_map,
+                data,
+            );
+            return Ok(());
+        }
+
         let mut pred_vals = vec![DataType::default(); num_components];
 
         // Restore the first value.
@@ -537,5 +613,94 @@ where
         buffer: &mut crate::decoder_buffer::DecoderBuffer,
     ) -> Status {
         self.transform.decode_transform_data(buffer)
+    }
+}
+
+#[cfg(all(test, feature = "decoder"))]
+mod tests {
+    use super::*;
+    use crate::decoder_buffer::DecoderBuffer;
+    use crate::prediction_scheme_wrap::PredictionSchemeWrapDecodingTransform;
+
+    /// Three components at a time restore to what each one restores to alone:
+    /// the components do not read each other, and one at a time takes the path
+    /// for a width known only at run time. Over a table with boundary edges,
+    /// vertices without an entry or whose entry comes later, and corrections
+    /// that need the clamp and the wrap.
+    #[test]
+    fn three_components_restore_as_each_one_does_alone() {
+        const SIDE: u32 = 12;
+        let faces: Vec<[VertexIndex; 3]> = (0..SIDE - 1)
+            .flat_map(|y| (0..SIDE - 1).map(move |x| y * SIDE + x))
+            .flat_map(|v| [[v, v + 1, v + SIDE], [v + 1, v + SIDE + 1, v + SIDE]])
+            .map(|face| face.map(VertexIndex))
+            .collect();
+        let mut table = CornerTable::new(0);
+        assert!(table.init(&faces));
+
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut draw = |range: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % range
+        };
+        let entries = (SIDE * SIDE) as usize;
+        let data_to_corner: Vec<u32> = (0..entries)
+            .map(|v| table.left_most_corner(VertexIndex(v as u32)).0)
+            .collect();
+        let vertex_to_data: Vec<i32> = (0..entries as i32)
+            .map(|v| match draw(10) {
+                0 => -1,
+                1 => entries as i32 - 1 - v,
+                _ => v,
+            })
+            .collect();
+        let mut mesh_data = MeshPredictionSchemeData::new();
+        mesh_data.set(&table, &data_to_corner, &vertex_to_data);
+
+        let attribute = PointAttribute::new();
+        let restore = |data: &mut [i32], num_components: usize, bounds: (i32, i32)| {
+            let mut bytes = bounds.0.to_le_bytes().to_vec();
+            bytes.extend_from_slice(&bounds.1.to_le_bytes());
+            let mut decoder = MeshPredictionSchemeParallelogramDecoder::new(
+                &attribute,
+                PredictionSchemeWrapDecodingTransform::<i32>::new(),
+                mesh_data.clone(),
+            );
+            decoder
+                .decode_prediction_data(&mut DecoderBuffer::new(&bytes))
+                .expect("a valid range");
+            let size = data.len();
+            decoder
+                .compute_original_values(data, size, num_components, None)
+                .expect("a complete table");
+        };
+
+        let mut predicted = 0;
+        for (p, &corner) in data_to_corner.iter().enumerate() {
+            let values = vec![[0i32; 3]; p];
+            let corner = CornerIndex(corner);
+            predicted +=
+                usize::from(parallelogram_of(corner, &table, &vertex_to_data, &values).is_some());
+        }
+        assert!(
+            predicted > 0 && predicted < entries - 1,
+            "{predicted} of {entries} entries have a parallelogram"
+        );
+
+        for (bounds, spread) in [((0, 2047), 40), ((-100, 155), 256), ((-5, 5), 1 << 32)] {
+            let corrections: Vec<i32> = (0..entries * 3)
+                .map(|_| (draw(spread) as i64 - spread as i64 / 2) as i32)
+                .collect();
+            let mut together = corrections.clone();
+            restore(&mut together, 3, bounds);
+            for c in 0..3 {
+                let mut alone: Vec<i32> = corrections.iter().skip(c).step_by(3).copied().collect();
+                restore(&mut alone, 1, bounds);
+                let of_three: Vec<i32> = together.iter().skip(c).step_by(3).copied().collect();
+                assert_eq!(of_three, alone, "component {c}, range {bounds:?}");
+            }
+        }
     }
 }
