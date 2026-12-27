@@ -8,6 +8,8 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.8.0](https://github.com/Filyus/draco-rust/compare/draco-core-v2.7.1...draco-core-v2.8.0) - 2026-12-27
+
 ### Added
 
 - `PointAttribute::take_packed_bytes(num_points)` moves an attribute's values
