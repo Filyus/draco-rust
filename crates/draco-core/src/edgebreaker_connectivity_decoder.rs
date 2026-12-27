@@ -196,17 +196,9 @@ impl EdgebreakerConnectivityDecoder {
                         "corner_a == corner_b in TOPOLOGY_C".to_string(),
                     ));
                 }
-                if self.corner_table.opposite(corner_a) != INVALID_CORNER_INDEX
-                    || self.corner_table.opposite(corner_b) != INVALID_CORNER_INDEX
-                {
-                    return Err(DracoError::general(
-                        "Edge already opposite in TOPOLOGY_C".to_string(),
-                    ));
-                }
 
                 let corner = CornerIndex(3 * face.0);
-                self.set_opposite_corners(corner_a, corner + 1)?;
-                self.set_opposite_corners(corner_b, corner + 2)?;
+                self.attach_new_face(corner, [(1, corner_a), (2, corner_b)], "TOPOLOGY_C")?;
 
                 let vert_a_prev = self.corner_table.vertex_before(corner_a);
                 let vert_b_next = self.corner_table.vertex_after(corner_b);
@@ -216,11 +208,7 @@ impl EdgebreakerConnectivityDecoder {
                     ));
                 }
 
-                self.corner_table.map_corner_to_vertex(corner, vertex_x);
-                self.corner_table
-                    .map_corner_to_vertex(corner + 1, vert_b_next);
-                self.corner_table
-                    .map_corner_to_vertex(corner + 2, vert_a_prev);
+                self.set_new_face_vertices(corner, [vertex_x, vert_b_next, vert_a_prev]);
                 self.corner_table
                     .set_left_most_corner(vert_a_prev, corner + 2);
 
@@ -240,17 +228,11 @@ impl EdgebreakerConnectivityDecoder {
                 // - Right: opp_corner = corner + 2, corner_l = corner + 1, corner_r = corner
                 // - Left:  opp_corner = corner + 1, corner_l = corner,     corner_r = corner + 2
                 let corner = CornerIndex(3 * face.0);
-                let (opp_corner, corner_l, corner_r) = if symbol == 3 {
-                    // Right
-                    (corner + 2, corner + 1, corner)
-                } else {
-                    // Left
-                    (corner + 1, corner, corner + 2)
-                };
+                let is_right = symbol == 3;
+                let (opp_local, r_local) = if is_right { (2, 0) } else { (1, 2) };
+                let opp_corner = corner + opp_local as u32;
 
-                // R/L links just one pair. Its two slot checks cover the
-                // entire face, so no separate preflight is needed here.
-                self.set_opposite_corners(opp_corner, corner_a)?;
+                self.attach_new_face(corner, [(opp_local, corner_a)], "TOPOLOGY_R/L")?;
                 let new_vert_index = self.corner_table.add_new_vertex();
                 traversal_decoder.on_vertex_created(new_vert_index, symbol_id, opp_corner.0 as i32);
 
@@ -260,17 +242,18 @@ impl EdgebreakerConnectivityDecoder {
                     ));
                 }
 
-                self.corner_table
-                    .map_corner_to_vertex(opp_corner, new_vert_index);
+                let vertex_r = self.corner_table.vertex_before(corner_a);
+                let vertex_l = self.corner_table.vertex_after(corner_a);
+                let vertices = if is_right {
+                    [vertex_r, vertex_l, new_vert_index]
+                } else {
+                    [vertex_l, new_vert_index, vertex_r]
+                };
+                self.set_new_face_vertices(corner, vertices);
                 self.corner_table
                     .set_left_most_corner(new_vert_index, opp_corner);
-
-                let vertex_r = self.corner_table.vertex_before(corner_a);
-                self.corner_table.map_corner_to_vertex(corner_r, vertex_r);
-                self.corner_table.set_left_most_corner(vertex_r, corner_r);
-
                 self.corner_table
-                    .map_corner_to_vertex(corner_l, self.corner_table.vertex_after(corner_a));
+                    .set_left_most_corner(vertex_r, corner + r_local as u32);
                 self.replace_active_corner(corner, "TOPOLOGY_R/L")?;
                 check_topology_split = true;
             } else if symbol == 1 {
@@ -671,6 +654,60 @@ impl EdgebreakerConnectivityDecoder {
             return Err(Self::invalid_vertex(vertex, context));
         }
         Ok(vertex.0 as usize)
+    }
+
+    /// Glues the face just created, whose first corner is `first`, to corners
+    /// of earlier faces: `links` pairs a corner of the new face, as `0..3`,
+    /// with the older corner across that edge.
+    ///
+    /// The new face's own slots are free, having just been filled, so what is
+    /// left to check is the older one: that it is a corner of an earlier face
+    /// and is not glued to anything yet. This runs once a face, so what it does
+    /// not test is worth having: checking both sides of every pair, through
+    /// [`set_opposite_corners`](Self::set_opposite_corners) and once more
+    /// ahead of it, took up to a tenth of a whole decode.
+    #[inline(always)]
+    fn attach_new_face<const N: usize>(
+        &mut self,
+        first: CornerIndex,
+        links: [(usize, CornerIndex); N],
+        context: &str,
+    ) -> Result<(), DracoError> {
+        let opposites = self.corner_table.opposite_corners.as_mut_slice();
+        if let Some((older, new)) = opposites.split_at_mut_checked(first.0 as usize) {
+            if let Some(new) = new.first_chunk_mut::<3>() {
+                let mut attached = 0;
+                for (local, corner) in links {
+                    match older.get_mut(corner.0 as usize) {
+                        Some(slot) if *slot == INVALID_CORNER_INDEX => {
+                            *slot = first + local as u32;
+                            new[local] = corner;
+                            attached += 1;
+                        }
+                        _ => break,
+                    }
+                }
+                if attached == N {
+                    return Ok(());
+                }
+            }
+        }
+        Err(Self::edge_not_free(context))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn edge_not_free(context: &str) -> DracoError {
+        DracoError::general(format!(
+            "Edge already opposite, or no such corner, in {context}"
+        ))
+    }
+
+    /// Writes the vertices of the face just created, whose first corner is
+    /// `first`.
+    #[inline(always)]
+    fn set_new_face_vertices(&mut self, first: CornerIndex, vertices: [VertexIndex; 3]) {
+        self.corner_table.corner_to_vertex_map[first.0 as usize..][..3].copy_from_slice(&vertices);
     }
 
     /// Validate both endpoints before changing either. An overwritten link
