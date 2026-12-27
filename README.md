@@ -7,9 +7,9 @@
 <p align="center">
   <a href="https://github.com/Filyus/draco-rust/actions/workflows/ci.yml"><img src="https://github.com/Filyus/draco-rust/actions/workflows/ci.yml/badge.svg" alt="Rust CI"></a>
   <a href="https://github.com/Filyus/draco-rust/actions/workflows/fuzz.yml"><img src="https://github.com/Filyus/draco-rust/actions/workflows/fuzz.yml/badge.svg?event=push" alt="Fuzz"></a>
-  <a href="https://crates.io/crates/draco-core"><img src="https://img.shields.io/crates/v/draco-core.svg?label=draco-core" alt="draco-core on crates.io"></a>
-  <a href="https://www.npmjs.com/package/@draco-rust/decoder"><img src="https://img.shields.io/npm/v/%40draco-rust%2Fdecoder?label=npm" alt="@draco-rust/decoder on npm"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
+  <a href="https://crates.io/crates/draco-core"><img src="https://badgen.net/crates/v/draco-core?label=draco-core" alt="draco-core on crates.io"></a>
+  <a href="https://www.npmjs.com/package/@draco-rust/decoder"><img src="https://badgen.net/npm/v/@draco-rust/decoder" alt="@draco-rust/decoder on npm"></a>
+  <a href="LICENSE"><img src="https://badgen.net/badge/license/Apache-2.0/blue" alt="License: Apache-2.0"></a>
 </p>
 
 <p align="center">
@@ -87,24 +87,24 @@ into and where the viewer's limits are narrower than the exporter's.
 
 ### [`draco-core`](crates/draco-core)
 
-[![crates.io](https://img.shields.io/crates/v/draco-core.svg)](https://crates.io/crates/draco-core)
-[![docs.rs](https://docs.rs/draco-core/badge.svg)](https://docs.rs/draco-core)
+[![crates.io](https://badgen.net/crates/v/draco-core)](https://crates.io/crates/draco-core)
+[![docs.rs](https://badgen.net/badge/docs.rs/latest/blue)](https://docs.rs/draco-core)
 
 The codec: Draco bitstream encode and decode for triangle meshes and point
 clouds plus the geometry model everything else speaks.
 
 ### [`draco-io`](crates/draco-io)
 
-[![crates.io](https://img.shields.io/crates/v/draco-io.svg)](https://crates.io/crates/draco-io)
-[![docs.rs](https://docs.rs/draco-io/badge.svg)](https://docs.rs/draco-io)
+[![crates.io](https://badgen.net/crates/v/draco-io)](https://crates.io/crates/draco-io)
+[![docs.rs](https://badgen.net/badge/docs.rs/latest/blue)](https://docs.rs/draco-io)
 
 Formats: OBJ, PLY, STL, binary and ASCII FBX. Each carries geometry in its own
 encoding, so nothing here touches the Draco codec.
 
 ### [`draco-gltf`](crates/draco-gltf)
 
-[![crates.io](https://img.shields.io/crates/v/draco-gltf.svg)](https://crates.io/crates/draco-gltf)
-[![docs.rs](https://docs.rs/draco-gltf/badge.svg)](https://docs.rs/draco-gltf)
+[![crates.io](https://badgen.net/crates/v/draco-gltf)](https://crates.io/crates/draco-gltf)
+[![docs.rs](https://badgen.net/badge/docs.rs/latest/blue)](https://docs.rs/draco-gltf)
 
 Whole glTF 2.0 and pinned 2.1-draft documents, losslessly: typed scene views,
 packed-geometry read/write, document-preserving Draco compression, GLB v2/v3,

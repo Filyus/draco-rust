@@ -1,9 +1,9 @@
 # draco-io
 
-[![Crates.io](https://img.shields.io/crates/v/draco-io.svg)](https://crates.io/crates/draco-io)
-[![Docs.rs](https://docs.rs/draco-io/badge.svg)](https://docs.rs/draco-io)
+[![Crates.io](https://badgen.net/crates/v/draco-io)](https://crates.io/crates/draco-io)
+[![Docs.rs](https://badgen.net/badge/docs.rs/latest/blue)](https://docs.rs/draco-io)
 [![Rust CI](https://github.com/Filyus/draco-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/Filyus/draco-rust/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/Filyus/draco-rust/blob/main/LICENSE)
+[![License](https://badgen.net/badge/license/Apache-2.0/blue)](https://github.com/Filyus/draco-rust/blob/main/LICENSE)
 
 `draco-io` reads and writes OBJ, PLY, STL and FBX geometry for the `draco-core`
 model — each format in both of its containers where it has two.
