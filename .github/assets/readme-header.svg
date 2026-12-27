@@ -6,5 +6,5 @@
 <text x="64" y="244" font-size="27" fill="#a9b8d8">in pure Rust</text>
 <text x="64" y="319" font-size="37" font-weight="700" letter-spacing="-1" fill="#ff8a3d">1.1–4.8×</text>
 <text x="64" y="348" font-size="21" fill="#a9b8d8">encode and decode speed</text>
-<text x="64" y="380" font-size="18" fill="#93a6cf">draco-core main vs C++ Draco 1.5.9</text>
+<text x="64" y="380" font-size="18" fill="#93a6cf">draco-core 2.8.0 vs C++ Draco 1.5.9</text>
 </svg>

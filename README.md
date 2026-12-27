@@ -1,6 +1,6 @@
 <!-- readme-figures: header -->
 <p align="center">
-  <img src=".github/assets/readme-header.svg" width="100%" alt="draco-rust: 3D geometry compression in pure Rust. draco-core main encodes and decodes at 1.1 to 4.8 times the speed of C++ Draco 1.5.9 built with MSVC.">
+  <img src=".github/assets/readme-header.svg" width="100%" alt="draco-rust: 3D geometry compression in pure Rust. draco-core 2.8.0 encodes and decodes at 1.1 to 4.8 times the speed of C++ Draco 1.5.9 built with MSVC.">
 </p>
 <!-- /readme-figures -->
 
@@ -34,12 +34,12 @@ is not an official Google Draco release.
 <!-- readme-figures: speed -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/speed-dark.svg">
-  <img src=".github/assets/speed-light.svg" width="100%" alt="Speed of draco-core main relative to C++ Draco 1.5.9 built with MSVC, encode and decode. Single thread, Ryzen AI 7 350, Windows x64. Real models, speeds 0 to 9: 1.6 to 2.3 and 1.2 to 2.1 times. Real models, speed 10: 2.8 to 3.5 and 2.2 to 3.4 times. Small meshes: 1.2 to 2.9 and 1.1 to 3.9 times. Synthetic meshes: 1.7 to 3.3 and 1.2 to 2.0 times. Point clouds: 2.3 to 3.8 and 2.0 to 4.7 times. Large sequential meshes: 4.6 to 4.8 and 2.1 to 2.3 times.">
+  <img src=".github/assets/speed-light.svg" width="100%" alt="Speed of draco-core 2.8.0 relative to C++ Draco 1.5.9 built with MSVC, encode and decode. Single thread, Ryzen AI 7 350, Windows x64. Real models, speeds 0 to 9: 1.4 to 2.2 and 1.2 to 2.5 times. Real models, speed 10: 2.7 to 3.2 and 2.2 to 3.5 times. Small meshes: 1.1 to 3.0 and 1.2 to 4.1 times. Synthetic meshes: 1.8 to 2.9 and 1.3 to 2.0 times. Point clouds: 2.3 to 3.6 and 2.0 to 4.7 times. Large sequential meshes: 4.5 to 4.8 and 2.2 to 2.3 times.">
 </picture>
 
 Faster than C++ Draco on real models, point clouds and both small and synthetic
 meshes. The gain depends on the mesh and the speed setting: a real model at
-speeds 0–9 typically encodes about 1.9x and decodes about 1.6x as fast. Against
+speeds 0–9 typically encodes about 1.8x and decodes about 1.7x as fast. Against
 a gcc build the lead is smaller: synthetic meshes encode 1.46–1.89x and decode
 1.06–1.26x as fast at speeds 0–9; large sequential meshes encode 3.21–3.53x as
 fast.
