@@ -10,6 +10,7 @@ const defaultWorkers = () =>
   Math.max(1, Math.min(4, (globalThis.navigator?.hardwareConcurrency ?? 4) - 1));
 const STARTUP_TIMEOUT = 10_000;
 const RETRY_DELAY = 5_000;
+const MAX_RETRY_DELAY = 300_000;
 
 function workerLimit(workers) {
   if (!Number.isSafeInteger(workers) || workers < 0) {
@@ -35,6 +36,7 @@ export function createPool(options = {}) {
   let module;
   let local;
   let retryAfter = 0;
+  let retryDelay = RETRY_DELAY;
   let warned = false;
   let disposed = false;
   let nextId = 0;
@@ -69,7 +71,11 @@ export function createPool(options = {}) {
   function failed(slot, error) {
     if (!slots.includes(slot)) return;
     if (!slot.ready) {
-      retryAfter = Date.now() + RETRY_DELAY;
+      // Workers opened together fail together and count as one attempt.
+      if (Date.now() >= retryAfter) {
+        retryAfter = Date.now() + retryDelay;
+        retryDelay = Math.min(retryDelay * 4, MAX_RETRY_DELAY);
+      }
       if (!warned) {
         warned = true;
         const script = error?.workerScript
@@ -108,6 +114,7 @@ export function createPool(options = {}) {
     if (message.type === 'ready') {
       clearTimeout(slot.timer);
       slot.ready = true;
+      retryDelay = RETRY_DELAY;
       slot.resolveReady();
     } else if (message.type === 'init-error') {
       failed(slot, workerError(message.error));
