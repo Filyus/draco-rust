@@ -102,3 +102,57 @@ function setup(options = {}) {
   await flush();
   assert.ok(workers[0].closed);
 }
+
+{
+  const { pool, workers } = setup({ workers: 1 });
+  mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  try {
+    const bytes = new Uint8Array();
+    for (const delay of [5_000, 20_000, 80_000, 300_000, 300_000]) {
+      const before = workers.length;
+      const task = pool.decode(bytes);
+      await flush();
+      assert.equal(workers.length, before + 1, 'retry once the pause expires');
+      const worker = workers.at(-1);
+      await worker.initialized.promise;
+      mock.timers.tick(9_999);
+      assert.ok(!worker.closed);
+      mock.timers.tick(1);
+      assert.ok(worker.closed, 'terminate a silent worker');
+      await assert.rejects(task, /ready in time/);
+      mock.timers.tick(delay - 1);
+      await assert.rejects(pool.decode(bytes), /ready in time/);
+      assert.equal(workers.length, before + 1);
+      mock.timers.tick(1);
+    }
+  } finally {
+    mock.timers.reset();
+    pool.dispose();
+  }
+}
+
+{
+  const { pool, workers } = setup({ workers: 1 });
+  const bytes = new Uint8Array();
+  try {
+    const start = pool.preload();
+    const first = workers[0];
+    await first.initialized.promise;
+    first.reply({ type: 'ready' });
+    await start;
+    const trapped = pool.decode(bytes);
+    const queued = pool.decode(bytes);
+    first.reply({ id: await first.posted.promise, error: { name: 'RuntimeError', message: 'trap' } });
+    await assert.rejects(trapped, WebAssembly.RuntimeError);
+    assert.ok(first.closed);
+    const replacement = workers[1];
+    await replacement.initialized.promise;
+    replacement.reply({ type: 'ready' });
+    await replacement.posted.promise;
+    replacement.dispatchEvent(new Event('error'));
+    await assert.rejects(queued, /worker failed/);
+    assert.ok(replacement.closed);
+  } finally {
+    pool.dispose();
+  }
+}

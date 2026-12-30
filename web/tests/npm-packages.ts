@@ -126,6 +126,20 @@ pool.decode(bytes, [], { transfer: true, maxFace: 1 });
   writeFileSync(join(project, 'consumer.mjs'), `
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import threads from 'node:worker_threads';
+// Record actual task replies. A startup warning followed by a successful
+// local call must not pass for a working package worker.
+const replies = new Set();
+const expectedWorkers = new Map();
+const NodeWorker = threads.Worker;
+threads.Worker = class extends NodeWorker {
+  constructor(url, options) {
+    super(url, options);
+    this.on('message', message => {
+      if ('result' in message) replies.add(url.href);
+    });
+  }
+};
 const testdata = ${JSON.stringify(testdata)};
 const fixture = async (name) => new Uint8Array(await readFile(testdata + name));
 const load = async (spec) => {
@@ -150,12 +164,10 @@ const { readDracoHeader } = await import('@draco-rust/decoder/header');
 for (const name of ${JSON.stringify(packages)}) {
   const pkg = '@draco-rust/' + name;
   const manifest = JSON.parse(await readFile(new URL(import.meta.resolve(pkg + '/package.json'))));
-  for (const entry of Object.keys(manifest.exports)) {
-    if (entry !== '.' && typeof manifest.exports[entry]?.default !== 'string') continue;
-    if (!manifest.exports[entry].default.endsWith('/index.js')) continue;
+  for (const [entry, target] of Object.entries(manifest.exports)) {
+    if (!target.default?.endsWith('/index.js')) continue;
     const spec = pkg + entry.slice(1) + '/worker.js';
-    const worker = await readFile(new URL(import.meta.resolve(spec)));
-    assert.ok(worker.length > 0, spec);
+    expectedWorkers.set(spec, import.meta.resolve(spec));
   }
 }
 assert.equal(readDracoHeader(streams.mesh).geometry, 'mesh');
@@ -401,6 +413,9 @@ for (const spec of Object.keys(decoders)) {
   pool.dispose();
   local.dispose();
 }
+
+threads.Worker = NodeWorker;
+for (const [spec, url] of expectedWorkers) assert.ok(replies.has(url), 'no task result from ' + spec);
 
 {
   const { decode_draco } = await load('@draco-rust/decoder');
