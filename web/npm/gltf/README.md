@@ -43,7 +43,7 @@ const asset = new GltfAsset(glbBytes, "2.0", {
 ```
 
 The same object is the fourth argument to `GltfAsset.withResources`. Defaults
-are 256,000,000 points for point-cloud streams, 512,000,000 faces, and 2 GiB of
+are 256,000,000 points per stream, 512,000,000 faces and 2 GiB of
 decoded attribute bytes. `threads` is accepted for API parity, but this
 WebAssembly build decodes on one thread. The release reader omits the optional
 point-cloud decoder; the writer build and converter include it.

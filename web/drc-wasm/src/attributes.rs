@@ -157,7 +157,7 @@ export interface DracoDecodeOptions {
    * halves what a worker sends back.
    */
   index?: "Uint32Array" | "auto";
-  /** Maximum points in one point-cloud stream. Defaults to 256,000,000. */
+  /** Maximum points in a mesh or point cloud. Defaults to 256,000,000. */
   maxPoints?: number;
   max_points?: number;
   /** Maximum decoded faces in one stream. Defaults to 512,000,000. */
@@ -303,16 +303,21 @@ struct DecodeFailure {
     message: String,
 }
 
-impl From<String> for DecodeFailure {
-    fn from(message: String) -> Self {
+impl DecodeFailure {
+    fn request(message: String) -> Self {
         Self {
             code: "INVALID_REQUEST",
             message,
         }
     }
-}
 
-impl DecodeFailure {
+    fn attribute(message: String) -> Self {
+        Self {
+            code: "ATTRIBUTE_ERROR",
+            message,
+        }
+    }
+
     fn bitstream(error: DracoError, data: &[u8]) -> Self {
         let mut message = error.to_string();
         let code = match error.kind() {
@@ -346,9 +351,9 @@ fn decode(
     attributes: &JsValue,
     options: Option<&Object>,
 ) -> Result<Object, DecodeFailure> {
-    let requests = parse_requests(attributes)?;
-    let compact_index = parse_compact_index(options)?;
-    let decode_options = crate::decode_options_from_js(options)?;
+    let requests = parse_requests(attributes).map_err(DecodeFailure::request)?;
+    let compact_index = parse_compact_index(options).map_err(DecodeFailure::request)?;
+    let decode_options = crate::decode_options_from_js(options).map_err(DecodeFailure::request)?;
     let mesh = crate::decode_mesh_with_options(data, &decode_options)
         .map_err(|error| DecodeFailure::bitstream(error, data))?;
     // Byte 7 of the header is the encoder type, which upstream's
@@ -361,10 +366,7 @@ fn decode(
         None => {
             for id in 0..mesh.num_attributes() {
                 let attribute = mesh.attribute(id);
-                let array = convert(&mesh, attribute, None).map_err(|message| DecodeFailure {
-                    code: "ATTRIBUTE_ERROR",
-                    message,
-                })?;
+                let array = convert(&mesh, attribute, None).map_err(DecodeFailure::attribute)?;
                 out.push(&attribute_to_js(&mesh, attribute, None, array).into());
             }
         }
@@ -391,9 +393,13 @@ fn decode(
             }
             for request in &requests {
                 let attribute = match &request.find {
-                    Find::UniqueId(unique_id) => mesh
-                        .attribute_by_unique_id(*unique_id)
-                        .ok_or_else(|| format!("no attribute has unique id {unique_id}"))?,
+                    Find::UniqueId(unique_id) => {
+                        mesh.attribute_by_unique_id(*unique_id).ok_or_else(|| {
+                            DecodeFailure::attribute(format!(
+                                "no attribute has unique id {unique_id}"
+                            ))
+                        })?
+                    }
                     Find::Semantic(attribute_type) => {
                         let id = mesh.named_attribute_id(*attribute_type);
                         if id < 0 {
@@ -406,10 +412,15 @@ fn decode(
                         .and_then(|metadata| {
                             mesh.attribute_by_unique_id(metadata.attribute_unique_id())
                         })
-                        .ok_or_else(|| format!("no attribute has metadata name {name:?}"))?,
+                        .ok_or_else(|| {
+                            DecodeFailure::attribute(format!(
+                                "no attribute has metadata name {name:?}"
+                            ))
+                        })?,
                 };
-                let array = convert(&mesh, attribute, request.target)
-                    .map_err(|error| format!("{}: {error}", label(request, attribute)))?;
+                let array = convert(&mesh, attribute, request.target).map_err(|error| {
+                    DecodeFailure::attribute(format!("{}: {error}", label(request, attribute)))
+                })?;
                 out.push(&attribute_to_js(&mesh, attribute, request.name.as_deref(), array).into());
             }
         }

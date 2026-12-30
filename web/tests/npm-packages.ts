@@ -57,6 +57,7 @@ import { createDecoderPool, type PoolOptions } from '@draco-rust/decoder/mesh/po
 import { readDracoHeader } from '@draco-rust/decoder/header';
 declare const bytes: Uint8Array;
 const header = readDracoHeader(bytes);
+const headerKind: 'mesh' | 'point_cloud' = header.geometry;
 const result = decodeDraco(bytes, [{ id: 0, name: 'position', type: 'Float32Array' }]);
 if (!result.success) {
   const code: string = result.code;
@@ -103,6 +104,14 @@ if (pooled.success) {
 decodeDraco(bytes, [{ type: 'Float32Array' }]);
 // @ts-expect-error The decoder cannot convert to Float64Array.
 decodeDraco(bytes, [{ id: 0, type: 'Float64Array' }]);
+// @ts-expect-error Reject misspelt request keys even after a valid request.
+decodeDraco(bytes, [{ id: 0 }, { id: 1, typ: 'Float32Array' }]);
+// @ts-expect-error A misspelt ceiling would leave the default limit in effect.
+decodeDraco(bytes, [], { index: 'auto', maxFace: 1 });
+// @ts-expect-error Pooled requests follow the same rules.
+pool.decode(bytes, [{ id: 0, typ: 'Float32Array' }]);
+// @ts-expect-error Task options must not mask a misspelt decode option.
+pool.decode(bytes, [], { transfer: true, maxFace: 1 });
 `);
   const tsc = fileURLToPath(new URL('../node_modules/typescript/bin/tsc', import.meta.url));
   execFileSync(process.execPath, [
@@ -134,7 +143,7 @@ const decoders = {
 };
 const { readDracoHeader } = await import('@draco-rust/decoder/header');
 assert.equal(readDracoHeader(streams.mesh).geometry, 'mesh');
-assert.equal(readDracoHeader(streams.cloud).geometry, 'point-cloud');
+assert.equal(readDracoHeader(streams.cloud).geometry, 'point_cloud');
 assert.deepEqual(readDracoHeader(streams.legacy).version, { major: 2, minor: 0 });
 assert.throws(() => readDracoHeader(streams.mesh.subarray(0, 5)), /incomplete/);
 for (const [spec, decodes] of Object.entries(decoders)) {
@@ -149,6 +158,7 @@ for (const [spec, decodes] of Object.entries(decoders)) {
       continue;
     }
     const { positions, indices } = result.meshes[0];
+    assert.equal(decodeDraco(bytes, []).geometry, readDracoHeader(bytes).geometry);
     assert.ok(positions instanceof Float32Array && positions.length > 0);
     assert.ok(indices instanceof Uint32Array);
     assert.equal(indices.length > 0, kind !== 'cloud', spec + ' ' + kind + ' faces');
@@ -179,6 +189,12 @@ const named = encode_draco({
   ],
 }, {});
 assert.ok(named.success, named.error);
+assert.equal(decodeDraco(named.bytes, [{ id: 0, type: 'Float64Array' }]).code, 'INVALID_REQUEST');
+assert.equal(decodeDraco(named.bytes, [], { index: 'bad' }).code, 'INVALID_REQUEST');
+assert.equal(decodeDraco(named.bytes, [], { maxPoints: 1 }).code, 'LIMIT_EXCEEDED');
+assert.equal(decodeDraco(named.bytes, [{ id: 999 }]).code, 'ATTRIBUTE_ERROR');
+assert.equal(decodeDraco(named.bytes, [{ metadataName: 'missing' }]).code, 'ATTRIBUTE_ERROR');
+assert.deepEqual(decodeDraco(named.bytes, [{ semantic: 'NORMAL' }]).attributes, []);
 const selected = decodeDraco(named.bytes, [{ metadataName: 'second', name: 'picked' }]);
 assert.ok(selected.success, selected.error);
 assert.equal(selected.attributes[0].name, 'picked');
@@ -207,6 +223,7 @@ for (let i = 0; i < decodedColors.length; i += 1) {
 }
 const byteColors = encode_draco({ ...quad, colors }, { color_bits: 0 });
 assert.ok(byteColors.success, byteColors.error);
+assert.equal(decodeDraco(byteColors.bytes, [{ semantic: 'COLOR', type: 'Int8Array' }]).code, 'ATTRIBUTE_ERROR');
 const byteColorDecode = decodeDracoForColor(byteColors.bytes, [{ semantic: 'COLOR' }]);
 assert.ok(byteColorDecode.success, byteColorDecode.error);
 assert.ok(byteColorDecode.attributes[0].array instanceof Uint8Array, 'zero color_bits must keep byte colors');

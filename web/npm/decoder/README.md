@@ -24,8 +24,8 @@ or `@draco-rust/decoder/mesh/pool`, `@draco-rust/decoder/mesh/three` and so on.
 
 `loadDecoder` loads the selected entry in a browser or Node. Call it once
 before using the synchronous decoder. It shares concurrent calls and keeps
-the first successful instance. Use `{ wasm }` to supply a URL, bytes or a
-compiled module.
+the first successful instance. Supply a URL, bytes or a compiled module in
+`{ wasm }` on the first call. Later calls ignore `wasm` unless loading failed.
 
 ```js
 import { loadDecoder, decodeDraco } from "@draco-rust/decoder/mesh";
@@ -68,7 +68,12 @@ for instance.
 
 Without the second argument every attribute comes back in its own type. The
 request can select by unique `id`, `semantic` or `metadataName`. Missing
-semantics are skipped. Missing IDs and metadata names are errors. For a mesh,
+semantics are skipped, so check for the attribute even after a successful
+decode. TypeScript's `noUncheckedIndexedAccess` helps catch unchecked reads.
+Missing IDs, missing metadata names and values outside the requested type's
+range give `ATTRIBUTE_ERROR`. Malformed requests give `INVALID_REQUEST`.
+
+For a mesh,
 the index is a `Uint32Array`. A third argument `{ index: "auto" }` makes it a
 `Uint16Array` wherever the points number at most 65536, half the bytes.
 `index` is `null` for a point cloud.
@@ -78,14 +83,14 @@ The same options object accepts output ceilings:
 ```js
 const result = decodeDraco(bytes, requests, {
   index: "auto",
-  maxPoints: 4_000_000, // point-cloud streams
+  maxPoints: 4_000_000, // meshes and point clouds
   maxFaces: 8_000_000,
   maxDecodedBytes: 256 * 1024 * 1024,
 });
 ```
 
-Defaults are 256,000,000 points for point-cloud streams, 512,000,000 faces,
-and 2 GiB of decoded attribute bytes. The snake_case options remain aliases.
+Defaults are 256,000,000 points, 512,000,000 faces and 2 GiB of decoded
+attribute bytes. The snake_case options remain aliases.
 Each WebAssembly instance decodes on one thread. These ceilings also work with
 `parse_drc_bytes`, `pool.decode` and the three.js loader's `decodeOptions`.
 When `success` is false, `code` identifies the failure, for example
@@ -93,7 +98,8 @@ When `success` is false, `code` identifies the failure, for example
 
 To select an entry before loading wasm, import `readDracoHeader` from
 `@draco-rust/decoder/header`. It reads the geometry kind, version, encoding and
-metadata flag. Reading the attributes requires a full decode.
+metadata flag. Its `geometry` matches the decoded result (`mesh` or
+`point_cloud`). Reading the attributes requires a full decode.
 
 ### On workers
 

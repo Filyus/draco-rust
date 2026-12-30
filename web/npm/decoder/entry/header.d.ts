@@ -1,6 +1,6 @@
 export interface DracoHeader {
   version: { major: number; minor: number };
-  geometry: 'mesh' | 'point-cloud';
+  geometry: 'mesh' | 'point_cloud';
   encoding: 'sequential' | 'edgebreaker' | 'kd-tree';
   hasMetadata: boolean;
 }

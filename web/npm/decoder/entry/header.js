@@ -11,7 +11,7 @@ export function readDracoHeader(data) {
   if (kind > 1 || method > 1) throw new TypeError('unknown Draco geometry or encoding');
   return {
     version: { major, minor },
-    geometry: kind === 1 ? 'mesh' : 'point-cloud',
+    geometry: kind === 1 ? 'mesh' : 'point_cloud',
     encoding: method === 0 ? 'sequential' : kind === 1 ? 'edgebreaker' : 'kd-tree',
     hasMetadata: (major > 1 || (major === 1 && minor >= 3)) && (flagsHigh & 0x80) !== 0,
   };
