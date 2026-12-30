@@ -1,8 +1,6 @@
-// three.js's DRACOLoader, decoding on this entry's worker pool. Everything a
-// caller sees -- load, parse, decodeDracoFile, GLTFLoader's use of it, the
-// geometry it builds -- is three's own class; only the decode is replaced, so
-// the result follows whichever three the application has.
-import { REVISION } from 'three';
+// Use three's file loader, task configuration and geometry construction
+// with this entry's decoder pool.
+import { FileLoader, REVISION } from 'three';
 import { DRACOLoader as ThreeDRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { createDecoderPool } from './pool.js';
 
@@ -51,6 +49,23 @@ export class DRACOLoader extends ThreeDRACOLoader {
     return (this.#pool ??= createDecoderPool(this.#poolOptions));
   }
 
+  load(url, onLoad, onProgress, onError) {
+    this.#disposed = false;
+    // A file response belongs to the load that started it. Calling our public
+    // parse() here would reactivate a loader disposed while the file was in flight.
+    const file = new FileLoader(this.manager);
+    file.setPath(this.path);
+    file.setResponseType('arraybuffer');
+    file.setRequestHeader(this.requestHeader);
+    file.setWithCredentials(this.withCredentials);
+    file.load(url, buffer => super.parse(buffer, onLoad, onError), onProgress, onError);
+  }
+
+  parse(buffer, onLoad, onError) {
+    this.#disposed = false;
+    return super.parse(buffer, onLoad, onError);
+  }
+
   // GLTFLoader hands us an owned bufferView. Standalone loads can share the
   // buffer through FileLoader and Cache and have to leave it intact.
   decodeGeometry(buffer, taskConfig) {
@@ -70,7 +85,8 @@ export class DRACOLoader extends ThreeDRACOLoader {
       type: attributeTypes[name],
     }));
     const transfer = useUniqueIDs && buffer instanceof ArrayBuffer;
-    const promise = this.pool.decode(buffer, requests, {
+    const pool = this.pool;
+    const promise = pool.decode(buffer, requests, {
       ...this.decodeOptions,
       transfer,
     }).then((result) => {
@@ -85,11 +101,13 @@ export class DRACOLoader extends ThreeDRACOLoader {
         })),
       });
     });
-    this.#active++;
-    const done = () => {
-      if (--this.#active === 0 && this.#disposed) this.#release();
-    };
-    promise.then(done, done);
+    if (this.#disposed && this.#poolOptions) {
+      this.#active++;
+      const done = () => {
+        if (pool === this.#pool && --this.#active === 0 && this.#disposed) this.#release();
+      };
+      promise.then(done, done);
+    }
     if (buffer instanceof ArrayBuffer) {
       const task = { key, promise, transferring: transfer };
       this.#tasks.set(buffer, task);
@@ -103,6 +121,7 @@ export class DRACOLoader extends ThreeDRACOLoader {
   }
 
   preload() {
+    this.#disposed = false;
     // Keep three's chainable API. The pool reports startup failure and a
     // later decode can retry the wasm load.
     this.pool.preload().catch(() => {});
@@ -116,12 +135,14 @@ export class DRACOLoader extends ThreeDRACOLoader {
       this.#poolOptions.workers = this.#pool.workerLimit;
       this.#pool.dispose();
       this.#pool = undefined;
+      this.#active = 0;
     }
   }
 
   dispose() {
     super.dispose();
     this.#disposed = true;
+    this.#tasks = new WeakMap();
     this.#release();
     return this;
   }

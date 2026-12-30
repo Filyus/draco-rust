@@ -604,7 +604,7 @@ for (const [spec, url] of expectedWorkers) assert.ok(replies.has(url), 'no task 
 // The three.js loader is three's own DRACOLoader, decoding on the pool, in Node
 // as in a browser: the same class GLTFLoader takes, with three as the
 // application's peer dependency.
-const { REVISION, BufferGeometry, InterleavedBufferAttribute } = await import('three');
+const { REVISION, BufferGeometry, FileLoader, InterleavedBufferAttribute } = await import('three');
 const { DRACOLoader: ThreeDRACOLoader } = await import('three/addons/loaders/DRACOLoader.js');
 const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
 const { DRACOLoader } = await import('@draco-rust/decoder/three');
@@ -658,13 +658,42 @@ const failed = await new Promise((resolve) => loader.decodeDracoFile(new ArrayBu
 assert.ok(failed instanceof Error, 'a stream that does not decode reaches onError');
 loader.dispose();
 assert.equal(loader.workerLimit, 2);
-// FileLoader can deliver multiple responses after dispose. The reopened
-// pool must finish both tasks and release its workers without another dispose.
-const late = () => new Promise((resolve, reject) => loader.parse(streams.cloud.slice().buffer, resolve, reject));
-const responses = [late(), late()];
+// Deliver real load() callbacks after disposal, separately from an explicit
+// parse() that starts using the loader again.
+const files = [];
+const loadFile = FileLoader.prototype.load;
+let responses;
+try {
+  FileLoader.prototype.load = (url, deliver) => files.push(deliver);
+  responses = [loader.loadAsync('one.drc'), loader.loadAsync('two.drc')];
+  loader.dispose();
+} finally {
+  FileLoader.prototype.load = loadFile;
+}
+assert.equal(files.length, 2);
+for (const deliver of files) deliver(streams.cloud.slice().buffer);
 const reopened = loader.pool;
 assert.ok((await Promise.all(responses)).every(Boolean));
 await assert.rejects(reopened.decode(streams.cloud), /disposed/);
+
+const retryBuffer = streams.cloud.slice().buffer;
+const parseAgain = (bytes) => new Promise((resolve, reject) => loader.parse(bytes, resolve, reject));
+const interrupted = assert.rejects(parseAgain(retryBuffer), /disposed/);
+loader.dispose();
+const retry = parseAgain(retryBuffer);
+await interrupted;
+assert.ok(await retry, 'an immediate retry must not reuse a rejected promise');
+const reused = loader.pool;
+await parseAgain(streams.cloud.slice().buffer);
+assert.equal(loader.pool, reused, 'explicit reuse keeps the workers warm');
+
+const cancelled = assert.rejects(parseAgain(streams.cloud.slice().buffer), /disposed/);
+loader.dispose();
+loader.preload();
+const warmed = loader.pool;
+await Promise.all([cancelled, warmed.preload()]);
+await parseAgain(streams.cloud.slice().buffer);
+assert.equal(loader.pool, warmed, 'old callbacks must not close a new pool');
 loader.dispose();
 
 const shared = createDecoderPool({ workers: 1 });
