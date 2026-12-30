@@ -48,6 +48,39 @@ try {
   assert.equal(tarballs.length, packages.length + 1);
   run(['install', '--silent', '--no-audit', '--no-fund', '--offline', ...tarballs.map((file) => `./${file}`)], project);
 
+  writeFileSync(join(project, 'types.mts'), `
+import { decodeDraco } from '@draco-rust/decoder/mesh';
+import { createDecoderPool, type PoolOptions } from '@draco-rust/decoder/mesh/pool';
+import { readDracoHeader } from '@draco-rust/decoder/header';
+declare const bytes: Uint8Array;
+const header = readDracoHeader(bytes);
+const result = decodeDraco(bytes, [{ id: 0, name: 'position', type: 'Float32Array' }]);
+if (!result.success) {
+  const code: string = result.code;
+  throw new Error(result.error);
+}
+const array: Float32Array<ArrayBuffer> = result.attributes[0].array;
+const label: 'position' = result.attributes[0].name;
+new Blob([array]);
+if (result.geometry === 'mesh') {
+  const index: Uint32Array<ArrayBuffer> = result.index;
+}
+const options: PoolOptions = { workers: 0 };
+const pooled = await createDecoderPool(options).decode(bytes, [{ metadataName: 'label', type: 'Uint8Array' }]);
+if (pooled.success) {
+  const array: Uint8Array<ArrayBuffer> = pooled.attributes[0].array;
+  new Blob([array]);
+}
+// @ts-expect-error A request needs a selector.
+decodeDraco(bytes, [{ type: 'Float32Array' }]);
+// @ts-expect-error The decoder cannot convert to Float64Array.
+decodeDraco(bytes, [{ id: 0, type: 'Float64Array' }]);
+`);
+  const tsc = fileURLToPath(new URL('../node_modules/typescript/bin/tsc', import.meta.url));
+  execFileSync(process.execPath, [
+    tsc, '--noEmit', '--strict', '--module', 'nodenext', '--lib', 'es2022,dom', 'types.mts',
+  ], { cwd: project, stdio: 'inherit' });
+
   writeFileSync(join(project, 'consumer.mjs'), `
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -71,8 +104,15 @@ const decoders = {
   '@draco-rust/decoder/point-cloud': { mesh: false, cloud: true, legacy: false },
   '@draco-rust/decoder/legacy': { mesh: true, cloud: true, legacy: true },
 };
+const { readDracoHeader } = await import('@draco-rust/decoder/header');
+assert.equal(readDracoHeader(streams.mesh).geometry, 'mesh');
+assert.equal(readDracoHeader(streams.cloud).geometry, 'point-cloud');
+assert.deepEqual(readDracoHeader(streams.legacy).version, { major: 2, minor: 0 });
+assert.throws(() => readDracoHeader(streams.mesh.subarray(0, 5)), /incomplete/);
 for (const [spec, decodes] of Object.entries(decoders)) {
-  const { parse_drc_bytes } = await load(spec);
+  const { parse_drc_bytes, loadDecoder, decodeDraco, decode_draco } = await import(spec);
+  assert.equal(decodeDraco, decode_draco);
+  await loadDecoder();
   for (const [kind, bytes] of Object.entries(streams)) {
     const result = parse_drc_bytes(bytes);
     assert.equal(result.success, decodes[kind], spec + ' on a ' + kind + ' stream: ' + result.error);
@@ -98,10 +138,26 @@ const { encode_draco } = await load('@draco-rust/encoder');
 const quad = { positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0]), indices: new Uint32Array([0, 1, 2, 2, 1, 3]) };
 const encoded = encode_draco(quad, { position_bits: 14 });
 assert.ok(encoded.success, encoded.error);
-const { parse_drc_bytes } = await import('@draco-rust/decoder/mesh');
+const { parse_drc_bytes, decodeDraco } = await import('@draco-rust/decoder/mesh');
 const decoded = parse_drc_bytes(encoded.bytes);
 assert.ok(decoded.success, decoded.error);
 assert.equal(decoded.meshes[0].indices.length, 6);
+
+const named = encode_draco({
+  ...quad,
+  extras: [
+    { type: 'GENERIC', dataType: 'uint8', uniqueId: 1, components: 1, values: [3, 3, 3, 3], name: 'first' },
+    { type: 'GENERIC', dataType: 'uint8', uniqueId: 2, components: 1, values: [7, 7, 7, 7], name: 'second' },
+  ],
+}, {});
+assert.ok(named.success, named.error);
+const selected = decodeDraco(named.bytes, [{ metadataName: 'second', name: 'picked' }]);
+assert.ok(selected.success, selected.error);
+assert.equal(selected.attributes[0].name, 'picked');
+assert.deepEqual(selected.attributes[0].array, new Uint8Array(4).fill(7));
+const ambiguous = decodeDraco(named.bytes, [{ semantic: 'GENERIC' }, { semantic: 'GENERIC' }]);
+assert.ok(ambiguous.success, ambiguous.error);
+assert.match(ambiguous.warnings[0], /Repeated GENERIC/);
 
 const colors = new Uint8Array([
   0, 32, 64, 255,
@@ -290,6 +346,13 @@ for (const spec of Object.keys(decoders)) {
   const overLimit = decode_draco(streams.cloud, undefined, { max_points: 1 });
   assert.equal(overLimit.success, false, 'decode_draco enforces a caller point ceiling');
   assert.match(overLimit.error, /limit|points/i);
+  assert.equal(overLimit.code, 'LIMIT_EXCEEDED');
+  assert.equal(decode_draco(streams.cloud, [], { maxPoints: 1 }).code, 'LIMIT_EXCEEDED');
+  assert.ok(decode_draco(streams.cloud, []).pointCount > 0);
+  const legacy = decode_draco(streams.legacy);
+  assert.equal(legacy.code, 'UNSUPPORTED_VERSION');
+  assert.ok(legacy.error.includes('decoder/legacy'));
+  assert.equal((await import('@draco-rust/decoder/mesh')).decodeDraco(streams.cloud).code, 'WRONG_ENTRY');
 }
 {
   const { createDecoderPool } = await import('@draco-rust/decoder/pool');

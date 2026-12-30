@@ -58,6 +58,10 @@
       "types": "./three.d.ts",
       "default": "./three.js"
     },
+    "./header": {
+      "types": "./header.d.ts",
+      "default": "./header.js"
+    },
     "./*/three": {
       "types": "./*/three.d.ts",
       "default": "./*/three.js"

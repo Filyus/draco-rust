@@ -220,6 +220,9 @@ pub(crate) fn build_packages(config: &Config, only: &[String]) -> Result<(), Str
             for file in &shared {
                 copy(file, &target.join(file.file_name().unwrap_or_default()))?;
             }
+            if package.name == "decoder" {
+                export_decoder_loader(&target)?;
+            }
             bundle_worker(&esbuild, &target)?;
             let (raw, gzip) = measure_wasm_size(&target.join("index_bg.wasm"))?;
             println!(
@@ -229,6 +232,17 @@ pub(crate) fn build_packages(config: &Config, only: &[String]) -> Result<(), Str
                 gzip as f64 / 1024.0
             );
         }
+    }
+    Ok(())
+}
+
+fn export_decoder_loader(target: &Path) -> Result<(), String> {
+    for extension in ["js", "d.ts"] {
+        let index = target.join(format!("index.{extension}"));
+        let mut glue =
+            fs::read_to_string(&index).map_err(|error| format!("{}: {error}", index.display()))?;
+        glue.push_str("\nexport { loadDecoder, decodeDraco } from './load-decoder.js';\n");
+        write(&index, &glue)?;
     }
     Ok(())
 }

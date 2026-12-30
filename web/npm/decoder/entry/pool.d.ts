@@ -1,5 +1,7 @@
 import type { DracoAttributeRequest, DracoDecodeOptions, DracoDecodeResult } from './index.js';
 import type { Pool, PoolOptions, TaskOptions } from './pool-core.js';
+export type { Pool, PoolOptions, TaskOptions } from './pool-core.js';
+export type { DracoAttributeRequest, DracoDecodeOptions, DracoDecodeResult } from './index.js';
 
 export type DecoderPoolOptions = PoolOptions;
 
@@ -11,11 +13,14 @@ export interface DecoderPool extends Pool {
    * `success: false`, as `decode_draco` returns it; a worker that fails rejects
    * the tasks it held.
    */
-  decode(
+  decode<
+    const R extends readonly DracoAttributeRequest[] | null | undefined = undefined,
+    const O extends DecodeOptions = {},
+  >(
     data: ArrayBuffer | ArrayBufferView,
-    attributes?: DracoAttributeRequest[],
-    options?: DecodeOptions,
-  ): Promise<DracoDecodeResult>;
+    attributes?: R,
+    options?: O,
+  ): Promise<DracoDecodeResult<R, O>>;
 }
 
 export function createDecoderPool(options?: DecoderPoolOptions): DecoderPool;

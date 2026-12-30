@@ -81,9 +81,23 @@ impl Default for DecodeOptions {
 }
 
 #[cfg(feature = "read")]
-fn decode_option_u64(object: &Object, name: &str) -> Result<Option<u64>, String> {
-    let value = Reflect::get(object, &JsValue::from_str(name))
-        .map_err(|_| "decode options could not be read".to_string())?;
+fn decode_option_value<'a>(
+    object: &Object,
+    names: &[&'a str],
+) -> Result<(JsValue, &'a str), String> {
+    for &name in names {
+        let value = Reflect::get(object, &JsValue::from_str(name))
+            .map_err(|_| "decode options could not be read".to_string())?;
+        if !value.is_undefined() {
+            return Ok((value, name));
+        }
+    }
+    Ok((JsValue::UNDEFINED, ""))
+}
+
+#[cfg(feature = "read")]
+fn decode_option_u64(object: &Object, names: &[&str]) -> Result<Option<u64>, String> {
+    let (value, name) = decode_option_value(object, names)?;
     if value.is_undefined() {
         return Ok(None);
     }
@@ -105,17 +119,17 @@ pub(crate) fn decode_options_from_js(object: Option<&Object>) -> Result<DecodeOp
     };
     let mut options = DecodeOptions::default();
     let mut limits = options.limits;
-    if let Some(value) = decode_option_u64(object, "max_points")? {
+    if let Some(value) = decode_option_u64(object, &["maxPoints", "max_points"])? {
         limits.max_points = value;
     }
-    if let Some(value) = decode_option_u64(object, "max_faces")? {
+    if let Some(value) = decode_option_u64(object, &["maxFaces", "max_faces"])? {
         limits.max_faces = value;
     }
-    if let Some(value) = decode_option_u64(object, "max_decoded_bytes")? {
+    if let Some(value) = decode_option_u64(object, &["maxDecodedBytes", "max_decoded_bytes"])? {
         limits.max_decoded_bytes = value;
     }
     options.limits = limits;
-    if let Some(value) = decode_option_u64(object, "threads")? {
+    if let Some(value) = decode_option_u64(object, &["threads"])? {
         options.threads = i32::try_from(value)
             .map_err(|_| "threads must fit in a non-negative 32-bit integer".to_string())?;
     }
@@ -367,7 +381,7 @@ fn parse_result_to_js(result: &ParseResult) -> JsValue {
 pub(crate) fn decode_mesh_with_options(
     data: &[u8],
     options: &DecodeOptions,
-) -> Result<Mesh, String> {
+) -> Result<Mesh, draco_core::DracoError> {
     use draco_core::decoder_buffer::DecoderBuffer;
 
     let mut mesh = Mesh::new();
@@ -386,10 +400,7 @@ pub(crate) fn decode_mesh_with_options(
     // anyway: the target has no unwinding, and the release profile aborts on
     // top of that. What actually stands between a trap and a dead page is the
     // shell's own guard around this call.
-    decoder
-        .decode(&mut buffer, &mut mesh)
-        .map(|()| mesh)
-        .map_err(|error| error.to_string())
+    decoder.decode(&mut buffer, &mut mesh).map(|()| mesh)
 }
 
 #[cfg(feature = "read")]
@@ -427,7 +438,7 @@ fn parse_drc_internal_with_options(data: &[u8], options: &DecodeOptions) -> Pars
         Err(error) => ParseResult {
             success: false,
             meshes: vec![],
-            error: Some(error),
+            error: Some(error.to_string()),
             warnings: vec![],
             attributes: vec![],
             metadata: None,

@@ -15,6 +15,7 @@ use draco_core::geometry_attribute::{GeometryAttributeType, PointAttribute};
 use draco_core::geometry_indices::{AttributeValueIndex, PointIndex};
 use draco_core::mesh::Mesh;
 use draco_core::metadata::Metadata;
+use draco_core::{DracoError, ErrorKind};
 use js_sys::{
     Array, BigInt64Array, BigUint64Array, Float32Array, Float64Array, Int16Array, Int32Array,
     Int8Array, Object, Reflect, Uint16Array, Uint32Array, Uint8Array,
@@ -57,9 +58,7 @@ pub(crate) fn metadata_to_js(metadata: &Metadata) -> JsValue {
     obj.into()
 }
 
-/// The metadata block an attribute carries, or nothing: an attribute without a
-/// metadata block of its own reports no `metadata` rather than an empty one,
-/// which keeps `attribute.metadata?.name` the shortest read.
+/// The metadata block an attribute carries. Its name is also on the attribute.
 pub(crate) fn attribute_metadata_to_js(mesh: &Mesh, unique_id: u32) -> Option<JsValue> {
     mesh.attribute_metadata_by_unique_id(unique_id)
         .map(|metadata| metadata_to_js(metadata.metadata()))
@@ -77,19 +76,32 @@ export type DracoSemantic = "POSITION" | "NORMAL" | "COLOR" | "TEX_COORD" | "GEN
 
 /**
  * One attribute to decode: by `id`, its unique id, or by `semantic`, the first
- * attribute of that type. `name` is handed back unchanged.
+ * attribute of that type, or by the stream's `metadataName`. `name` is an
+ * output label.
  */
-export interface DracoAttributeRequest {
+export type DracoAttributeRequest = {
   name?: string;
-  id?: number;
-  semantic?: DracoSemantic;
   type?: DracoArrayType;
-}
+} & (
+  | { id: number; semantic?: DracoSemantic; metadataName?: never }
+  | { id?: never; semantic: DracoSemantic; metadataName?: never }
+  | { id?: never; semantic?: never; metadataName: string }
+);
 
 /** The typed arrays an attribute can come back in. */
-export type DracoArray =
-  | Int8Array | Uint8Array | Int16Array | Uint16Array | Int32Array | Uint32Array
-  | Float32Array | Float64Array | BigInt64Array | BigUint64Array;
+type OwnedArray<T extends { slice(): unknown }> = ReturnType<T["slice"]>;
+
+interface RequestedArray {
+  Int8Array: OwnedArray<Int8Array>;
+  Uint8Array: OwnedArray<Uint8Array>;
+  Int16Array: OwnedArray<Int16Array>;
+  Uint16Array: OwnedArray<Uint16Array>;
+  Int32Array: OwnedArray<Int32Array>;
+  Uint32Array: OwnedArray<Uint32Array>;
+  Float32Array: OwnedArray<Float32Array>;
+}
+export type DracoArray = RequestedArray[keyof RequestedArray]
+  | OwnedArray<Float64Array> | OwnedArray<BigInt64Array> | OwnedArray<BigUint64Array>;
 
 export interface DracoAttribute {
   /** The request's `name`, or else the name the stream's metadata gives it. */
@@ -112,7 +124,7 @@ export interface DracoAttribute {
  */
 export interface DracoMetadata {
   /** Raw byte entries by key. */
-  entries: Record<string, Uint8Array>;
+  entries: Record<string, OwnedArray<Uint8Array>>;
   /** The entries that are valid UTF-8, as text, by key. */
   strings: Record<string, string>;
   /** Nested sub-metadata blocks by key. */
@@ -127,37 +139,69 @@ export interface DracoDecodeOptions {
    */
   index?: "Uint32Array" | "auto";
   /** Maximum points in one point-cloud stream. Defaults to 256,000,000. */
+  maxPoints?: number;
   max_points?: number;
   /** Maximum decoded faces in one stream. Defaults to 512,000,000. */
+  maxFaces?: number;
   max_faces?: number;
   /** Maximum decoded attribute bytes in one stream. Defaults to 2 GiB. */
+  maxDecodedBytes?: number;
   max_decoded_bytes?: number;
   /** Accepted for API parity; this WebAssembly build decodes on one thread. */
   threads?: number;
 }
 
-export interface DracoDecodeResult {
-  success: boolean;
-  error?: string;
+export type DracoDecodeErrorCode =
+  | "INVALID_REQUEST" | "ATTRIBUTE_ERROR" | "WRONG_ENTRY"
+  | "UNSUPPORTED_VERSION" | "LIMIT_EXCEEDED" | "INVALID_BITSTREAM";
+
+type AttributeFor<R> = R extends DracoAttributeRequest
+  ? DracoAttribute
+    & (R extends { type: infer T extends DracoArrayType } ? { array: RequestedArray[T] } : {})
+    & (R extends { name: infer N extends string } ? { name: N } : {})
+  : DracoAttribute;
+
+export type DracoDecodeResult<
+  R extends readonly DracoAttributeRequest[] | null | undefined = undefined,
+  O extends DracoDecodeOptions = DracoDecodeOptions,
+> = {
   warnings: string[];
-  geometry?: "mesh" | "point_cloud";
-  /** Triangle corners for a mesh, `null` for a point cloud. */
-  index: Uint32Array | Uint16Array | null;
-  attributes: DracoAttribute[];
+} & ({
+  success: false;
+  error: string;
+  code: DracoDecodeErrorCode;
+  geometry?: undefined;
+  pointCount?: undefined;
+  index: null;
+  attributes: [];
+  metadata?: undefined;
+} | ({
+  success: true;
+  error?: undefined;
+  code?: undefined;
+  pointCount: number;
+  attributes: (R extends readonly DracoAttributeRequest[] ? AttributeFor<R[number]> : DracoAttribute)[];
   /** The metadata the whole geometry carries, when the stream declares any. */
   metadata?: DracoMetadata;
-}
+} & (
+  | { geometry: "point_cloud"; index: null }
+  | { geometry: "mesh"; index: OwnedArray<Uint32Array>
+      | ("index" extends keyof O ? "auto" extends O["index"] ? OwnedArray<Uint16Array> : never : never) }
+)));
 
 /**
  * Decodes a Draco stream and returns its attributes as typed arrays: every
  * attribute in its own type, or the ones `attributes` requests, converted as
  * upstream's `GetAttributeDataArrayForAllPoints` converts them.
  */
-export function decode_draco(
+export function decode_draco<
+  const R extends readonly DracoAttributeRequest[] | null | undefined = undefined,
+  const O extends DracoDecodeOptions = {},
+>(
   data: Uint8Array,
-  attributes?: DracoAttributeRequest[],
-  options?: DracoDecodeOptions,
-): DracoDecodeResult;
+  attributes?: R,
+  options?: O,
+): DracoDecodeResult<R, O>;
 "#;
 
 /// Decodes a Draco stream and returns its attributes as typed arrays.
@@ -175,8 +219,8 @@ export function decode_draco(
 ///   `GetAttributeDataArrayForAllPoints` does; without it the values keep
 ///   their own type. A value the type cannot hold is an error.
 ///
-/// The result is `{ success, error, warnings, geometry, index, attributes,
-/// metadata }`, where `geometry` is `"mesh"` or `"point_cloud"` as the
+/// The result includes `pointCount` and `geometry`. The latter is `"mesh"`
+/// or `"point_cloud"` as the
 /// stream's header says, `index` the triangle corners for a mesh and `null`
 /// for a point cloud, each attribute
 /// `{ name, uniqueId, semantic, array, itemSize, normalized, metadata }`, and
@@ -193,7 +237,8 @@ pub fn decode_draco(data: &[u8], attributes: JsValue, options: Option<Object>) -
         Err(error) => {
             let obj = Object::new();
             set_bool(&obj, "success", false);
-            set_opt_string(&obj, "error", &Some(error));
+            set_js(&obj, "error", &JsValue::from_str(&error.message));
+            set_js(&obj, "code", &JsValue::from_str(error.code));
             set_string_array(&obj, "warnings", &[]);
             set_js(&obj, "attributes", &Array::new().into());
             set_js(&obj, "index", &JsValue::NULL);
@@ -212,6 +257,7 @@ struct Request {
 enum Find {
     UniqueId(u32),
     Semantic(GeometryAttributeType),
+    MetadataName(String),
 }
 
 /// The typed arrays a request may ask for: the ones three.js's `DRACOLoader`
@@ -227,37 +273,115 @@ enum Target {
     F32,
 }
 
-fn decode(data: &[u8], attributes: &JsValue, options: Option<&Object>) -> Result<Object, String> {
+struct DecodeFailure {
+    code: &'static str,
+    message: String,
+}
+
+impl From<String> for DecodeFailure {
+    fn from(message: String) -> Self {
+        Self {
+            code: "INVALID_REQUEST",
+            message,
+        }
+    }
+}
+
+impl DecodeFailure {
+    fn bitstream(error: DracoError, data: &[u8]) -> Self {
+        let mut message = error.to_string();
+        let code = match error.kind() {
+            ErrorKind::BitstreamVersionUnsupported
+            | ErrorKind::UnsupportedVersion
+            | ErrorKind::UnknownVersion => {
+                if !cfg!(feature = "legacy-bitstream-decode")
+                    && data.get(5..7).is_some_and(|version| version < &[2, 2])
+                {
+                    message.push_str(". Try @draco-rust/decoder/legacy for older streams");
+                }
+                "UNSUPPORTED_VERSION"
+            }
+            ErrorKind::LimitExceeded => "LIMIT_EXCEEDED",
+            ErrorKind::General
+                if data.starts_with(b"DRACO")
+                    && data.len() >= 11
+                    && ((cfg!(feature = "point-cloud-only") && data[7] == 1)
+                        || (!cfg!(feature = "point-cloud-decode") && data[7] == 0)) =>
+            {
+                "WRONG_ENTRY"
+            }
+            _ => "INVALID_BITSTREAM",
+        };
+        Self { code, message }
+    }
+}
+
+fn decode(
+    data: &[u8],
+    attributes: &JsValue,
+    options: Option<&Object>,
+) -> Result<Object, DecodeFailure> {
     let requests = parse_requests(attributes)?;
     let compact_index = parse_compact_index(options)?;
     let decode_options = crate::decode_options_from_js(options)?;
-    let mesh = crate::decode_mesh_with_options(data, &decode_options)?;
+    let mesh = crate::decode_mesh_with_options(data, &decode_options)
+        .map_err(|error| DecodeFailure::bitstream(error, data))?;
     // Byte 7 of the header is the encoder type, which upstream's
     // `GetEncodedGeometryType` reads: 0 a point cloud, 1 a triangular mesh.
     let is_mesh = data.get(7) == Some(&1);
 
     let out = Array::new();
+    let mut warnings = Vec::new();
     match requests {
         None => {
             for id in 0..mesh.num_attributes() {
                 let attribute = mesh.attribute(id);
-                let array = convert(&mesh, attribute, None)?;
+                let array = convert(&mesh, attribute, None).map_err(|message| DecodeFailure {
+                    code: "ATTRIBUTE_ERROR",
+                    message,
+                })?;
                 out.push(&attribute_to_js(&mesh, attribute, None, array).into());
             }
         }
         Some(requests) => {
+            let repeated_generic = requests
+                .iter()
+                .filter(|request| {
+                    matches!(request.find, Find::Semantic(GeometryAttributeType::Generic))
+                })
+                .nth(1)
+                .is_some();
+            if repeated_generic
+                && (0..mesh.num_attributes())
+                    .filter(|&id| {
+                        mesh.attribute(id).attribute_type() == GeometryAttributeType::Generic
+                    })
+                    .nth(1)
+                    .is_some()
+            {
+                warnings.push(
+                    "Repeated GENERIC requests select the same attribute. Use id or metadataName to select distinct attributes."
+                        .to_string(),
+                );
+            }
             for request in &requests {
-                let attribute = match request.find {
+                let attribute = match &request.find {
                     Find::UniqueId(unique_id) => mesh
-                        .attribute_by_unique_id(unique_id)
+                        .attribute_by_unique_id(*unique_id)
                         .ok_or_else(|| format!("no attribute has unique id {unique_id}"))?,
                     Find::Semantic(attribute_type) => {
-                        let id = mesh.named_attribute_id(attribute_type);
+                        let id = mesh.named_attribute_id(*attribute_type);
                         if id < 0 {
                             continue;
                         }
                         mesh.attribute(id)
                     }
+                    Find::MetadataName(name) => mesh
+                        .attribute_metadata_by_string_entry("name", name)
+                        .and_then(|metadata| {
+                            mesh.attribute_by_unique_id(metadata.attribute_unique_id())
+                        })
+                        .ok_or_else(|| format!("no attribute has metadata name {name:?}"))?,
                 };
                 let array = convert(&mesh, attribute, request.target)
                     .map_err(|error| format!("{}: {error}", label(request, attribute)))?;
@@ -268,8 +392,13 @@ fn decode(data: &[u8], attributes: &JsValue, options: Option<&Object>) -> Result
 
     let obj = Object::new();
     set_bool(&obj, "success", true);
+    set_js(
+        &obj,
+        "pointCount",
+        &JsValue::from_f64(mesh.num_points() as f64),
+    );
     set_opt_string(&obj, "error", &None);
-    set_string_array(&obj, "warnings", &[]);
+    set_string_array(&obj, "warnings", &warnings);
     set_js(
         &obj,
         "geometry",
@@ -344,24 +473,39 @@ fn parse_requests(value: &JsValue) -> Result<Option<Vec<Request>>, String> {
         let name = field(&entry, "name").and_then(|value| value.as_string());
         let id = field(&entry, "id").filter(|value| !value.is_undefined() && !value.is_null());
         let semantic = field(&entry, "semantic").and_then(|value| value.as_string());
-        let find = match (id, semantic) {
-            (Some(id), _) => {
-                let id = id
-                    .as_f64()
-                    .filter(|id| id.fract() == 0.0 && *id >= 0.0 && *id <= f64::from(u32::MAX))
-                    .ok_or_else(|| {
-                        format!("request {position}: id must be a non-negative integer")
-                    })?;
-                Find::UniqueId(id as u32)
-            }
-            (None, Some(semantic)) => Find::Semantic(
-                semantic_from_name(&semantic)
-                    .ok_or_else(|| format!("request {position}: unknown semantic {semantic}"))?,
-            ),
-            (None, None) => {
+        let metadata_name = field(&entry, "metadataName").filter(|value| !value.is_undefined());
+        let find = if let Some(metadata_name) = metadata_name {
+            if id.is_some() || semantic.is_some() {
                 return Err(format!(
-                    "request {position} names neither an id nor a semantic"
-                ))
+                    "request {position}: metadataName cannot be combined with id or semantic"
+                ));
+            }
+            Find::MetadataName(
+                metadata_name
+                    .as_string()
+                    .ok_or_else(|| format!("request {position}: metadataName must be a string"))?,
+            )
+        } else {
+            match (id, semantic) {
+                (Some(id), _) => {
+                    let id = id
+                        .as_f64()
+                        .filter(|id| id.fract() == 0.0 && *id >= 0.0 && *id <= f64::from(u32::MAX))
+                        .ok_or_else(|| {
+                            format!("request {position}: id must be a non-negative integer")
+                        })?;
+                    Find::UniqueId(id as u32)
+                }
+                (None, Some(semantic)) => {
+                    Find::Semantic(semantic_from_name(&semantic).ok_or_else(|| {
+                        format!("request {position}: unknown semantic {semantic}")
+                    })?)
+                }
+                (None, None) => {
+                    return Err(format!(
+                        "request {position} names neither an id nor a semantic"
+                    ))
+                }
             }
         };
         let target = match field(&entry, "type").and_then(|value| value.as_string()) {
