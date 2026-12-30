@@ -11,10 +11,10 @@ Each entry is a separate module. A bundler includes only the one you import.
 
 | import | decodes | gzip |
 |---|---|---|
-| `@draco-rust/decoder` | meshes and point clouds | ~92 KiB |
-| `@draco-rust/decoder/mesh` | meshes only, which is all glTF's `KHR_draco_mesh_compression` allows | ~77 KiB |
-| `@draco-rust/decoder/point-cloud` | point clouds only (scans, splats) | ~63 KiB |
-| `@draco-rust/decoder/legacy` | meshes and point clouds, plus bitstreams older than 2.2 | ~103 KiB |
+| `@draco-rust/decoder` | meshes and point clouds | ~111 KiB |
+| `@draco-rust/decoder/mesh` | meshes only, which is all glTF's `KHR_draco_mesh_compression` allows | ~89 KiB |
+| `@draco-rust/decoder/point-cloud` | point clouds only (scans, splats) | ~81 KiB |
+| `@draco-rust/decoder/legacy` | meshes and point clouds, plus bitstreams older than 2.2 | ~122 KiB |
 
 Each entry also has a worker pool and a three.js loader of its own, which use
 that entry's module: `@draco-rust/decoder/pool` and `@draco-rust/decoder/three`,
@@ -22,23 +22,27 @@ or `@draco-rust/decoder/mesh/pool`, `@draco-rust/decoder/mesh/three` and so on.
 
 ## Usage
 
-The function names match the converter that drives this module, so they are
-`snake_case`.
+`loadDecoder` loads the selected entry in a browser or Node. Call it once
+before using the synchronous decoder. It shares concurrent calls and keeps
+the first successful instance. Use `{ wasm }` to supply a URL, bytes or a
+compiled module.
 
 ```js
-import init, { parse_drc_bytes } from "@draco-rust/decoder";
+import { loadDecoder, decodeDraco } from "@draco-rust/decoder/mesh";
 
-await init();
-const result = parse_drc_bytes(new Uint8Array(await (await fetch("bunny.drc")).arrayBuffer()));
+await loadDecoder();
+const bytes = new Uint8Array(await (await fetch("mesh.drc")).arrayBuffer());
+const result = decodeDraco(bytes, [
+  { name: "position", semantic: "POSITION", type: "Float32Array" },
+  { name: "color", id: 1, type: "Uint16Array" },
+]);
 if (!result.success) throw new Error(result.error);
-const { positions, indices, normals, uvs, colors } = result.meshes[0];
+const { index, attributes, pointCount } = result;
 ```
 
-`positions` is a `Float32Array` of xyz triples, and `indices` a `Uint32Array` of
-triangle corners, which is empty for a point cloud. `normals` and `uvs` are
-`Float32Array`s and `colors` a `Uint8Array`, each empty when the stream has no
-such attribute. Attributes the stream carries beyond those are in
-`meshes[0].extras`, and `result.warnings` says what was not interpreted.
+`decode_draco` is an alias. `parse_drc_bytes` provides the converter's
+mesh-shaped result for existing callers. The decoder's types infer the array
+type from each request and require TypeScript 5 or later.
 
 ### Metadata
 
@@ -47,13 +51,11 @@ block for the whole geometry and one per attribute. Both `parse_drc_bytes` and
 `decode_draco` hand it back unchanged.
 
 ```js
-const metadata = result.metadata;                    // the geometry's block, when it has one
-metadata.entries.sh_degree;                          // the raw bytes, as written
-metadata.strings.producer;                           // the same entry as text, when it is valid UTF-8
-metadata.subMetadata?.node;                          // a nested block, same shape again
-
-result.meshes[0].extras[0].metadata;                 // an attribute's own block
-result.attributes[2].metadata?.name;                 // what a generic is called, in `decode_draco`
+result.metadata?.entries.sh_degree;                  // the raw bytes, as written
+result.metadata?.strings.producer;                   // text when the bytes are valid UTF-8
+result.metadata?.subMetadata?.node;                  // a nested block
+result.attributes[0]?.metadata;                      // an attribute's own block
+result.attributes[0]?.name;                          // request label or name from the stream
 ```
 
 An entry is whatever bytes the producer wrote -- the bitstream carries no type
@@ -62,48 +64,36 @@ UTF-8 as text. Reading a typed entry back is a `DataView` over the raw array:
 `new DataView(entry.buffer, entry.byteOffset).getInt32(0, true)` for an `i32`,
 for instance.
 
-### Attributes the way a loader asks for them
-
-`decode_draco` returns every attribute as a typed array, or the ones a loader
-asks for, converted to the array type it needs. Upstream Draco's decoder makes
-the same conversions, and this one matches it byte for byte, refusing where it
-refuses.
-
-```js
-import init, { decode_draco } from "@draco-rust/decoder/mesh";
-
-await init();
-// By unique id, as glTF's KHR_draco_mesh_compression names them, or by type.
-const result = decode_draco(bytes, [
-  { name: "position", id: 0, type: "Float32Array" },
-  { name: "color", semantic: "COLOR", type: "Uint16Array" },
-]);
-if (!result.success) throw new Error(result.error);
-const { index, attributes } = result; // attributes[i]: { name, array, itemSize, normalized, ... }
-```
+### Attribute selection and limits
 
 Without the second argument every attribute comes back in its own type. The
-index is a `Uint32Array`; a third argument `{ index: "auto" }` makes it a
+request can select by unique `id`, `semantic` or `metadataName`. Missing
+semantics are skipped. Missing IDs and metadata names are errors. For a mesh,
+the index is a `Uint32Array`. A third argument `{ index: "auto" }` makes it a
 `Uint16Array` wherever the points number at most 65536, half the bytes.
+`index` is `null` for a point cloud.
 
-The same options object accepts output ceilings and point-cloud decoder
-threads:
+The same options object accepts output ceilings:
 
 ```js
-const result = decode_draco(bytes, requests, {
+const result = decodeDraco(bytes, requests, {
   index: "auto",
-  max_points: 4_000_000, // point-cloud streams
-  max_faces: 8_000_000,
-  max_decoded_bytes: 256 * 1024 * 1024,
+  maxPoints: 4_000_000, // point-cloud streams
+  maxFaces: 8_000_000,
+  maxDecodedBytes: 256 * 1024 * 1024,
 });
 ```
 
 Defaults are 256,000,000 points for point-cloud streams, 512,000,000 faces,
-and 2 GiB of decoded attribute bytes. The `threads` field is accepted for API
-parity, but these WebAssembly packages decode on one thread. These ceilings
-also work with `parse_drc_bytes`, `pool.decode`, and the three.js loader's
-`decode_options` constructor option. Pool settings such as `transfer`,
-`signal`, and `workers` remain separate.
+and 2 GiB of decoded attribute bytes. The snake_case options remain aliases.
+Each WebAssembly instance decodes on one thread. These ceilings also work with
+`parse_drc_bytes`, `pool.decode` and the three.js loader's `decodeOptions`.
+When `success` is false, `code` identifies the failure, for example
+`LIMIT_EXCEEDED` or `UNSUPPORTED_VERSION`.
+
+To select an entry before loading wasm, import `readDracoHeader` from
+`@draco-rust/decoder/header`. It reads the geometry kind, version, encoding and
+metadata flag. Reading the attributes requires a full decode.
 
 ### On workers
 
@@ -118,17 +108,28 @@ const result = await pool.decode(bytes, requests); // what decode_draco returns
 pool.dispose();
 ```
 
-The workers start as work arrives, and the wasm is compiled once for all of
-them. The stream is copied to the worker; `pool.decode(bytes, requests, {
-transfer: true })` hands over the buffer itself instead. The pool runs on Web
-Workers, on Node's worker threads (Node 20.16 and later), and from a CDN. With
-`workers: 0`, or where there are no workers, it decodes on the calling thread.
+Workers start as work arrives and share the compiled wasm. By default the
+pool copies the stream at submission. With `transfer: true`, a whole
+buffer moves to a ready worker and detaches. Partial views are always copied.
+Keep an input unchanged until the promise settles if you opt in to transfer.
+`await pool.preload(4)` waits for up to four workers and rejects if startup
+fails. The pool runs on Web Workers and Node worker threads. A worker startup
+failure falls back to the calling thread and logs a warning once per pool.
+Use `workers: 0` to always decode there. To release idle workers and their wasm
+heaps, call `setWorkerLimit(0)` and restore the limit when needed.
 `pool.decode` also takes the decode options above and an `AbortSignal` as
 `signal`: aborting rejects the promise at once. A decode a worker has
 already started still runs to its end and its result is dropped; one not yet
 sent is never sent.
-A bundler that follows `new URL("./worker.js", import.meta.url)`, as Vite and
-webpack do, emits the worker on its own.
+
+Vite, webpack and Next.js recognise the worker and wasm in production builds.
+On Vite 6 or 7's dev server use `optimizeDeps.exclude: ['@draco-rust/decoder']`
+if prebundling changes the wasm URL. In Vite library mode, mark the package and
+its subpaths as external and let the consuming application emit the wasm.
+With a custom bundler config, provide the wasm with `{ wasm }` and a worker
+factory with `{ createWorker }`. The package exports `/worker.js` and
+`/mesh/worker.js` (and equivalents for the other entries). Use the worker from
+the same decoder entry. Relative wasm strings resolve against the document.
 
 ### With three.js
 
@@ -155,34 +156,25 @@ attribute with whatever its failed conversion left in memory.
 
 The constructor takes three's `LoadingManager` and then the pool's options,
 `new DRACOLoader(manager, { workers: 2 })`, or `{ pool }` to share one pool
-between loaders. `three` is a peer dependency, from r150 (`0.150.0`); the
-package's other entries do not need it.
+between loaders. The pool's creator controls its worker limit and disposal.
+Disposing a loader releases its own workers. The loader can be used again.
+`three` is a peer dependency from r150 (`0.150.0`). From r185, bundlers may
+emit the Google decoder assets referenced by three's base loader.
 
 ### From a CDN, without a bundler
 
 ```js
-import init, { parse_drc_bytes } from "https://cdn.jsdelivr.net/npm/@draco-rust/decoder@0.6/mesh/index.js";
+import init from "https://cdn.jsdelivr.net/npm/@draco-rust/decoder@0.6/mesh/index.js";
 await init(); // finds index_bg.wasm next to the script
 ```
 
-### In Node
-
-Node's `fetch` does not read files, so pass the module's bytes yourself:
-
-```js
-import { readFile } from "node:fs/promises";
-import init, { parse_drc_bytes } from "@draco-rust/decoder";
-
-await init({ module_or_path: await readFile(new URL(import.meta.resolve("@draco-rust/decoder/index_bg.wasm"))) });
-```
-
-For a subpath entry, resolve its own file, for example
-`@draco-rust/decoder/mesh/index_bg.wasm`.
+For Content Security Policy, allow wasm with `'wasm-unsafe-eval'` in
+`script-src` and allow `'self'` in `worker-src` for same-origin workers.
+For workers created from CDN assets, allow `blob:` in `worker-src` and the CDN
+in the applicable script and fetch policies.
 
 ## Notes
 
-- Runs in every browser with WebAssembly, in Node 20.6 and later, in Deno and
-  in Bun.
-- `parse_drc_bytes` and `decode_draco` decode on the calling thread; the pool
-  decodes on workers.
+- Node 20.16+ on the 20.x line, Node 22.3+ on the 22.x line and Node 23+.
+- In Node, give `{ wasm }` a `file:` URL for local files.
 - Licensed under Apache-2.0, like Draco.

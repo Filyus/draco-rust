@@ -208,6 +208,12 @@ pub(crate) fn build_packages(config: &Config, only: &[String]) -> Result<(), Str
             ),
         )?;
         copy(&license, &dist.join("LICENSE"))?;
+        if package.name == "decoder" {
+            copy(
+                &config.web_dir.join("CHANGELOG.md"),
+                &dist.join("CHANGELOG.md"),
+            )?;
+        }
         let mut shared = shared_files(&npm_dir.join("shared"))?;
         shared.extend(shared_files(&template.join("entry"))?);
 

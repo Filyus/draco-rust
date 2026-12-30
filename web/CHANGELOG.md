@@ -8,6 +8,22 @@ has changed in them; each package version has a section of its own.
 
 ## Unreleased
 
+- **npm worker pools:** worker URLs work in production bundles. Workers wait
+  for initialization before taking tasks. Startup failures fall back to the
+  calling thread and a failed wasm fetch can be retried. Queued tasks can be
+  cancelled before transfer. Transferring a partial view copies just that view.
+  Relative wasm strings resolve against the document. Use a file URL for local
+  wasm in Node.
+- **Decoder three.js loader:** standalone loads preserve buffers shared by
+  three's cache. The creator of a shared pool controls its worker limit and
+  disposal. A loader that owns its pool can be reused after disposal.
+- **Decoder API:** added `loadDecoder`, `decodeDraco` and the wasm-free
+  `/header` entry. Decode results expose point counts and error codes.
+  Added metadata-name selection and camelCase decode ceilings. TypeScript 5
+  and later infer the requested array types and narrow results after a check
+  of `success` or `geometry`. Repeated GENERIC requests warn when more than
+  one GENERIC attribute is present.
+
 ## [0.6.0] - 2026-12-26
 
 - **Breaking behavior change (`@draco-rust/gltf/validate`):** updated to
