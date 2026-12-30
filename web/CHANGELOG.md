@@ -13,16 +13,28 @@ has changed in them; each package version has a section of its own.
   calling thread and a failed wasm fetch can be retried. Queued tasks can be
   cancelled before transfer. Transferring a partial view copies just that view.
   Relative wasm strings resolve against the document. Use a file URL for local
-  wasm in Node.
+  wasm in Node. Every package exports its worker scripts. Set
+  `fallback: false` to reject tasks when workers cannot start.
+- **Breaking pool behavior:** invalid worker limits now throw `RangeError`.
+  `preload()` rejects if startup fails or a limit reduction stops a worker
+  being started. A subsequent task can still run on the calling thread by
+  default.
 - **Decoder three.js loader:** standalone loads preserve buffers shared by
   three's cache. The creator of a shared pool controls its worker limit and
-  disposal. A loader that owns its pool can be reused after disposal.
+  disposal. Calling `setWorkerLimit()` to change a borrowed pool's limit
+  throws. A loader that owns its pool can be reused after disposal and
+  releases workers opened by late file responses.
 - **Decoder API:** added `loadDecoder`, `decodeDraco` and the wasm-free
   `/header` entry. Decode results expose point counts and error codes.
   Added metadata-name selection and camelCase decode ceilings. TypeScript 5
   and later infer the requested array types and narrow results after a check
   of `success` or `geometry`. Repeated GENERIC requests warn when more than
   one GENERIC attribute is present.
+- **Breaking TypeScript changes:** `DracoDecodeResult` is a discriminated
+  union. Replace interfaces extending it with intersections. Mocks must
+  provide `pointCount` on success and `code` on failure. Build each request
+  with a complete selector instead of assigning it later or making both
+  selectors optional. Unknown request and option keys are rejected.
 
 ## [0.6.0] - 2026-12-26
 

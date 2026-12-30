@@ -69,7 +69,7 @@ const array: Float32Array<ArrayBuffer> = result.attributes[0].array;
 const label: 'position' = result.attributes[0].name;
 new Blob([array]);
 const index: Uint32Array<ArrayBuffer> = result.index;
-const options: PoolOptions = { workers: 0 };
+const options: PoolOptions = { workers: 0, fallback: false };
 const pool = createDecoderPool(options);
 async function readGeometry(id: number) {
   const r = await pool.decode(bytes, [{ id, type: 'Float32Array' }]);
@@ -504,6 +504,19 @@ for (const spec of Object.keys(decoders)) {
     assert.ok((await pool.decode(bytes)).success);
     assert.equal(starts, 1);
     assert.equal(warnings.length, 1);
+    const strict = createDecoderPool({ workers: 1, fallback: false, createWorker() {
+      throw new Error('test worker denied');
+    } });
+    try {
+      await assert.rejects(strict.decode(bytes), /worker denied/);
+      await assert.rejects(strict.decode(bytes), /worker denied/);
+      await assert.rejects(strict.preload(), /worker denied/);
+      assert.equal(warnings.length, 1, 'no fallback warning when fallback is disabled');
+      strict.setWorkerLimit(0);
+      assert.ok((await strict.decode(bytes)).success, 'zero explicitly selects local execution');
+    } finally {
+      strict.dispose();
+    }
   } finally {
     console.warn = warn;
     pool.dispose();

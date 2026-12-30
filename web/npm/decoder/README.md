@@ -119,14 +119,22 @@ pool copies the stream at submission. With `transfer: true`, a whole
 buffer moves to a ready worker and detaches. Partial views are always copied.
 Keep an input unchanged until the promise settles if you opt in to transfer.
 `await pool.preload(4)` waits for up to four workers and rejects if startup
-fails. The pool runs on Web Workers and Node worker threads. A worker startup
-failure falls back to the calling thread and logs a warning once per pool.
+fails or a lower limit retires a worker being started. The pool runs on Web
+Workers and Node worker threads. A worker startup failure falls back to the
+calling thread and logs a warning once per pool. Set `fallback: false` to
+reject tasks instead when workers are unavailable or fail to start.
 Use `workers: 0` to always decode there. To release idle workers and their wasm
 heaps, call `setWorkerLimit(0)` and restore the limit when needed.
 `pool.decode` also takes the decode options above and an `AbortSignal` as
 `signal`: aborting rejects the promise at once. A decode a worker has
-already started still runs to its end and its result is dropped; one not yet
-sent is never sent.
+already started still runs to its end and its result is dropped. Queued work
+can be cancelled because each worker gets one task at a time. If the calling
+thread is busy, the next task waits until that thread handles the reply.
+
+The pool waits up to 10 seconds for a worker to start. After consecutive
+startup failures, the pool pauses automatic start attempts for 5, 20, 80
+and then 300 seconds. During each pause, tasks use available workers
+or follow the fallback policy. Explicit `preload()` calls can retry sooner.
 
 For Vite 6 and 7 development servers, add
 `optimizeDeps: { exclude: ['@draco-rust/decoder'] }` to the Vite config.

@@ -37,6 +37,7 @@ export function createPool(options = {}) {
   let local;
   let retryAfter = 0;
   let retryDelay = RETRY_DELAY;
+  let startupError;
   let warned = false;
   let disposed = false;
   let nextId = 0;
@@ -71,12 +72,13 @@ export function createPool(options = {}) {
   function failed(slot, error) {
     if (!slots.includes(slot)) return;
     if (!slot.ready) {
+      startupError = error;
       // Workers opened together fail together and count as one attempt.
       if (Date.now() >= retryAfter) {
         retryAfter = Date.now() + retryDelay;
         retryDelay = Math.min(retryDelay * 4, MAX_RETRY_DELAY);
       }
-      if (!warned) {
+      if (options.fallback !== false && !warned) {
         warned = true;
         const script = error?.workerScript
           ?? (options.createWorker ? 'custom worker' : `worker.js from ${import.meta.url}`);
@@ -114,6 +116,8 @@ export function createPool(options = {}) {
     if (message.type === 'ready') {
       clearTimeout(slot.timer);
       slot.ready = true;
+      startupError = undefined;
+      retryAfter = 0;
       retryDelay = RETRY_DELAY;
       slot.resolveReady();
     } else if (message.type === 'init-error') {
@@ -149,8 +153,12 @@ export function createPool(options = {}) {
     }
   }
 
+  const requiresWorker = () => limit > 0 && options.fallback === false;
+  const unavailable = () => startupError ?? new Error('workers are unavailable');
+
   function runHere(task) {
     queue.delete(task);
+    if (requiresWorker()) return task.reject(unavailable());
     onThisThread().then(() => {
       if (disposed) throw disposedError();
       task.signal?.throwIfAborted();
@@ -208,6 +216,7 @@ export function createPool(options = {}) {
       await load();
       if (disposed) throw disposedError();
       if (limit === 0 || !workersAvailable(options.createWorker)) {
+        if (requiresWorker()) throw unavailable();
         await onThisThread();
         if (disposed) throw disposedError();
         return;

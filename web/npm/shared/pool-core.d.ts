@@ -6,6 +6,11 @@ export interface PoolOptions {
    */
   workers?: number;
   /**
+   * Set false to reject tasks if workers are unavailable or fail to start.
+   * An explicit worker limit of zero always runs on the calling thread.
+   */
+  fallback?: boolean;
+  /**
    * The entry's wasm, when it is not next to this module where the pool looks
    * for it: a URL, a `Response`, the bytes, or a compiled module. Relative
    * strings resolve against the document. In Node use a file URL for local
