@@ -18,9 +18,11 @@ import { DRACOLoader } from '@draco-rust/decoder/mesh/three';
 
 export async function decode() {
   const buffer = await (await fetch('/mesh.drc')).arrayBuffer();
-  const pool = createDecoderPool({ workers: 1 });
+  const warm = window.location.search === '?preload';
+  const pool = createDecoderPool({ workers: warm ? 2 : 1 });
   const loader = new DRACOLoader(undefined, { pool });
   try {
+    if (warm) await pool.preload();
     await loadDecoder();
     const direct = decodeDraco(new Uint8Array(buffer), []);
     if (!direct.success) throw new Error(direct.error);
@@ -101,10 +103,13 @@ test.afterAll(async () => {
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     let replies = 0;
+    let starts = 0;
+    Object.defineProperty(window, 'workerStarts', { get: () => starts });
     Object.defineProperty(window, 'workerReplies', { get: () => replies });
     window.Worker = class extends Worker {
       constructor(url: string | URL, options?: WorkerOptions) {
         super(url, options);
+        starts++;
         this.addEventListener('message', ({ data }) => {
           if (data.result?.success) replies++;
         });
@@ -139,6 +144,30 @@ for (const name of ['vite', 'vite-six', 'vite-seven', 'vite-cdn', 'webpack', 'we
     }
   });
 }
+
+test('preload starts the full pool while the wasm response is pending', async ({ page }) => {
+  const output = join(project, 'vite-preload');
+  cli('vite/bin/vite.js', ['build', '--outDir', output]);
+  const { origin, close } = await serve(output);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  try {
+    await page.route('**/*.wasm', async route => {
+      await gate;
+      await route.continue();
+    });
+    const request = page.waitForRequest('**/*.wasm');
+    await page.goto(origin + '/?preload', { waitUntil: 'domcontentloaded' });
+    await request;
+    await expect.poll(() => page.evaluate(() => Reflect.get(window, 'workerStarts'))).toBe(2);
+    release();
+    await expect.poll(() => page.evaluate(() => Reflect.get(window, 'testResult'))).toBe('decoded');
+    expect(await page.evaluate(() => Reflect.get(window, 'workerReplies'))).toBe(2);
+  } finally {
+    release();
+    close();
+  }
+});
 
 test('a CSP-blocked worker keeps decoding on the calling thread', async ({ page }) => {
   const output = join(project, 'vite-csp');
