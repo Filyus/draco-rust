@@ -584,14 +584,19 @@ limitedLoader.dispose();
 const ids = Object.fromEntries(decode_draco(streams.cloud, undefined).attributes.map((a) => [a.semantic === 'COLOR' ? 'color' : 'position', a.uniqueId]));
 const buffer = streams.cloud.slice().buffer;
 const types = { position: 'Float32Array', color: 'Uint8Array' };
-const viaIds = await new Promise((resolve, reject) => loader.decodeDracoFile(buffer, resolve, ids, types, 'srgb-linear', reject));
+const decodeIds = (attributes) => new Promise((resolve, reject) =>
+  loader.decodeDracoFile(buffer, resolve, attributes, types, 'srgb-linear', reject));
+const [viaIds, positionOnly] = await Promise.all([decodeIds(ids), decodeIds({ position: ids.position })]);
+assert.deepEqual(positionOnly.attributes.position.array, viaIds.attributes.position.array);
+assert.equal(positionOnly.attributes.color, undefined);
 assert.ok(viaIds.attributes.color.array instanceof Uint8Array);
 assert.equal(viaIds.attributes.color.normalized, true, 'integer colours are normalized');
 assert.equal(viaIds.attributes.color instanceof InterleavedBufferAttribute, Number(REVISION) >= 181);
 assert.equal(buffer.byteLength, 0, 'the buffer went to the worker');
 // A shared primitive asks again with the same buffer and gets the same geometry.
-const again = await new Promise((resolve, reject) => loader.decodeDracoFile(buffer, resolve, ids, types, 'srgb-linear', reject));
+const again = await decodeIds(ids);
 assert.equal(again, viaIds);
+await assert.rejects(decodeIds({ position: ids.position }), /already been transferred/);
 
 // A whole Draco glTF, through GLTFLoader.
 const gltf = await new GLTFLoader().setDRACOLoader(loader).parseAsync((await fixture('bun_zipper.glb')).buffer, '');
@@ -603,7 +608,13 @@ const failed = await new Promise((resolve) => loader.decodeDracoFile(new ArrayBu
 assert.ok(failed instanceof Error, 'a stream that does not decode reaches onError');
 loader.dispose();
 assert.equal(loader.workerLimit, 2);
-assert.ok(await new Promise((resolve, reject) => loader.parse(streams.cloud.slice().buffer, resolve, reject)));
+// FileLoader can deliver multiple responses after dispose. The reopened
+// pool must finish both tasks and release its workers without another dispose.
+const late = () => new Promise((resolve, reject) => loader.parse(streams.cloud.slice().buffer, resolve, reject));
+const responses = [late(), late()];
+const reopened = loader.pool;
+assert.ok((await Promise.all(responses)).every(Boolean));
+await assert.rejects(reopened.decode(streams.cloud), /disposed/);
 loader.dispose();
 
 const shared = createDecoderPool({ workers: 1 });

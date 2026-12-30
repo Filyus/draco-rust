@@ -60,16 +60,19 @@ export class DRACOLoader extends ThreeDRACOLoader {
     if (cached && buffer.byteLength === 0) {
       return Promise.reject(new Error('THREE.DRACOLoader: Unable to re-decode a buffer with different settings. Buffer has already been transferred.'));
     }
+    // Two primitives can request different attributes before the worker takes
+    // ownership of the first buffer. Give the second request its own copy.
+    if (cached?.transferring) buffer = buffer.slice(0);
     const { attributeIDs, attributeTypes, useUniqueIDs, vertexColorSpace } = taskConfig;
     const requests = Object.keys(attributeIDs).map((name) => ({
       name,
       ...(useUniqueIDs ? { id: attributeIDs[name] } : { semantic: attributeIDs[name] }),
       type: attributeTypes[name],
     }));
-    this.#active++;
+    const transfer = useUniqueIDs && buffer instanceof ArrayBuffer;
     const promise = this.pool.decode(buffer, requests, {
       ...this.decodeOptions,
-      transfer: useUniqueIDs && buffer instanceof ArrayBuffer,
+      transfer,
     }).then((result) => {
       if (!result.success) throw new Error(`THREE.DRACOLoader: Decoding failed: ${result.error}`);
       return this._createGeometry({
@@ -82,13 +85,17 @@ export class DRACOLoader extends ThreeDRACOLoader {
         })),
       });
     });
+    this.#active++;
     const done = () => {
       if (--this.#active === 0 && this.#disposed) this.#release();
     };
     promise.then(done, done);
     if (buffer instanceof ArrayBuffer) {
-      this.#tasks.set(buffer, { key, promise });
-      promise.catch(() => {
+      const task = { key, promise, transferring: transfer };
+      this.#tasks.set(buffer, task);
+      promise.then(() => {
+        task.transferring = false;
+      }, () => {
         if (this.#tasks.get(buffer)?.promise === promise) this.#tasks.delete(buffer);
       });
     }
