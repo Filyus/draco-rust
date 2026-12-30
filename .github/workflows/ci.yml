@@ -364,6 +364,19 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Detect npm package changes
+        id: npm
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || ! git diff --quiet "$BASE" HEAD -- \
+            web/npm web/build-tool 'web/*-wasm/**' web/wasm-bridge web/Cargo.toml web/Cargo.lock \
+            web/package.json web/package-lock.json 'web/tests/npm-*' .github/workflows/ci.yml; then
+            echo 'check=true' >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -562,6 +575,14 @@ jobs:
       - name: Run browser smoke
         run: npm run test:browser
         working-directory: web
+
+      - name: Test packed npm entries and production bundles
+        if: steps.npm.outputs.check == 'true'
+        working-directory: web
+        run: |
+          cargo run --manifest-path build-tool/Cargo.toml -- --npm
+          npm run test:npm-packages
+          npm run test:npm-bundlers
 
   gltf-interop:
     name: Khronos and Google glTF interoperability
