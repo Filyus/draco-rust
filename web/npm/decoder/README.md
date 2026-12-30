@@ -73,10 +73,11 @@ decode. TypeScript's `noUncheckedIndexedAccess` helps catch unchecked reads.
 Missing IDs, missing metadata names and values outside the requested type's
 range give `ATTRIBUTE_ERROR`. Malformed requests give `INVALID_REQUEST`.
 
-For a mesh, the index is a `Uint32Array`. A third argument
-`{ index: "auto" }` makes it a
-`Uint16Array` wherever the points number at most 65536, half the bytes.
-`index` is `null` for a point cloud.
+Meshes use a `Uint32Array` for indices by default. Pass `{ index: "auto" }`
+to use a `Uint16Array` for meshes with up to 65,536 points. Point clouds
+have `index: null`. In TypeScript, preserve the `index` property in the type
+of any options object you pass through a wrapper. If its type hides an
+actual `"auto"` setting, TypeScript will infer the default index width.
 
 The same options object accepts output ceilings:
 
@@ -118,25 +119,32 @@ Workers start as work arrives and share the compiled wasm. By default the
 pool copies the stream at submission. With `transfer: true`, a whole
 buffer moves to a ready worker and detaches. Partial views are always copied.
 Keep an input unchanged until the promise settles if you opt in to transfer.
-`await pool.preload()` starts all configured workers in parallel with wasm
-loading and waits for them to be ready. Use `preload(1)` to warm just one
-worker or `preload(0)` to compile only. The promise rejects if startup
-fails or a lower limit retires a worker being started. The pool runs on Web
-Workers and Node worker threads. A worker startup failure falls back to the
-calling thread and logs a warning once per pool. Set `fallback: false` to
-reject tasks instead when workers are unavailable or fail to start.
-Use `workers: 0` to always decode there. To release idle workers and their wasm
-heaps, call `setWorkerLimit(0)` and restore the limit when needed.
-`pool.decode` also takes the decode options above and an `AbortSignal` as
-`signal`: aborting rejects the promise at once. A decode a worker has
-already started still runs to its end and its result is dropped. Queued work
-can be cancelled because each worker gets one task at a time. If the calling
-thread is busy, the next task waits until that thread handles the reply.
 
-The pool waits up to 10 seconds for a worker to start. After consecutive
+Call `pool.preload()` before starting expensive rendering work. It launches
+all configured workers while wasm loads. Await the returned promise when
+you need the workers ready. Use `preload(1)` to warm one worker or
+`preload(0)` to load wasm without starting workers. The promise rejects if
+startup fails or a lower limit stops a worker during startup.
+
+The pool supports Web Workers and Node worker threads. A startup failure
+logs a warning once per pool and allows tasks to run on the calling thread.
+Set `fallback: false` to reject tasks when workers are unavailable or fail
+to start. An explicit `workers: 0` always selects the calling thread.
+To release idle workers and their wasm heaps, call `setWorkerLimit(0)`
+and restore the limit when needed.
+
+Once wasm is available, workers have 10 seconds to start. After consecutive
 startup failures, the pool pauses automatic start attempts for 5, 20, 80
 and then 300 seconds. During each pause, tasks use available workers
 or follow the fallback policy. Explicit `preload()` calls can retry sooner.
+
+`pool.decode` accepts the decode options above and an `AbortSignal` as
+`signal`. Aborting rejects the promise immediately. The pool drops queued
+work and discards results from tasks already running. Giving each worker
+one task at a time keeps queued work cancellable. If the calling thread is
+busy, the next task waits until that thread handles the reply.
+
+### Bundlers
 
 For Vite 6 and 7 development servers, add
 `optimizeDeps: { exclude: ['@draco-rust/decoder'] }` to the Vite config.

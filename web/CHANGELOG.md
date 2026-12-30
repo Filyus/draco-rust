@@ -18,9 +18,8 @@ has changed in them; each package version has a section of its own.
 - **Breaking pool behavior:** invalid worker limits now throw `RangeError`.
   `preload()` starts all configured workers during wasm loading. Use
   `preload(1)` for the previous worker count. The promise rejects if
-  startup fails or a limit reduction stops a worker
-  being started. A subsequent task can still run on the calling thread by
-  default.
+  startup fails or a limit reduction stops a worker during startup.
+  Subsequent tasks can still run on the calling thread by default.
 - **Decoder three.js loader:** standalone loads preserve buffers shared by
   three's cache. The creator of a shared pool controls its worker limit and
   disposal. Calling `setWorkerLimit()` to change a borrowed pool's limit
