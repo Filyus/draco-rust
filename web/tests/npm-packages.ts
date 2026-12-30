@@ -437,6 +437,7 @@ const { REVISION, BufferGeometry, InterleavedBufferAttribute } = await import('t
 const { DRACOLoader: ThreeDRACOLoader } = await import('three/addons/loaders/DRACOLoader.js');
 const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
 const { DRACOLoader } = await import('@draco-rust/decoder/three');
+const { createDecoderPool } = await import('@draco-rust/decoder/pool');
 const { decode_draco } = await load('@draco-rust/decoder');
 const loader = new DRACOLoader(undefined, { workers: 2 }).preload();
 assert.ok(loader instanceof ThreeDRACOLoader, "it is three's DRACOLoader");
@@ -480,10 +481,28 @@ assert.equal(triangles, 69451);
 const failed = await new Promise((resolve) => loader.decodeDracoFile(new ArrayBuffer(3), () => resolve(null), { position: 0 }, null, undefined, resolve));
 assert.ok(failed instanceof Error, 'a stream that does not decode reaches onError');
 loader.dispose();
+assert.equal(loader.workerLimit, 2);
+assert.ok(await new Promise((resolve, reject) => loader.parse(streams.cloud.slice().buffer, resolve, reject)));
+loader.dispose();
+
+const shared = createDecoderPool({ workers: 1 });
+const firstLoader = new DRACOLoader(undefined, { pool: shared });
+const secondLoader = new DRACOLoader(undefined, { pool: shared });
+assert.equal(firstLoader.workerLimit, 1);
+assert.throws(() => firstLoader.setWorkerLimit(2), /shared pool/);
+const sharedBuffer = streams.cloud.slice().buffer;
+const parse = (loader) => new Promise((resolve, reject) => loader.parse(sharedBuffer, resolve, reject));
+assert.ok((await Promise.all([parse(firstLoader), parse(secondLoader)])).every(Boolean));
+assert.equal(sharedBuffer.byteLength, streams.cloud.byteLength);
+firstLoader.dispose();
+assert.ok(await parse(secondLoader));
+secondLoader.dispose();
+assert.ok((await shared.decode(streams.cloud)).success);
+shared.dispose();
 
 console.log('npm-packages: OK (4 decoder entries, three.js adapter, encoder, 3 glTF entries, FBX, OBJ, PLY, STL, each with its worker pool)');
 `);
-  process.stdout.write(execFileSync(process.execPath, ['consumer.mjs'], { cwd: project }).toString());
+  execFileSync(process.execPath, ['consumer.mjs'], { cwd: project, stdio: 'inherit', timeout: 120_000 });
 } finally {
   rmSync(project, { recursive: true, force: true });
 }

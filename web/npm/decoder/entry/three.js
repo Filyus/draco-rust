@@ -24,19 +24,35 @@ function padded(array, itemSize) {
 
 export class DRACOLoader extends ThreeDRACOLoader {
   #tasks = new WeakMap();
+  #pool;
+  #poolOptions;
 
   constructor(manager, options = {}) {
     super(manager);
-    const { pool, decode_options = {}, ...poolOptions } = options;
-    this.decodeOptions = decode_options;
-    this.pool = pool ?? createDecoderPool(poolOptions);
+    const { pool, decode_options, decodeOptions = decode_options ?? {}, ...poolOptions } = options;
+    this.decodeOptions = decodeOptions;
+    this.#poolOptions = pool ? undefined : poolOptions;
+    this.#pool = pool ?? createDecoderPool(poolOptions);
+    Object.defineProperty(this, 'workerLimit', {
+      get: () => this.#pool?.workerLimit ?? this.#poolOptions.workers,
+      set: (limit) => {
+        if (!this.#poolOptions) {
+          if (limit === this.#pool.workerLimit) return;
+          throw new Error('set the worker limit on the shared pool');
+        }
+        this.pool.setWorkerLimit(limit);
+      },
+    });
   }
 
-  // The buffer goes to a worker by transfer, which leaves nothing here to
-  // decode again; a second request for it gets the first answer, as three's
-  // own task cache gives it.
+  get pool() {
+    return (this.#pool ??= createDecoderPool(this.#poolOptions));
+  }
+
+  // GLTFLoader hands us an owned bufferView. Standalone loads can share the
+  // buffer through FileLoader and Cache and have to leave it intact.
   decodeGeometry(buffer, taskConfig) {
-    const key = JSON.stringify(taskConfig);
+    const key = JSON.stringify([taskConfig, this.decodeOptions]);
     const cached = this.#tasks.get(buffer);
     if (cached?.key === key) return cached.promise;
     if (cached && buffer.byteLength === 0) {
@@ -50,7 +66,7 @@ export class DRACOLoader extends ThreeDRACOLoader {
     }));
     const promise = this.pool.decode(buffer, requests, {
       ...this.decodeOptions,
-      transfer: buffer instanceof ArrayBuffer,
+      transfer: useUniqueIDs && buffer instanceof ArrayBuffer,
     }).then((result) => {
       if (!result.success) throw new Error(`THREE.DRACOLoader: Decoding failed: ${result.error}`);
       return this._createGeometry({
@@ -63,25 +79,29 @@ export class DRACOLoader extends ThreeDRACOLoader {
         })),
       });
     });
-    if (buffer instanceof ArrayBuffer) this.#tasks.set(buffer, { key, promise });
+    if (buffer instanceof ArrayBuffer) {
+      this.#tasks.set(buffer, { key, promise });
+      promise.catch(() => {
+        if (this.#tasks.get(buffer)?.promise === promise) this.#tasks.delete(buffer);
+      });
+    }
     return promise;
   }
 
-  setWorkerLimit(workerLimit) {
-    super.setWorkerLimit(workerLimit);
-    this.pool.setWorkerLimit(workerLimit);
-    return this;
-  }
-
   preload() {
-    // A failure shows again on the first decode, which is where it is handled.
+    // Keep three's chainable API. The pool reports startup failure and a
+    // later decode can retry the wasm load.
     this.pool.preload().catch(() => {});
     return this;
   }
 
   dispose() {
     super.dispose();
-    this.pool.dispose();
+    if (this.#poolOptions && this.#pool) {
+      this.#poolOptions.workers = this.#pool.workerLimit;
+      this.#pool.dispose();
+      this.#pool = undefined;
+    }
     return this;
   }
 }

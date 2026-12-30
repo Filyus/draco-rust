@@ -1,12 +1,14 @@
 import type { LoadingManager } from 'three';
-import { DRACOLoader as ThreeDRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { DRACOLoader as ThreeDRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import type { DecoderPool, DecoderPoolOptions } from './pool.js';
 import type { DracoDecodeOptions } from './index.js';
 
 export interface DRACOLoaderOptions extends DecoderPoolOptions {
-  /** A pool to share with other loaders, instead of one of the loader's own. */
+  /** A shared pool. Its creator controls its limit and disposal. */
   pool?: DecoderPool;
   /** Per-stream output ceilings; WebAssembly currently decodes on one thread. */
+  decodeOptions?: DracoDecodeOptions;
+  /** Alias for decodeOptions. */
   decode_options?: DracoDecodeOptions;
 }
 
@@ -19,4 +21,5 @@ export interface DRACOLoaderOptions extends DecoderPoolOptions {
 export class DRACOLoader extends ThreeDRACOLoader {
   constructor(manager?: LoadingManager, options?: DRACOLoaderOptions);
   readonly pool: DecoderPool;
+  decodeOptions: DracoDecodeOptions;
 }
