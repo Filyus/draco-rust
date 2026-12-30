@@ -98,15 +98,24 @@ export function createPool(options = {}) {
     // Work can open a slot without a preload caller waiting for it.
     slot.started.catch(() => {});
     slots.push(slot);
-    slot.timer = setTimeout(() => failed(slot, new Error('the worker did not become ready in time')), STARTUP_TIMEOUT);
-    spawn(options.createWorker).then((worker) => {
+    // Let the worker load its script while wasm is in flight. A slow fetch
+    // must not consume the worker's startup budget or trigger fallback.
+    const loading = load();
+    loading.then(() => {
+      if (!slots.includes(slot)) return;
+      slot.timer = setTimeout(() => failed(slot, new Error('the worker did not become ready in time')), STARTUP_TIMEOUT);
+    }, (error) => {
+      if (slots.includes(slot)) retire(slot, error);
+    });
+    spawn(options.createWorker).then(async (worker) => {
       if (!slots.includes(slot)) {
         worker.terminate();
         return;
       }
       slot.worker = worker;
       worker.listen((message) => receive(slot, message), (error) => failed(slot, error));
-      worker.post({ type: 'init', module });
+      const compiledModule = await loading;
+      if (slots.includes(slot)) worker.post({ type: 'init', module: compiledModule });
     }).catch((error) => failed(slot, error));
     return slot;
   }
@@ -210,10 +219,8 @@ export function createPool(options = {}) {
 
   return {
     run,
-    async preload(workers = 1) {
+    async preload(workers = limit) {
       workerLimit(workers);
-      if (disposed) throw disposedError();
-      await load();
       if (disposed) throw disposedError();
       if (limit === 0 || !workersAvailable(options.createWorker)) {
         if (requiresWorker()) throw unavailable();
@@ -221,9 +228,11 @@ export function createPool(options = {}) {
         if (disposed) throw disposedError();
         return;
       }
+      const loading = load();
       const count = Math.min(workers, limit);
       while (slots.length < count) open();
-      await Promise.all(slots.slice(0, count).map((slot) => slot.started));
+      await Promise.all([loading, ...slots.slice(0, count).map((slot) => slot.started)]);
+      if (disposed) throw disposedError();
     },
     setWorkerLimit(workers) {
       limit = workerLimit(workers);

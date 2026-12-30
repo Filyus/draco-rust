@@ -16,7 +16,9 @@ has changed in them; each package version has a section of its own.
   wasm in Node. Every package exports its worker scripts. Set
   `fallback: false` to reject tasks when workers cannot start.
 - **Breaking pool behavior:** invalid worker limits now throw `RangeError`.
-  `preload()` rejects if startup fails or a limit reduction stops a worker
+  `preload()` starts all configured workers during wasm loading. Use
+  `preload(1)` for the previous worker count. The promise rejects if
+  startup fails or a limit reduction stops a worker
   being started. A subsequent task can still run on the calling thread by
   default.
 - **Decoder three.js loader:** standalone loads preserve buffers shared by

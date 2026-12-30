@@ -12,7 +12,7 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -119,6 +119,9 @@ pool.decode(bytes, [], { transfer: true, maxFace: 1 });
   execFileSync(process.execPath, [
     tsc, '--noEmit', '--strict', '--module', 'nodenext', '--lib', 'es2022,dom', 'types.mts',
   ], { cwd: project, stdio: 'inherit' });
+
+  copyFileSync(new URL('./npm-workers.mjs', import.meta.url), join(project, 'npm-workers.mjs'));
+  execFileSync(process.execPath, ['npm-workers.mjs'], { cwd: project, stdio: 'inherit', timeout: 30_000 });
 
   writeFileSync(join(project, 'consumer.mjs'), `
 import assert from 'node:assert/strict';

@@ -118,7 +118,9 @@ Workers start as work arrives and share the compiled wasm. By default the
 pool copies the stream at submission. With `transfer: true`, a whole
 buffer moves to a ready worker and detaches. Partial views are always copied.
 Keep an input unchanged until the promise settles if you opt in to transfer.
-`await pool.preload(4)` waits for up to four workers and rejects if startup
+`await pool.preload()` starts all configured workers in parallel with wasm
+loading and waits for them to be ready. Use `preload(1)` to warm just one
+worker or `preload(0)` to compile only. The promise rejects if startup
 fails or a lower limit retires a worker being started. The pool runs on Web
 Workers and Node worker threads. A worker startup failure falls back to the
 calling thread and logs a warning once per pool. Set `fallback: false` to
