@@ -280,6 +280,7 @@ impl SequentialIntegerAttributeEncoder {
 
         let mut local_portable_attribute = crate::geometry_attribute::PointAttribute::default();
         let mut is_portable_attribute = false;
+        let mut direct_quantization = None;
 
         // Attribute transform handling:
         // - For mesh encoding (transform_already_encoded == true): attribute transform is
@@ -310,15 +311,27 @@ impl SequentialIntegerAttributeEncoder {
                 // in encode_data_needed_by_portable_transform)
                 let q_transform =
                     init_quantization_transform(attribute, options, att_id, self.threads)?;
-                q_transform.transform_attribute(
-                    attribute,
-                    EntryToPointIdMap::from_point_indices(point_ids),
-                    &mut local_portable_attribute,
-                )?;
-                // Store transform for later encoding
+                // Point-cloud predictors work directly on the gathered integers.
+                // Mesh predictors can also inspect the portable attribute.
+                let quantize_directly = encoder.mesh().is_none()
+                    && attribute.data_type() == DataType::Float32
+                    && !point_ids.is_empty()
+                    && !cfg!(feature = "debug_logs");
+                if !quantize_directly {
+                    q_transform.transform_attribute(
+                        attribute,
+                        EntryToPointIdMap::from_point_indices(point_ids),
+                        &mut local_portable_attribute,
+                    )?;
+                }
                 self.quantization_transform = Some(q_transform);
-                is_portable_attribute = true;
-                &local_portable_attribute
+                if quantize_directly {
+                    direct_quantization = self.quantization_transform.as_ref();
+                    attribute
+                } else {
+                    is_portable_attribute = true;
+                    &local_portable_attribute
+                }
             } else {
                 attribute
             }
@@ -356,7 +369,11 @@ impl SequentialIntegerAttributeEncoder {
             }
         };
         let in_pieces = self.threads > 1 && num_values >= parallel::PASS_MIN_VALUES;
-        let mut values = if in_pieces && num_components > 0 {
+        let mut values = if let Some(transform) = direct_quantization {
+            let mut values = vec![0i32; num_values];
+            transform.transform_ordered_i32(attribute, point_ids, &mut values)?;
+            values
+        } else if in_pieces && num_components > 0 {
             // Each piece reads its own points into its own stretch.
             let mut values = vec![0i32; num_values];
             parallel::for_each_chunk_mut(

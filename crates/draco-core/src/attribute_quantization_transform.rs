@@ -839,6 +839,61 @@ impl AttributeQuantizationTransform {
         offset: usize,
         dst: &mut [u32],
     ) -> Status {
+        self.transform_strided(
+            attribute,
+            num_points,
+            total_dimensionality,
+            offset,
+            dst,
+            None,
+        )
+    }
+
+    /// Writes the sequential predictor's integers directly in output order.
+    #[cfg(feature = "encoder")]
+    pub(crate) fn transform_ordered_i32(
+        &self,
+        attribute: &PointAttribute,
+        point_ids: &[PointIndex],
+        dst: &mut [i32],
+    ) -> Status {
+        let width = attribute.num_components() as usize;
+        if point_ids.len().checked_mul(width) != Some(dst.len()) {
+            return Err(DracoError::invalid_parameter(
+                "Quantization target size does not match the ordered attribute",
+            ));
+        }
+        if width == 0 {
+            return Ok(());
+        }
+        let dst = bytemuck::cast_slice_mut(dst);
+        let write = |ids: &[PointIndex], dst: &mut [u32]| {
+            self.transform_strided(attribute, ids.len(), width, 0, dst, Some(ids))
+        };
+        if self.threads <= 1 || dst.len() < PASS_MIN_VALUES {
+            return write(point_ids, dst);
+        }
+        let failure = std::sync::Mutex::new(Ok(()));
+        crate::parallel::for_each_chunk_mut(dst, PIECE * width, self.threads, |piece, chunk| {
+            let start = piece * PIECE;
+            let ids = &point_ids[start..start + chunk.len() / width];
+            if let Err(error) = write(ids, chunk) {
+                *failure.lock().unwrap() = Err(error);
+            }
+        });
+        failure.into_inner().unwrap()
+    }
+
+    #[cfg(feature = "encoder")]
+    fn transform_strided(
+        &self,
+        attribute: &PointAttribute,
+        num_points: usize,
+        total_dimensionality: usize,
+        offset: usize,
+        dst: &mut [u32],
+        point_ids: Option<&[PointIndex]>,
+    ) -> Status {
         if !VALID_QUANTIZATION_BITS.contains(&self.quantization_bits) {
             return Err(invalid_quantization_bits(self.quantization_bits));
         }
@@ -886,7 +941,7 @@ impl AttributeQuantizationTransform {
         quantizer.init(self.range, max_quantized_value);
         let src_data = attribute.buffer().data();
 
-        if attribute.is_mapping_identity() && src_stride == width {
+        if point_ids.is_none() && attribute.is_mapping_identity() && src_stride == width {
             if let Some(src) = num_points
                 .checked_mul(src_stride)
                 .and_then(|n| src_data.get(..n))
@@ -931,7 +986,8 @@ impl AttributeQuantizationTransform {
 
         let mins = &self.min_values[..num_components];
         for (i, dst_entry) in dst.chunks_exact_mut(total_dimensionality).enumerate() {
-            let att_val_idx = attribute.mapped_index(PointIndex(i as u32));
+            let point = point_ids.map_or(PointIndex(i as u32), |ids| ids[i]);
+            let att_val_idx = attribute.mapped_index(point);
             let Some(src_offset) = (att_val_idx.0 as usize).checked_mul(src_stride) else {
                 return Err(overflow());
             };
@@ -2237,6 +2293,30 @@ mod tests {
             .iter()
             .map(|&c| u32::from_le_bytes(c))
             .collect();
+
+        let reversed_ids = [PointIndex(2), PointIndex(1), PointIndex(3), PointIndex(0)];
+        transform
+            .transform_attribute(
+                &mapped,
+                EntryToPointIdMap::from_point_indices(&reversed_ids),
+                &mut expected_mapped,
+            )
+            .unwrap();
+        let mut ordered = vec![0i32; 12];
+        transform
+            .transform_ordered_i32(&mapped, &reversed_ids, &mut ordered)
+            .unwrap();
+        assert_eq!(
+            ordered,
+            expected_mapped
+                .buffer()
+                .data()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&bytes| i32::from_le_bytes(bytes))
+                .collect::<Vec<_>>(),
+        );
 
         let mut strided = vec![77u32; 4 * 5];
         transform
