@@ -174,6 +174,13 @@ export type DracoDecodeErrorCode =
   | "INVALID_REQUEST" | "ATTRIBUTE_ERROR" | "WRONG_ENTRY"
   | "UNSUPPORTED_VERSION" | "LIMIT_EXCEEDED" | "INVALID_BITSTREAM";
 
+/** Rejects keys a generic parameter would otherwise let through. */
+type ExactKeys<T, Shape> = T & { [K in Exclude<keyof T, keyof Shape>]: never };
+type RequestKeys = { name: 1; type: 1; id: 1; semantic: 1; metadataName: 1 };
+export type ExactRequests<R> = R extends readonly unknown[]
+  ? { [K in keyof R]: ExactKeys<R[K], RequestKeys> } : R;
+export type ExactOptions<O, Shape = DracoDecodeOptions> = ExactKeys<O, Shape>;
+
 type AttributeFor<R> = R extends DracoAttributeRequest
   ? DracoAttribute
     & (R extends { type: infer T extends DracoArrayType } ? { array: RequestedArray[T] } : {})
@@ -217,8 +224,8 @@ export function decode_draco<
   const O extends DracoDecodeOptions = {},
 >(
   data: Uint8Array,
-  attributes?: R,
-  options?: O,
+  attributes?: R & ExactRequests<R>,
+  options?: O & ExactOptions<O>,
 ): DracoDecodeResult<R, O>;
 "#;
 

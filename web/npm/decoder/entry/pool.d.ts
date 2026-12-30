@@ -1,4 +1,4 @@
-import type { DracoAttributeRequest, DracoDecodeOptions, DracoDecodeResult } from './index.js';
+import type { DracoAttributeRequest, DracoDecodeOptions, DracoDecodeResult, ExactOptions, ExactRequests } from './index.js';
 import type { Pool, PoolOptions, TaskOptions } from './pool-core.js';
 export type { Pool, PoolOptions, TaskOptions } from './pool-core.js';
 export type { DracoAttributeRequest, DracoDecodeOptions, DracoDecodeResult } from './index.js';
@@ -18,8 +18,8 @@ export interface DecoderPool extends Pool {
     const O extends DecodeOptions = {},
   >(
     data: ArrayBuffer | ArrayBufferView,
-    attributes?: R,
-    options?: O,
+    attributes?: R & ExactRequests<R>,
+    options?: O & ExactOptions<O, DecodeOptions>,
   ): Promise<DracoDecodeResult<R, O>>;
 }
 
