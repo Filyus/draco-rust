@@ -26,6 +26,8 @@ export class DRACOLoader extends ThreeDRACOLoader {
   #tasks = new WeakMap();
   #pool;
   #poolOptions;
+  #disposed = false;
+  #active = 0;
 
   constructor(manager, options = {}) {
     super(manager);
@@ -64,6 +66,7 @@ export class DRACOLoader extends ThreeDRACOLoader {
       ...(useUniqueIDs ? { id: attributeIDs[name] } : { semantic: attributeIDs[name] }),
       type: attributeTypes[name],
     }));
+    this.#active++;
     const promise = this.pool.decode(buffer, requests, {
       ...this.decodeOptions,
       transfer: useUniqueIDs && buffer instanceof ArrayBuffer,
@@ -79,6 +82,10 @@ export class DRACOLoader extends ThreeDRACOLoader {
         })),
       });
     });
+    const done = () => {
+      if (--this.#active === 0 && this.#disposed) this.#release();
+    };
+    promise.then(done, done);
     if (buffer instanceof ArrayBuffer) {
       this.#tasks.set(buffer, { key, promise });
       promise.catch(() => {
@@ -95,13 +102,20 @@ export class DRACOLoader extends ThreeDRACOLoader {
     return this;
   }
 
-  dispose() {
-    super.dispose();
+  // three's loads cannot be cancelled, so one can reach decodeGeometry after
+  // dispose(). It reopens the pool, which closes again once nothing is running.
+  #release() {
     if (this.#poolOptions && this.#pool) {
       this.#poolOptions.workers = this.#pool.workerLimit;
       this.#pool.dispose();
       this.#pool = undefined;
     }
+  }
+
+  dispose() {
+    super.dispose();
+    this.#disposed = true;
+    this.#release();
     return this;
   }
 }
