@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-170 rounds: 119 landed, 23 diagnostic, 15 null, 8 retracted, 5 rejected.
+171 rounds: 120 landed, 23 diagnostic, 15 null, 8 retracted, 5 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -211,6 +211,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [What The Symbol Table Thresholds Rest On](#what-the-symbol-table-thresholds-rest-on) | landed | speed-10 encode at 16-18 bits, 722 to 12,082 faces: `0.75-0.87` of the time a binary search takes, in the cells that gain most, same bytes |
 | [What The C++ Compiler Does To Speed 10](#what-the-c-compiler-does-to-speed-10) | diagnostic | synthetic encode `3.10x` with MSVC, `1.67x` with gcc on the same laptop |
 | [Decode On Linux ARM](#decode-on-linux-arm) | landed | Neoverse-N2 against gcc 13, speed 5 `0.89x -> 0.99x`, speed 8 `0.95x -> 0.99x`; faster on x64 too, same output |
+| [Starting Workers During Wasm Loading](#starting-workers-during-wasm-loading) | landed | 4.3 ms median paired saving after 500 ms of synchronous work |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -9345,3 +9346,36 @@ there than clang's; part of that is inlining the per-vertex observer of the
 traversal.
 
 Verdict: **landed**.
+
+## Starting Workers During Wasm Loading
+
+Verdict: `landed`. The old `preload` waited for wasm compilation before
+creating workers. A busy calling thread delayed the continuation and the
+workers could only start once the thread became free. Starting workers
+immediately lets them load scripts while the calling thread is busy.
+
+On Windows in headless Chromium 149.0.7827.55, each sample opened a fresh
+page with uncached assets on loopback. Both revisions called `preload(4)`
+on the same built decoder mesh entry. Only the pool implementation varied.
+The page then occupied its main thread for a fixed interval. The timer
+started after that interval and stopped when four concurrent decodes of
+`quad_test_cpp.drc` (75 bytes each) had returned. The bytes were in memory
+before preload. This measures startup latency with little decoding work.
+It does not measure a particular renderer or shader compilation.
+
+Each row covers 30 rounds after one warm-up per arm. The order of the
+baseline, candidate and a second copy of the baseline rotated each round.
+Times are medians in milliseconds with the observed range in parentheses.
+Paired differences subtract the baseline in the same round.
+
+| Busy time | Baseline | Early start | Paired difference | Control difference | Faster pairs |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 41.2 (34.3 to 46.6) | 34.9 (30.3 to 39.6) | -5.5 (-11.6 to 0.9) | +0.6 (-7.7 to 6.3) | 29/30 |
+| 500 | 37.0 (32.3 to 41.8) | 32.8 (27.3 to 37.9) | -4.3 (-10.6 to 1.4) | +0.3 (-5.6 to 7.5) | 27/30 |
+
+After building the npm decoder, run from the repository root.
+
+```sh
+node web/scripts/bench-worker-preload.mjs a30b407a 981a2532 30 100
+node web/scripts/bench-worker-preload.mjs a30b407a 981a2532 30 500
+```
