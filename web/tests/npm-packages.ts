@@ -50,6 +50,9 @@ try {
 
   writeFileSync(join(project, 'types.mts'), `
 import { decodeDraco } from '@draco-rust/decoder/mesh';
+import { decode_draco as decodeAny } from '@draco-rust/decoder';
+import { decode_draco as decodeLegacy } from '@draco-rust/decoder/legacy';
+import { createPool as cloudPool } from '@draco-rust/decoder/point-cloud/pool';
 import { createDecoderPool, type PoolOptions } from '@draco-rust/decoder/mesh/pool';
 import { readDracoHeader } from '@draco-rust/decoder/header';
 declare const bytes: Uint8Array;
@@ -62,10 +65,35 @@ if (!result.success) {
 const array: Float32Array<ArrayBuffer> = result.attributes[0].array;
 const label: 'position' = result.attributes[0].name;
 new Blob([array]);
-if (result.geometry === 'mesh') {
-  const index: Uint32Array<ArrayBuffer> = result.index;
-}
+const index: Uint32Array<ArrayBuffer> = result.index;
 const options: PoolOptions = { workers: 0 };
+const pool = createDecoderPool(options);
+async function readGeometry(id: number) {
+  const r = await pool.decode(bytes, [{ id, type: 'Float32Array' }]);
+  if (!r.success) throw new Error(r.error);
+  if (r.attributes[0].itemSize !== 3) throw new Error('expected XYZ');
+  return { positions: r.attributes[0].array, indices: r.index };
+}
+const geometry: { positions: Float32Array; indices: Uint32Array } = await readGeometry(0);
+const compact = await pool.decode(bytes, [], { index: 'auto' });
+if (compact.success) {
+  const indices: Uint16Array | Uint32Array = compact.index;
+  // @ts-expect-error Compact indices can also be sixteen bits.
+  const wide: Uint32Array = compact.index;
+}
+const cloud = await cloudPool().decode(bytes);
+if (cloud.success) {
+  const indices: null = cloud.index;
+  const kind: 'point_cloud' = cloud.geometry;
+}
+for (const mixed of [decodeAny(bytes), decodeLegacy(bytes)]) {
+  if (!mixed.success) continue;
+  // @ts-expect-error Both entries also accept point clouds.
+  const wide: Uint32Array = mixed.index;
+  if (mixed.geometry === 'mesh') {
+    const indices: Uint32Array = mixed.index;
+  }
+}
 const pooled = await createDecoderPool(options).decode(bytes, [{ metadataName: 'label', type: 'Uint8Array' }]);
 if (pooled.success) {
   const array: Uint8Array<ArrayBuffer> = pooled.attributes[0].array;

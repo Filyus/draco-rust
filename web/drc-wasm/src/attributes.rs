@@ -64,6 +64,25 @@ pub(crate) fn attribute_metadata_to_js(mesh: &Mesh, unique_id: u32) -> Option<Js
         .map(|metadata| metadata_to_js(metadata.metadata()))
 }
 
+// Each entry shares the same result signature with its worker pool. Only
+// successful results depend on which geometry decoders the entry includes.
+#[cfg(not(feature = "point-cloud-decode"))]
+#[wasm_bindgen(typescript_custom_section)]
+const GEOMETRY_TYPES: &str = r#"type EntryGeometry<I> = { geometry: "mesh"; index: I };"#;
+
+#[cfg(feature = "point-cloud-only")]
+#[wasm_bindgen(typescript_custom_section)]
+const GEOMETRY_TYPES: &str =
+    r#"type EntryGeometry<_I> = { geometry: "point_cloud"; index: null };"#;
+
+#[cfg(all(feature = "point-cloud-decode", not(feature = "point-cloud-only")))]
+#[wasm_bindgen(typescript_custom_section)]
+const GEOMETRY_TYPES: &str = r#"
+type EntryGeometry<I> =
+  | { geometry: "mesh"; index: I }
+  | { geometry: "point_cloud"; index: null };
+"#;
+
 #[wasm_bindgen(typescript_custom_section)]
 const TYPES: &str = r#"
 /** The name of a typed array `decode_draco` can convert an attribute to. */
@@ -161,6 +180,9 @@ type AttributeFor<R> = R extends DracoAttributeRequest
     & (R extends { name: infer N extends string } ? { name: N } : {})
   : DracoAttribute;
 
+type MeshIndex<O> = OwnedArray<Uint32Array>
+  | ("auto" extends O[keyof O & "index"] ? OwnedArray<Uint16Array> : never);
+
 export type DracoDecodeResult<
   R extends readonly DracoAttributeRequest[] | null | undefined = undefined,
   O extends DracoDecodeOptions = DracoDecodeOptions,
@@ -183,11 +205,7 @@ export type DracoDecodeResult<
   attributes: (R extends readonly DracoAttributeRequest[] ? AttributeFor<R[number]> : DracoAttribute)[];
   /** The metadata the whole geometry carries, when the stream declares any. */
   metadata?: DracoMetadata;
-} & (
-  | { geometry: "point_cloud"; index: null }
-  | { geometry: "mesh"; index: OwnedArray<Uint32Array>
-      | ("index" extends keyof O ? "auto" extends O["index"] ? OwnedArray<Uint16Array> : never : never) }
-)));
+} & EntryGeometry<MeshIndex<O>>));
 
 /**
  * Decodes a Draco stream and returns its attributes as typed arrays: every
