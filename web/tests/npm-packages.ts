@@ -84,6 +84,25 @@ if (compact.success) {
   // @ts-expect-error Compact indices can also be sixteen bits.
   const wide: Uint32Array = compact.index;
 }
+declare const flag: boolean;
+const selectedOptions = flag ? { index: 'auto' as const } : { maxFaces: 10 };
+const selectedRequests = flag ? [{ id: 0, type: 'Float32Array' as const }] : [{ semantic: 'COLOR' as const }];
+declare const disjoint: { index: 'auto' } | { maxFaces: number };
+const conditional = decodeDraco(bytes, selectedRequests, selectedOptions);
+const conditionalPool = await pool.decode(bytes, selectedRequests, selectedOptions);
+const explicitUnion = await pool.decode(bytes, [], disjoint);
+if (conditional.success && conditionalPool.success && explicitUnion.success) {
+  const indices: Uint16Array | Uint32Array = conditional.index;
+  // @ts-expect-error One branch permits compact indices.
+  const directWide: Uint32Array = conditional.index;
+  // @ts-expect-error The pool accepts the same union.
+  const pooledWide: Uint32Array = conditionalPool.index;
+  // @ts-expect-error The index key need not be common to all members.
+  const explicitWide: Uint32Array = explicitUnion.index;
+}
+declare const badOptions: { index: 'auto' } | { maxFaces: number; maxFace: number };
+// @ts-expect-error A typo in just one member must still be rejected.
+pool.decode(bytes, [], badOptions);
 const cloud = await cloudPool().decode(bytes);
 if (cloud.success) {
   const indices: null = cloud.index;

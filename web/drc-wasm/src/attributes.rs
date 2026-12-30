@@ -174,12 +174,11 @@ export type DracoDecodeErrorCode =
   | "INVALID_REQUEST" | "ATTRIBUTE_ERROR" | "WRONG_ENTRY"
   | "UNSUPPORTED_VERSION" | "LIMIT_EXCEEDED" | "INVALID_BITSTREAM";
 
-/** Rejects keys a generic parameter would otherwise let through. */
-type ExactKeys<T, Shape> = T & { [K in Exclude<keyof T, keyof Shape>]: never };
-type RequestKeys = { name: 1; type: 1; id: 1; semantic: 1; metadataName: 1 };
-export type ExactRequests<R> = R extends readonly unknown[]
-  ? { [K in keyof R]: ExactKeys<R[K], RequestKeys> } : R;
-export type ExactOptions<O, Shape = DracoDecodeOptions> = ExactKeys<O, Shape>;
+// Check every union member in the constraint. Intersecting the parameter
+// itself with a key check can make TypeScript infer only the first member.
+export type ExactOptions<O, Shape = DracoDecodeOptions> =
+  Shape & { [K in keyof O]: K extends keyof Shape ? O[K] : never };
+export type ExactRequests<R> = { [K in keyof R]: ExactOptions<R[K], DracoAttributeRequest> };
 
 type AttributeFor<R> = R extends DracoAttributeRequest
   ? DracoAttribute
@@ -187,8 +186,9 @@ type AttributeFor<R> = R extends DracoAttributeRequest
     & (R extends { name: infer N extends string } ? { name: N } : {})
   : DracoAttribute;
 
+type IndexOption<O> = O extends unknown ? O[keyof O & "index"] : never;
 type MeshIndex<O> = OwnedArray<Uint32Array>
-  | ("auto" extends O[keyof O & "index"] ? OwnedArray<Uint16Array> : never);
+  | ("auto" extends IndexOption<O> ? OwnedArray<Uint16Array> : never);
 
 export type DracoDecodeResult<
   R extends readonly DracoAttributeRequest[] | null | undefined = undefined,
@@ -220,12 +220,12 @@ export type DracoDecodeResult<
  * upstream's `GetAttributeDataArrayForAllPoints` converts them.
  */
 export function decode_draco<
-  const R extends readonly DracoAttributeRequest[] | null | undefined = undefined,
-  const O extends DracoDecodeOptions = {},
+  const R extends (readonly DracoAttributeRequest[] & ExactRequests<R>) | null | undefined = undefined,
+  const O extends ExactOptions<O> = {},
 >(
   data: Uint8Array,
-  attributes?: R & ExactRequests<R>,
-  options?: O & ExactOptions<O>,
+  attributes?: R,
+  options?: O,
 ): DracoDecodeResult<R, O>;
 "#;
 

@@ -14,12 +14,12 @@ export interface DecoderPool extends Pool {
    * the tasks it held.
    */
   decode<
-    const R extends readonly DracoAttributeRequest[] | null | undefined = undefined,
-    const O extends DecodeOptions = {},
+    const R extends (readonly DracoAttributeRequest[] & ExactRequests<R>) | null | undefined = undefined,
+    const O extends ExactOptions<O, DecodeOptions> = {},
   >(
     data: ArrayBuffer | ArrayBufferView,
-    attributes?: R & ExactRequests<R>,
-    options?: O & ExactOptions<O, DecodeOptions>,
+    attributes?: R,
+    options?: O,
   ): Promise<DracoDecodeResult<R, O>>;
 }
 
