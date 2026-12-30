@@ -112,8 +112,13 @@ them. Inputs are copied to the worker, or handed over with `{ transfer: true }`;
 `{ signal }` takes an `AbortSignal`, which rejects the promise at once. A task
 a worker has started still runs to its end and its result is dropped. With
 `workers: 0`, or where there are no workers, the pool runs on the calling
-thread. It works on Web Workers, Node's worker threads (Node 20.16 and later)
-and from a CDN, as the decoder's does.
+thread. The pool supports Web Workers and Node worker threads (Node 20.16+
+on 20.x, 22.3+ on 22.x or 23+). A custom `createWorker` factory can use
+`@draco-rust/encoder/worker.js`.
+
+For Vite 6 and 7 development servers, add
+`optimizeDeps: { exclude: ['@draco-rust/encoder'] }` to the Vite config
+so the wasm URL resolves to the package asset.
 
 For loading from a CDN or in Node, see the
 [decoder's README](https://www.npmjs.com/package/@draco-rust/decoder); the same

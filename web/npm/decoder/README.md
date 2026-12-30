@@ -73,8 +73,8 @@ decode. TypeScript's `noUncheckedIndexedAccess` helps catch unchecked reads.
 Missing IDs, missing metadata names and values outside the requested type's
 range give `ATTRIBUTE_ERROR`. Malformed requests give `INVALID_REQUEST`.
 
-For a mesh,
-the index is a `Uint32Array`. A third argument `{ index: "auto" }` makes it a
+For a mesh, the index is a `Uint32Array`. A third argument
+`{ index: "auto" }` makes it a
 `Uint16Array` wherever the points number at most 65536, half the bytes.
 `index` is `null` for a point cloud.
 
@@ -128,10 +128,17 @@ heaps, call `setWorkerLimit(0)` and restore the limit when needed.
 already started still runs to its end and its result is dropped; one not yet
 sent is never sent.
 
-Vite, webpack and Next.js recognise the worker and wasm in production builds.
-On Vite 6 or 7's dev server use `optimizeDeps.exclude: ['@draco-rust/decoder']`
-if prebundling changes the wasm URL. In Vite library mode, mark the package and
-its subpaths as external and let the consuming application emit the wasm.
+For Vite 6 and 7 development servers, add
+`optimizeDeps: { exclude: ['@draco-rust/decoder'] }` to the Vite config.
+Otherwise prebundling can make the wasm URL return HTML. In Vite library
+mode, mark the package and its subpaths as external so the application emits
+the wasm.
+
+For Next.js server routes running in Node, add
+`serverExternalPackages: ['@draco-rust/decoder']` to the Next.js config.
+This keeps worker and wasm paths relative to the installed package with
+both Turbopack and webpack.
+
 With a custom bundler config, provide the wasm with `{ wasm }` and a worker
 factory with `{ createWorker }`. The package exports `/worker.js` and
 `/mesh/worker.js` (and equivalents for the other entries). Use the worker from

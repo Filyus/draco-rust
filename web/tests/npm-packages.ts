@@ -25,7 +25,9 @@ for (const name of packages) {
   const manifest = join(dist, name, 'package.json');
   assert.ok(existsSync(manifest), `web/npm/dist/${name} is missing; build it with build-tool --npm`);
   // One version across the packages, and each says what it was built from.
-  const { version: built, 'draco-rust': from } = JSON.parse(readFileSync(manifest, 'utf8'));
+  const { version: built, 'draco-rust': from, engines, sideEffects } = JSON.parse(readFileSync(manifest, 'utf8'));
+  assert.equal(engines.node, '^20.16.0 || ^22.3.0 || >=23');
+  assert.deepEqual(sideEffects, ['**/worker.js']);
   assert.equal(built, version, `@draco-rust/${name} is ${built}, web/npm/VERSION says ${version}`);
   assert.match(from.commit, /^[0-9a-f]{8}(-dirty)?$/);
   for (const crate of ['draco-core', 'draco-io', 'draco-gltf']) assert.match(from[crate], /^\d+\.\d+\.\d+/);
@@ -142,6 +144,17 @@ const decoders = {
   '@draco-rust/decoder/legacy': { mesh: true, cloud: true, legacy: true },
 };
 const { readDracoHeader } = await import('@draco-rust/decoder/header');
+for (const name of ${JSON.stringify(packages)}) {
+  const pkg = '@draco-rust/' + name;
+  const manifest = JSON.parse(await readFile(new URL(import.meta.resolve(pkg + '/package.json'))));
+  for (const entry of Object.keys(manifest.exports)) {
+    if (entry !== '.' && typeof manifest.exports[entry]?.default !== 'string') continue;
+    if (!manifest.exports[entry].default.endsWith('/index.js')) continue;
+    const spec = pkg + entry.slice(1) + '/worker.js';
+    const worker = await readFile(new URL(import.meta.resolve(spec)));
+    assert.ok(worker.length > 0, spec);
+  }
+}
 assert.equal(readDracoHeader(streams.mesh).geometry, 'mesh');
 assert.equal(readDracoHeader(streams.cloud).geometry, 'point_cloud');
 assert.deepEqual(readDracoHeader(streams.legacy).version, { major: 2, minor: 0 });
