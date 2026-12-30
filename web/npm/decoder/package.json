@@ -25,7 +25,10 @@
   },
   "draco-rust": "set by build-tool --npm",
   "type": "module",
-  "sideEffects": false,
+  "sideEffects": ["**/worker.js"],
+  "engines": {
+    "node": "^20.16.0 || ^22.3.0 || >=23"
+  },
   "exports": {
     ".": {
       "types": "./index.d.ts",
@@ -60,6 +63,8 @@
       "default": "./*/three.js"
     },
     "./*.wasm": "./*.wasm",
+    "./worker.js": "./worker.js",
+    "./*/worker.js": "./*/worker.js",
     "./package.json": "./package.json"
   },
   "files": [

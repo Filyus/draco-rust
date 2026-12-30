@@ -12,7 +12,7 @@ export function createPool(options = {}) {
       pool.run('write_fbx', [value, writeOptions], { transfer, signal }),
     writeScene: (value, writeOptions = {}, { transfer = false, signal } = {}) =>
       pool.run('write_fbx_scene', [value, writeOptions], { transfer, signal }),
-    preload: () => pool.preload(),
+    preload: (workers) => pool.preload(workers),
     setWorkerLimit: (workers) => pool.setWorkerLimit(workers),
     get workerLimit() {
       return pool.workerLimit;

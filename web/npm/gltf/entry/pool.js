@@ -10,7 +10,7 @@ export function createPool(options = {}) {
     read: (data, { resources, profile = '2.0', decode_options, transfer = false, signal } = {}) =>
       pool.run('read_gltf', [bytesOf(data), resources, profile, decode_options], { transfer, signal }),
     inspect: (data, { transfer = false, signal } = {}) => pool.run('inspect_gltf', [bytesOf(data)], { transfer, signal }),
-    preload: () => pool.preload(),
+    preload: (workers) => pool.preload(workers),
     setWorkerLimit: (workers) => pool.setWorkerLimit(workers),
     get workerLimit() {
       return pool.workerLimit;

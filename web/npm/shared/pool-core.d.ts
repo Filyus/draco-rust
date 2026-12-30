@@ -7,15 +7,19 @@ export interface PoolOptions {
   workers?: number;
   /**
    * The entry's wasm, when it is not next to this module where the pool looks
-   * for it: a URL, a `Response`, the bytes, or a compiled module.
+   * for it: a URL, a `Response`, the bytes, or a compiled module. Relative
+   * strings resolve against the document. In Node use a file URL for local
+   * files. To retry a failed load, use a reusable source such as a URL.
    */
   wasm?: string | URL | Response | BufferSource | WebAssembly.Module;
+  /** Browser worker factory. Each call must return a fresh package worker. */
+  createWorker?: () => Worker;
 }
 
 export interface TaskOptions {
   /**
-   * Hand the input's buffers to the worker instead of copying them, leaving
-   * them detached here. For buffers nothing else reads afterwards.
+   * Hand whole input buffers to a ready worker, leaving them detached here.
+   * Partial views are copied. Do not modify transferred inputs while queued.
    */
   transfer?: boolean;
   /**
@@ -27,12 +31,12 @@ export interface TaskOptions {
 }
 
 export interface Pool {
-  /** Compiles the wasm and starts one worker ahead of the first task. */
-  preload(): Promise<void>;
+  /** Compiles the wasm and waits for up to this many workers to start (default 1). */
+  preload(workers?: number): Promise<void>;
   /** Changes the worker limit; idle workers past it stop now, busy ones when done. */
   setWorkerLimit(workers: number): void;
   readonly workerLimit: number;
-  /** Stops every worker and rejects what they held. */
+  /** Stops every worker and rejects outstanding tasks. */
   dispose(): void;
 }
 

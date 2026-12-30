@@ -156,6 +156,8 @@ pub(crate) fn build_packages(config: &Config, only: &[String]) -> Result<(), Str
         .parent()
         .ok_or("web/ has no parent directory")?;
     let license = repository.join("LICENSE");
+    let esbuild = find_esbuild(&config.web_dir)
+        .ok_or("--npm needs esbuild; install the Node dependencies or point ESBUILD at the CLI")?;
     let version = read_version(&npm_dir.join("VERSION"))?;
     let provenance = Provenance::of(repository)?;
     println!(
@@ -218,6 +220,7 @@ pub(crate) fn build_packages(config: &Config, only: &[String]) -> Result<(), Str
             for file in &shared {
                 copy(file, &target.join(file.file_name().unwrap_or_default()))?;
             }
+            bundle_worker(&esbuild, &target)?;
             let (raw, gzip) = measure_wasm_size(&target.join("index_bg.wasm"))?;
             println!(
                 "  @draco-rust/{:<8} {:<14} {raw:>8} raw {gzip:>8} gzip ({:.1} KiB)",
@@ -228,6 +231,30 @@ pub(crate) fn build_packages(config: &Config, only: &[String]) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+/// Module workers can be created from a blob on pages whose assets live on
+/// another origin. Embed a worker with no imports and pass it the compiled wasm.
+fn bundle_worker(esbuild: &super::Esbuild, target: &Path) -> Result<(), String> {
+    let source = target.join("worker-source.js");
+    let mut args = esbuild.args.clone();
+    args.extend(
+        [
+            "worker.js",
+            "--bundle",
+            "--minify",
+            "--format=esm",
+            "--outfile=worker-source.js",
+        ]
+        .map(OsString::from),
+    );
+    let mut log = Vec::new();
+    run_command(&esbuild.program, &args, target, &mut log)
+        .map_err(|error| format!("{error}\n{}", log.join("\n")))?;
+    let script =
+        fs::read_to_string(&source).map_err(|error| format!("{}: {error}", source.display()))?;
+    let escaped: String = script.chars().flat_map(char::escape_default).collect();
+    write(&source, &format!("export default \"{escaped}\";\n"))
 }
 
 fn build_entry(

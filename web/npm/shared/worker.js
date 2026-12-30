@@ -2,15 +2,21 @@
 // name from this entry's `tasks.js`; it answers each with its result, handing
 // every array in it back by transfer. Runs as a Web Worker and as a Node
 // worker thread.
-import init from './index.js';
+import { initSync } from './index.js';
 import * as tasks from './tasks.js';
 
 const web = typeof self !== 'undefined' && typeof self.postMessage === 'function';
-const port = web ? self : process.getBuiltinModule('node:worker_threads').parentPort;
+const port = web ? self : globalThis.process?.getBuiltinModule?.('node:worker_threads')?.parentPort;
 const listen = (handler) =>
   web ? self.addEventListener('message', (event) => handler(event.data)) : port.on('message', handler);
 
-let ready = null;
+let memory;
+
+const errorDetails = (error) => ({
+  name: error?.name ?? 'Error',
+  message: String(error?.message ?? error),
+  stack: error?.stack,
+});
 
 /** Every buffer in a result, except the module's own memory, which stays. */
 function buffersOf(value, memory, found = new Set()) {
@@ -28,15 +34,19 @@ function buffersOf(value, memory, found = new Set()) {
 
 listen(async (message) => {
   if (message.type === 'init') {
-    ready = init({ module_or_path: message.module });
+    try {
+      ({ memory } = initSync({ module: message.module }));
+      port.postMessage({ type: 'ready' });
+    } catch (error) {
+      port.postMessage({ type: 'init-error', error: errorDetails(error) });
+    }
     return;
   }
   const { id, task, args } = message;
   try {
-    const { memory } = await ready;
     const result = await tasks[task](...args);
     port.postMessage({ id, result }, [...buffersOf(result, memory.buffer)]);
   } catch (error) {
-    port.postMessage({ id, error: String(error?.message ?? error) });
+    port.postMessage({ id, error: errorDetails(error) });
   }
 });

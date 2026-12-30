@@ -54,6 +54,9 @@ const files: Record<string, string> = {
   'decoder/pool.js': path.join(web, 'npm', 'decoder', 'entry', 'pool.js'),
   'decoder/worker.js': path.join(web, 'npm', 'shared', 'worker.js'),
   'decoder/pool-core.js': path.join(web, 'npm', 'shared', 'pool-core.js'),
+  'decoder/load-wasm.js': path.join(web, 'npm', 'shared', 'load-wasm.js'),
+  'decoder/worker-client.js': path.join(web, 'npm', 'shared', 'worker-client.js'),
+  'decoder/worker-input.js': path.join(web, 'npm', 'shared', 'worker-input.js'),
   'decoder/tasks.js': path.join(web, 'npm', 'decoder', 'entry', 'tasks.js'),
   'decoder/three.js': path.join(web, 'npm', 'decoder', 'entry', 'three.js'),
 };

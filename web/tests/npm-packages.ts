@@ -299,6 +299,16 @@ for (const spec of Object.keys(decoders)) {
   assert.equal(copy.byteLength, streams.mesh.byteLength, 'a decode copies the stream unless told otherwise');
   assert.ok((await pool.decode(copy, undefined, { transfer: true })).success);
   assert.equal(copy.byteLength, 0, 'transfer hands the stream to the worker');
+  await assert.rejects(pool.decode(copy), TypeError);
+  const joined = new Uint8Array(streams.mesh.length * 2);
+  joined.set(streams.mesh);
+  joined.set(streams.mesh, streams.mesh.length);
+  const views = [joined.subarray(0, streams.mesh.length), joined.subarray(streams.mesh.length)];
+  const results = await Promise.all(views.map(view => pool.decode(view, undefined, { transfer: true })));
+  assert.ok(results.every(result => result.success), 'both views decode from the same buffer');
+  assert.equal(joined.byteLength, streams.mesh.length * 2);
+  await assert.rejects(pool.decode(streams.mesh, () => {}), { name: 'DataCloneError' });
+  assert.ok((await pool.decode(streams.mesh)).success, 'a failed post leaves the worker idle');
 
   // index: 'auto' reaches the worker: the bunny's points fit sixteen bits.
   const wide = await pool.decode(streams.mesh);
@@ -329,6 +339,95 @@ for (const spec of Object.keys(decoders)) {
   pool.dispose();
   await assert.rejects(pending, /disposed/);
   await assert.rejects(pool.decode(streams.mesh), /disposed/);
+
+  const local = createDecoderPool({ workers: 0 });
+  const queuedLocally = local.decode(streams.mesh);
+  local.dispose();
+  await assert.rejects(queuedLocally, /disposed/);
+  assert.throws(() => createDecoderPool({ workers: 1.5 }), RangeError);
+}
+{
+  const { createDecoderPool } = await import('@draco-rust/decoder/pool');
+  const { createServer } = await import('node:http');
+  const wasm = await readFile(new URL(import.meta.resolve('@draco-rust/decoder/index_bg.wasm')));
+  let requests = 0;
+  const server = createServer((request, response) => {
+    if (++requests === 1) response.writeHead(503).end();
+    else response.writeHead(200, { 'content-type': 'application/wasm' }).end(wasm);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const pool = createDecoderPool({ wasm: 'http://127.0.0.1:' + server.address().port });
+  try {
+    await assert.rejects(pool.decode(streams.mesh), /503/);
+    assert.ok((await pool.decode(streams.mesh)).success);
+    assert.equal(requests, 2);
+  } finally {
+    pool.dispose();
+    server.close();
+  }
+}
+{
+  const { createDecoderPool } = await import('@draco-rust/decoder/pool');
+  let starts = 0;
+  const pool = createDecoderPool({ workers: 1, createWorker() {
+    starts++;
+    throw new Error('test worker denied');
+  } });
+  const warn = console.warn;
+  const warnings = [];
+  console.warn = (...args) => warnings.push(args);
+  try {
+    const bytes = streams.mesh.slice();
+    assert.ok((await pool.decode(bytes, undefined, { transfer: true })).success);
+    assert.equal(bytes.byteLength, streams.mesh.byteLength, 'startup failure leaves input attached');
+    assert.ok((await pool.decode(bytes)).success);
+    assert.equal(starts, 1);
+    assert.equal(warnings.length, 1);
+  } finally {
+    console.warn = warn;
+    pool.dispose();
+  }
+}
+{
+  const { createDecoderPool } = await import('@draco-rust/decoder/pool');
+  const ready = Promise.withResolvers();
+  const posted = Promise.withResolvers();
+  let posts = 0;
+  const worker = new EventTarget();
+  worker.terminate = () => {};
+  worker.postMessage = (message) => {
+    if (message.type === 'init') ready.resolve();
+    else {
+      posts++;
+      posted.resolve(message.id);
+    }
+  };
+  const reply = (data) => worker.dispatchEvent(new MessageEvent('message', { data }));
+  const pool = createDecoderPool({ workers: 1, createWorker: () => worker });
+  try {
+    const preload = pool.preload();
+    await ready.promise;
+    const running = pool.decode(streams.mesh);
+    const controller = new AbortController();
+    const dropped = streams.mesh.slice();
+    const cancelled = pool.decode(dropped, undefined, { transfer: true, signal: controller.signal });
+    assert.equal(posts, 0, 'work waits for the worker to become ready');
+    reply({ type: 'ready' });
+    await preload;
+    const id = await posted.promise;
+    assert.equal(posts, 1, 'a worker takes one task at a time');
+    controller.abort();
+    await assert.rejects(cancelled, { name: 'AbortError' });
+    assert.equal(dropped.byteLength, streams.mesh.byteLength);
+    const local = pool.decode(streams.mesh);
+    pool.setWorkerLimit(0);
+    assert.ok((await local).success, 'lowering the limit dispatches queued work locally');
+    reply({ id, result: { success: true } });
+    assert.ok((await running).success);
+    assert.equal(posts, 1);
+  } finally {
+    pool.dispose();
+  }
 }
 
 // The three.js loader is three's own DRACOLoader, decoding on the pool, in Node

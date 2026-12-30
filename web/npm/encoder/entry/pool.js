@@ -9,7 +9,7 @@ export function createPool(options = {}) {
   return {
     encode: (value, writeOptions = {}, { transfer = false, signal } = {}) =>
       pool.run('encode_draco', [value, writeOptions], { transfer, signal }),
-    preload: () => pool.preload(),
+    preload: (workers) => pool.preload(workers),
     setWorkerLimit: (workers) => pool.setWorkerLimit(workers),
     get workerLimit() {
       return pool.workerLimit;

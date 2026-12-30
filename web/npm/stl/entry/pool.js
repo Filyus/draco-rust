@@ -10,7 +10,7 @@ export function createPool(options = {}) {
     read: (data, { transfer = false, signal } = {}) => pool.run('read_stl', [bytesOf(data)], { transfer, signal }),
     write: (value, writeOptions = {}, { transfer = false, signal } = {}) =>
       pool.run('write_stl', [value, writeOptions], { transfer, signal }),
-    preload: () => pool.preload(),
+    preload: (workers) => pool.preload(workers),
     setWorkerLimit: (workers) => pool.setWorkerLimit(workers),
     get workerLimit() {
       return pool.workerLimit;
