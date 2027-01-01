@@ -250,7 +250,8 @@ Configure one Trusted Publisher entry **per crate** (`draco-core`, `draco-io`,
 
 The seven `@draco-rust/*` packages share one version, in `web/npm/VERSION`,
 and are released together by `Release: publish npm packages`
-(`.github/workflows/npm.yml`):
+(`.github/workflows/npm.yml`). Release crates with unreleased code first
+([dependency order](RELEASING-AGENT.md#dependency-order)).
 
 1. The agent bumps `web/npm/VERSION`, turns `Unreleased` in
    `web/CHANGELOG.md` into `## [X.Y.Z] - date`, and shows the diff.

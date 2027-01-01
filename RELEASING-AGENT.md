@@ -36,6 +36,21 @@ after the dependency version it pins is published on crates.io. If a release
 bumps `draco-core`, releasing the dependents that should pick it up is a
 **separate** release for each (bump the pin, then its own changelog/commit/tag).
 
+The `@draco-rust/*` npm packages come last. Their wasm is built from the crates
+in this tree, not from crates.io, so an npm release ships whatever crate code is
+on `main`. Before preparing one, list what each crate has not released:
+
+```sh
+for crate in draco-core draco-io draco-gltf; do
+  tag=$(git tag -l "$crate-v*" --sort=-v:refname | head -1)
+  echo "$crate since $tag"
+  git log --oneline "$tag..HEAD" -- "crates/$crate/src"
+done
+```
+
+If a commit there changes what the packages ship, release that crate first and
+wait for it on crates.io. Then name its new version in `web/CHANGELOG.md`.
+
 ## Steps (for one crate `<crate>` = draco-core | draco-io | draco-gltf)
 
 1. **Preconditions.** On `main`, clean tree, in sync with `origin/main`:
