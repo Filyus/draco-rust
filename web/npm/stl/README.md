@@ -6,7 +6,7 @@ exporters often write too. It is part of
 [draco-rust](https://github.com/Filyus/draco-rust) and drives the
 [converter](https://filyus.github.io/draco-rust/).
 
-~48 KiB gzip.
+~49 KiB gzip for the wasm and its JavaScript module.
 
 ## Usage
 

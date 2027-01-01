@@ -6,7 +6,7 @@ a safe Rust port of Google's Draco, and with default options writes the same
 bytes as Google's encoder. It is not affiliated with Google. To decode, use
 [`@draco-rust/decoder`](https://www.npmjs.com/package/@draco-rust/decoder).
 
-~133 KiB gzip.
+~162 KiB gzip for the wasm and its JavaScript module.
 
 ## Usage
 

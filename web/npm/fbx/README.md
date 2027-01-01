@@ -6,7 +6,7 @@ targets, rather than a flat list of meshes. It is part of
 [draco-rust](https://github.com/Filyus/draco-rust) and is what the
 [converter](https://filyus.github.io/draco-rust/) uses to bring FBX into glTF.
 
-~234 KiB gzip.
+~232 KiB gzip for the wasm and its JavaScript module.
 
 ## Usage
 

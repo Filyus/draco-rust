@@ -7,7 +7,7 @@ spherical harmonics. It is part of
 [draco-rust](https://github.com/Filyus/draco-rust) and drives the
 [converter](https://filyus.github.io/draco-rust/).
 
-~89 KiB gzip.
+~89 KiB gzip for the wasm and its JavaScript module.
 
 ## Usage
 

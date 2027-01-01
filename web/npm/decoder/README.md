@@ -8,13 +8,14 @@ affiliated with Google.
 ## Entries
 
 Each entry is a separate module. A bundler includes only the one you import.
+Sizes cover the wasm and its JavaScript module after gzip.
 
 | import | decodes | gzip |
 |---|---|---|
-| `@draco-rust/decoder` | meshes and point clouds | ~111 KiB |
-| `@draco-rust/decoder/mesh` | meshes only, which is all glTF's `KHR_draco_mesh_compression` allows | ~89 KiB |
-| `@draco-rust/decoder/point-cloud` | point clouds only (scans, splats) | ~81 KiB |
-| `@draco-rust/decoder/legacy` | meshes and point clouds, plus bitstreams older than 2.2 | ~122 KiB |
+| `@draco-rust/decoder` | meshes and point clouds | ~106 KiB |
+| `@draco-rust/decoder/mesh` | meshes only, which is all glTF's `KHR_draco_mesh_compression` allows | ~84 KiB |
+| `@draco-rust/decoder/point-cloud` | point clouds only (scans, splats) | ~78 KiB |
+| `@draco-rust/decoder/legacy` | meshes and point clouds, plus bitstreams older than 2.2 | ~116 KiB |
 
 Each entry also has a worker pool and a three.js loader of its own, which use
 that entry's module: `@draco-rust/decoder/pool` and `@draco-rust/decoder/three`,

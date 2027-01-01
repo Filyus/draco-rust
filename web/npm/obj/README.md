@@ -5,7 +5,7 @@ coordinates, groups and material references. It is part of
 [draco-rust](https://github.com/Filyus/draco-rust) and drives the
 [converter](https://filyus.github.io/draco-rust/).
 
-~42 KiB gzip.
+~43 KiB gzip for the wasm and its JavaScript module.
 
 ## Usage
 
