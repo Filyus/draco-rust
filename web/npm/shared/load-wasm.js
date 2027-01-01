@@ -2,6 +2,19 @@
 // fetch's URL resolution, so a browser resolves it against the document.
 export const wasmUrl = () => new URL('./index_bg.wasm', import.meta.url);
 
+// A body can be read once. Remember its module so that whoever holds the
+// response can open another pool with it.
+const compiledResponses = new WeakMap();
+
+async function compileResponse(response) {
+  if (!response.ok) throw new Error(`failed to fetch ${response.url}: ${response.status}`);
+  // compileStreaming rejects any parameter after the type.
+  if (response.headers.get('content-type')?.toLowerCase() === 'application/wasm') {
+    return WebAssembly.compileStreaming(response);
+  }
+  return WebAssembly.compile(await response.arrayBuffer());
+}
+
 export async function compileWasm(wasm = wasmUrl()) {
   if (wasm instanceof WebAssembly.Module) return wasm;
   let source = wasm;
@@ -13,11 +26,8 @@ export async function compileWasm(wasm = wasmUrl()) {
     source = await fetch(source);
   }
   if (typeof Response !== 'undefined' && source instanceof Response) {
-    if (!source.ok) throw new Error(`failed to fetch ${source.url}: ${source.status}`);
-    if (source.headers.get('content-type')?.split(';')[0].trim() === 'application/wasm') {
-      return WebAssembly.compileStreaming(source);
-    }
-    source = await source.arrayBuffer();
+    if (!compiledResponses.has(source)) compiledResponses.set(source, compileResponse(source));
+    return compiledResponses.get(source);
   }
   return WebAssembly.compile(source);
 }

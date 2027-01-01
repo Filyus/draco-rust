@@ -8,6 +8,12 @@ has changed in them; each package version has a section of its own.
 
 ## Unreleased
 
+- **npm wasm loading:**
+  - A server that sends `application/wasm; charset=utf-8` works again. 0.7.0
+    failed to load from it.
+  - A `Response` given as `wasm` can serve several pools. A three.js loader
+    created with one can be used again after `dispose()`.
+
 ## [0.7.0] - 2027-01-01
 
 - **npm worker pools:**

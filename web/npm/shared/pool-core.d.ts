@@ -14,7 +14,8 @@ export interface PoolOptions {
    * The entry's wasm, when it is not next to this module where the pool looks
    * for it: a URL, a `Response`, the bytes, or a compiled module. Relative
    * strings resolve against the document. In Node use a file URL for local
-   * files. To retry a failed load, use a reusable source such as a URL.
+   * files. To retry a failed load, use a reusable source such as a URL. The
+   * module compiled from a `Response` serves every pool given that response.
    */
   wasm?: string | URL | Response | BufferSource | WebAssembly.Module;
   /** Browser worker factory. Each call must return a fresh package worker. */

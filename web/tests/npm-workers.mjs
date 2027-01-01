@@ -156,3 +156,18 @@ function setup(options = {}) {
     pool.dispose();
   }
 }
+
+{
+  const typed = (type) => new Response(wasm, { headers: { 'content-type': type } });
+  for (const type of ['application/wasm', 'application/wasm; charset=utf-8', 'text/plain']) {
+    const response = typed(type);
+    for (let use = 0; use < 2; use++) {
+      const { pool, workers } = setup({ wasm: response, workers: 1 });
+      const start = pool.preload();
+      start.catch(() => workers[0].initialized.reject(new Error(type + ' did not load')));
+      assert.ok(await workers[0].initialized.promise instanceof WebAssembly.Module);
+      pool.dispose();
+      await assert.rejects(start, /disposed/);
+    }
+  }
+}
