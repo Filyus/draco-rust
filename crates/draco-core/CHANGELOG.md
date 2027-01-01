@@ -8,6 +8,14 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.8.1](https://github.com/Filyus/draco-rust/compare/draco-core-v2.8.0...draco-core-v2.8.1) - 2027-01-01
+
+### Changed
+
+- **Faster sequential encoding of point clouds.** Clouds with quantized
+  `Float32` attributes take 9 to 18% less time to encode. The gain is similar
+  for one attribute and for dozens. The encoded bytes are unchanged.
+
 ## [2.8.0](https://github.com/Filyus/draco-rust/compare/draco-core-v2.7.1...draco-core-v2.8.0) - 2026-12-27
 
 ### Added
