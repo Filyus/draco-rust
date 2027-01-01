@@ -21,6 +21,7 @@ has changed in them; each package version has a section of its own.
     rejection.
   - A page that blocks for more than 10 seconds during startup no longer loses
     healthy workers.
+  - webpack and Rspack bundles no longer contain paths from the build machine.
 
 ## [0.7.0] - 2027-01-01
 

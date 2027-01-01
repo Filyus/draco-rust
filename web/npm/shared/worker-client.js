@@ -1,3 +1,5 @@
+import { wasmUrl } from './load-wasm.js';
+
 const threads = () => globalThis.process?.getBuiltinModule?.('node:worker_threads');
 
 export const workersAvailable = (createWorker) =>
@@ -5,7 +7,9 @@ export const workersAvailable = (createWorker) =>
 
 async function browserWorker(createWorker) {
   if (createWorker) return createWorker();
-  const here = import.meta.url;
+  // A bundler can replace a bare import.meta.url with the source file's path on
+  // the build machine. The wasm URL is an asset it resolves for the page.
+  const here = wasmUrl().href;
   const origin = globalThis.origin ?? globalThis.location?.origin;
   if (!origin || !/^https?:/.test(here) || new URL(here).origin === origin) {
     try {
@@ -46,8 +50,7 @@ export async function spawn(createWorker) {
     };
   }
   const { Worker: NodeWorker } = threads();
-  const here = import.meta.url;
-  const worker = new NodeWorker(new URL('worker.js', here));
+  const worker = new NodeWorker(new URL('worker.js', wasmUrl()));
   return {
     post: (message, transfer) => worker.postMessage(message, transfer),
     listen: (onMessage, onError) => {

@@ -105,7 +105,7 @@ export function createPool(options = {}) {
       if (options.fallback !== false && !warned) {
         warned = true;
         const script = error?.workerScript
-          ?? (options.createWorker ? 'custom worker' : `worker.js from ${import.meta.url}`);
+          ?? (options.createWorker ? 'custom worker' : 'the packaged worker.js');
         console.warn(`Draco worker startup failed (${script}). Tasks can continue on the calling thread.`, error);
       }
     }

@@ -2,7 +2,7 @@
 // also succeeds, so each page checks that both results came from a worker.
 import { expect, test } from '@playwright/test';
 import { execFileSync, spawn } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -129,6 +129,12 @@ for (const name of ['vite', 'vite-six', 'vite-seven', 'vite-cdn', 'webpack', 'we
         const command = name === 'rspack' ? '@rspack/cli/bin/rspack.js' : 'webpack-cli/bin/cli.js';
         const publicPath = cdn ? [ '--output-public-path', `${assets.origin}/` ] : [];
         cli(command, ['--mode', 'production', '--entry', './main.js', '--output-path', output, ...publicPath]);
+        for (const file of await readdir(output)) {
+          if (file.endsWith('.js')) {
+            const script = await readFile(join(output, file), 'utf8');
+            expect(script.includes('file:///'), `${file} names the build machine`).toBe(false);
+          }
+        }
         await writeFile(join(output, 'index.html'), `<script defer src="${cdn ? assets.origin : ''}/main.js"></script>`);
       } else {
         cli(`${name === 'vite-cdn' ? 'vite' : name}/bin/vite.js`, [
