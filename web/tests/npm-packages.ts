@@ -578,7 +578,8 @@ for (const [spec, url] of expectedWorkers) assert.ok(replies.has(url), 'no task 
   try {
     const preload = pool.preload();
     await ready.promise;
-    const running = pool.decode(streams.mesh);
+    // Large enough that nothing is sent behind it.
+    const running = pool.decode(new Uint8Array(2_100_000));
     const controller = new AbortController();
     const dropped = streams.mesh.slice();
     const cancelled = pool.decode(dropped, undefined, { transfer: true, signal: controller.signal });
@@ -586,7 +587,7 @@ for (const [spec, url] of expectedWorkers) assert.ok(replies.has(url), 'no task 
     reply({ type: 'ready' });
     await preload;
     const id = await posted.promise;
-    assert.equal(posts, 1, 'a worker takes one task at a time');
+    assert.equal(posts, 1, 'nothing is sent behind a large task');
     controller.abort();
     await assert.rejects(cancelled, { name: 'AbortError' });
     assert.equal(dropped.byteLength, streams.mesh.byteLength);

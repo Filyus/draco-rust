@@ -13,6 +13,14 @@ has changed in them; each package version has a section of its own.
     failed to load from it.
   - A `Response` given as `wasm` can serve several pools. A three.js loader
     created with one can be used again after `dispose()`.
+- **npm worker pools:**
+  - A worker takes several tasks at once, up to 2 MiB of input, so it keeps
+    working while the page is busy. If it crashes, only the task it was
+    running rejects.
+  - Ignoring the promise from `preload()` no longer causes an unhandled
+    rejection.
+  - A page that blocks for more than 10 seconds during startup no longer loses
+    healthy workers.
 
 ## [0.7.0] - 2027-01-01
 

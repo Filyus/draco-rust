@@ -123,7 +123,7 @@ Keep an input unchanged until the promise settles if you opt in to transfer.
 
 Call `pool.preload()` before starting expensive rendering work. It launches
 all configured workers while wasm loads. Await the returned promise when
-you need the workers ready. Use `preload(1)` to warm one worker or
+you need the workers ready. Otherwise you can ignore it. Use `preload(1)` to warm one worker or
 `preload(0)` to load wasm without starting workers. The promise rejects if
 startup fails or a lower limit stops a worker during startup.
 
@@ -134,16 +134,21 @@ to start. An explicit `workers: 0` always selects the calling thread.
 To release idle workers and their wasm heaps, call `setWorkerLimit(0)`
 and restore the limit when needed.
 
-Once wasm is available, workers have 10 seconds to start. After consecutive
+Once wasm is available, workers have 10 seconds to start. Time the page
+spends blocked does not count. After consecutive
 startup failures, the pool pauses automatic start attempts for 5, 20, 80
 and then 300 seconds. During each pause, tasks use available workers
 or follow the fallback policy. Explicit `preload()` calls can retry sooner.
 
 `pool.decode` accepts the decode options above and an `AbortSignal` as
 `signal`. Aborting rejects the promise immediately. The pool drops queued
-work and discards results from tasks already running. Giving each worker
-one task at a time keeps queued work cancellable. If the calling thread is
-busy, the next task waits until that thread handles the reply.
+work and discards results from tasks already sent to a worker.
+
+A worker holds one large task or several smaller ones, up to 2 MiB of input
+in total. Meshes therefore keep decoding while the calling thread is
+busy rendering. A larger task waits until that thread handles the reply. If a
+worker crashes, the task it was running rejects and the ones behind it run
+again on another worker.
 
 ### Bundlers
 

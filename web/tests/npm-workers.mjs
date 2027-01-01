@@ -13,11 +13,17 @@ class WorkerStub extends EventTarget {
   closed = false;
   initialized = Promise.withResolvers();
   posted = Promise.withResolvers();
+  tasks = [];
 
-  postMessage(message) {
+  postMessage(message, transfer) {
     assert.ok(!this.closed);
-    if (message.type === 'init') this.initialized.resolve(message.module);
-    else this.posted.resolve(message.id);
+    if (message.type === 'init') {
+      this.initialized.resolve(message.module);
+      return;
+    }
+    // Detach the sender's buffers, as a real worker does.
+    this.tasks.push(structuredClone(message, { transfer }));
+    this.posted.resolve(message.id);
   }
 
   reply(data) {
@@ -115,7 +121,8 @@ function setup(options = {}) {
       assert.equal(workers.length, before + 1, 'retry once the pause expires');
       const worker = workers.at(-1);
       await worker.initialized.promise;
-      mock.timers.tick(9_999);
+      for (let second = 1; second < 10; second++) mock.timers.tick(1_000);
+      mock.timers.tick(999);
       assert.ok(!worker.closed);
       mock.timers.tick(1);
       assert.ok(worker.closed, 'terminate a silent worker');
@@ -152,6 +159,75 @@ function setup(options = {}) {
     replacement.dispatchEvent(new Event('error'));
     await assert.rejects(queued, /worker failed/);
     assert.ok(replacement.closed);
+  } finally {
+    pool.dispose();
+  }
+}
+
+{
+  const { pool, workers } = setup({ workers: 1 });
+  mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  try {
+    const start = pool.preload();
+    await workers[0].initialized.promise;
+    mock.timers.tick(60_000);
+    assert.ok(!workers[0].closed, 'a blocked page is not a silent worker');
+    workers[0].reply({ type: 'ready' });
+    await start;
+  } finally {
+    mock.timers.reset();
+    pool.dispose();
+  }
+}
+
+{
+  // Node turns an unhandled rejection into a failure of this file.
+  const { pool } = setup();
+  pool.preload();
+  pool.dispose();
+  await flush();
+}
+
+{
+  const { pool, workers } = setup({ workers: 2 });
+  const small = (value) => new Uint8Array(1_000).fill(value);
+  const values = (worker) => worker.tasks.map(({ args }) => args[0][0]);
+  try {
+    const start = pool.preload();
+    await Promise.all(workers.map((worker) => worker.initialized.promise));
+    workers[0].reply({ type: 'ready' });
+    await flush();
+    const results = [1, 2, 3, 4, 5, 6].map((value) => pool.decode(small(value)));
+    await flush();
+    assert.deepEqual(values(workers[0]), [1], 'leave work for a worker that is still starting');
+    workers[1].reply({ type: 'ready' });
+    await start;
+    assert.deepEqual(values(workers[0]), [1, 3, 5]);
+    assert.deepEqual(values(workers[1]), [2, 4, 6]);
+
+    const large = pool.decode(new Uint8Array(2_100_000).fill(7));
+    const after = pool.decode(small(8));
+    await flush();
+    assert.equal(workers[0].tasks.length + workers[1].tasks.length, 6, 'a large task waits for an idle worker');
+
+    workers[1].reply({ id: workers[1].tasks[0].id, result: 2 });
+    assert.equal(await results[1], 2);
+    workers[0].dispatchEvent(new Event('error'));
+    await assert.rejects(results[0], /worker failed/);
+    assert.ok(workers[0].closed);
+    await flush();
+    const replacement = workers[2];
+    await replacement.initialized.promise;
+    replacement.reply({ type: 'ready' });
+    await flush();
+    assert.deepEqual(values(replacement).slice(0, 2), [3, 5], 'tasks behind a crash run again with their input');
+    assert.equal(replacement.tasks[1].args[0].length, 1_000);
+    for (const worker of [replacement, workers[1]]) {
+      for (let i = worker === replacement ? 0 : 1; i < worker.tasks.length; i++) {
+        worker.reply({ id: worker.tasks[i].id, result: worker.tasks[i].args[0][0] });
+      }
+    }
+    assert.deepEqual(await Promise.all([results[2], results[3], results[4], results[5], large, after]), [3, 4, 5, 6, 7, 8]);
   } finally {
     pool.dispose();
   }

@@ -11,7 +11,7 @@ export interface DecoderPool extends Pool {
   /**
    * `decode_draco` on a worker. A stream that does not decode resolves with
    * `success: false`, as `decode_draco` returns it; a worker that fails rejects
-   * the tasks it held.
+   * the task it was running.
    */
   decode<
     const R extends (readonly DracoAttributeRequest[] & ExactRequests<R>) | null | undefined = undefined,

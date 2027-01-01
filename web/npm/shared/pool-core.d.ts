@@ -37,7 +37,10 @@ export interface TaskOptions {
 }
 
 export interface Pool {
-  /** Starts workers alongside wasm compilation. Defaults to the current worker limit. */
+  /**
+   * Starts workers alongside wasm compilation. Defaults to the current worker
+   * limit. Rejects if startup fails; a caller may ignore the promise.
+   */
   preload(workers?: number): Promise<void>;
   /** Changes the worker limit; idle workers past it stop now, busy ones when done. */
   setWorkerLimit(workers: number): void;
