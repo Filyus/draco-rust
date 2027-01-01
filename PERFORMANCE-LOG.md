@@ -36,7 +36,7 @@ figure at all.
 `rejected` -- tried, deliberately not kept. `retracted` -- an earlier claim
 here was withdrawn. `diagnostic` -- measured only, no change proposed.
 
-171 rounds: 120 landed, 23 diagnostic, 15 null, 8 retracted, 5 rejected.
+172 rounds: 121 landed, 23 diagnostic, 15 null, 8 retracted, 5 rejected.
 
 | Round | Verdict | Headline |
 | --- | --- | ---: |
@@ -212,6 +212,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [What The C++ Compiler Does To Speed 10](#what-the-c-compiler-does-to-speed-10) | diagnostic | synthetic encode `3.10x` with MSVC, `1.67x` with gcc on the same laptop |
 | [Decode On Linux ARM](#decode-on-linux-arm) | landed | Neoverse-N2 against gcc 13, speed 5 `0.89x -> 0.99x`, speed 8 `0.95x -> 0.99x`; faster on x64 too, same output |
 | [Starting Workers During Wasm Loading](#starting-workers-during-wasm-loading) | landed | 4.3 ms median paired saving after 500 ms of synchronous work |
+| [Sequential Quantization Into Predictor Values](#sequential-quantization-into-predictor-values) | landed | sequential point-cloud encode takes `9-18%` less time at 1 to 56 attributes, same bytes |
 
 
 ## The 2026-08-17 Snapshot, Against The Patched Reference
@@ -9379,3 +9380,70 @@ After building the npm decoder, run from the repository root.
 node web/scripts/bench-worker-preload.mjs a30b407a 981a2532 30 100
 node web/scripts/bench-worker-preload.mjs a30b407a 981a2532 30 500
 ```
+
+## Sequential Quantization Into Predictor Values
+
+The sequential point-cloud encoder wrote the quantized integers of a `Float32`
+attribute into a byte-packed portable attribute, then read them into the
+predictor's integer buffer. `6dbe07f0` writes them into that buffer directly in
+the selected point order. Meshes keep the portable attribute because their
+predictors can inspect it.
+
+This compares the `draco-core` 2.8.0 source with the 2.8.1 source, which
+differs in this change alone. Windows x64, Ryzen AI 7 350, rustc 1.101.0, one
+encoder thread, release build with one codegen unit and no LTO. Both versions
+and a second copy of 2.8.0 as the control were linked into one process, pinned
+to one fast core at high priority. Each cell ran 12 rounds over all six arm
+orders, each sample timing at least about 60 ms of encodes after a warm-up.
+The sweep ran twice on different cores.
+
+The clouds are two 3D Gaussian splat scenes, sampled by stride where the count
+is below the scene's own. The first attribute is the position at 14 bits. The
+others are one-component GENERIC attributes at 10 bits. The Int32 rows are not
+quantized, so the change does not reach them.
+
+Times are medians of the first sweep in milliseconds. Differences are medians
+of the per-round change in percent against 2.8.0, first sweep / second sweep.
+
+| Cloud | Points | Attributes | Speed | 2.8.0 | 2.8.1 | 2.8.1 change | Control change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Train | 20,000 | 1 | 5 | 0.59 | 0.53 | -11.4 / -6.6 | -2.8 / -1.7 |
+| Train | 20,000 | 2 | 5 | 0.76 | 0.68 | -9.4 / -7.8 | -0.2 / -0.9 |
+| Train | 20,000 | 4 | 5 | 1.20 | 1.05 | -11.8 / -16.3 | -2.2 / -0.9 |
+| Train | 20,000 | 8 | 5 | 1.99 | 1.73 | -12.8 / -11.2 | -1.4 / -1.7 |
+| Train | 20,000 | 16 | 5 | 3.49 | 3.03 | -12.9 / -12.4 | -0.4 / +0.1 |
+| Train | 20,000 | 32 | 5 | 6.79 | 5.92 | -12.8 / -13.4 | -0.7 / -0.9 |
+| Train | 20,000 | 56 | 5 | 11.63 | 10.12 | -12.1 / -12.6 | -0.4 / +0.4 |
+| Train | 200,000 | 1 | 5 | 5.69 | 4.95 | -12.8 / -12.9 | -0.3 / -0.5 |
+| Train | 200,000 | 2 | 5 | 7.58 | 6.54 | -13.6 / -13.9 | +0.9 / +0.7 |
+| Train | 200,000 | 4 | 5 | 12.26 | 10.35 | -15.6 / -14.6 | -0.8 / -0.1 |
+| Train | 200,000 | 8 | 5 | 20.11 | 17.23 | -14.0 / -13.9 | -0.2 / +0.4 |
+| Train | 200,000 | 16 | 5 | 35.23 | 29.30 | -17.0 / -13.5 | +1.1 / -0.2 |
+| Train | 200,000 | 32 | 5 | 66.45 | 56.96 | -15.1 / -15.1 | -0.3 / +0.7 |
+| Train | 200,000 | 56 | 5 | 105.67 | 90.50 | -14.7 / -16.3 | +0.4 / +0.5 |
+| Train | 1,074,761 | 1 | 5 | 31.79 | 27.98 | -11.7 / -11.6 | +0.1 / -0.1 |
+| Train | 200,000 | 1 | 0 | 5.71 | 5.02 | -12.6 / -13.1 | -0.4 / +0.5 |
+| Train | 200,000 | 1 | 10 | 5.73 | 4.98 | -13.5 / -13.1 | -0.2 / +1.0 |
+| Train | 1,074,761 | 8 | 5 | 111.89 | 93.19 | -16.6 / -14.9 | -0.7 / +1.5 |
+| Train | 200,000 | 8 | 0 | 19.68 | 17.22 | -12.8 / -14.5 | +1.1 / +0.5 |
+| Train | 200,000 | 8 | 10 | 20.42 | 17.64 | -13.7 / -20.8 | +0.3 / -1.3 |
+| Train | 1,074,761 | 56 | 5 | 619.18 | 508.87 | -17.9 / -17.5 | -0.4 / -0.4 |
+| Train | 200,000 | 56 | 0 | 107.49 | 91.98 | -15.3 / -16.0 | -0.9 / -0.4 |
+| Train | 200,000 | 56 | 10 | 114.89 | 98.02 | -14.2 / -15.2 | +1.1 / +0.6 |
+| Train (Int32) | 20,000 | 56 | 5 | 9.35 | 9.43 | +1.1 / +0.2 | +2.8 / +1.2 |
+| Train (Int32) | 200,000 | 8 | 5 | 16.38 | 16.50 | +0.6 / +2.7 | +0.7 / +2.3 |
+| Playroom | 200,000 | 1 | 5 | 5.73 | 5.09 | -11.5 / -11.9 | +1.8 / +1.1 |
+| Playroom | 200,000 | 8 | 5 | 20.13 | 17.96 | -10.5 / -13.3 | -0.3 / +0.1 |
+| Playroom | 200,000 | 56 | 5 | 116.34 | 101.09 | -13.5 / -14.9 | -0.5 / +0.2 |
+
+2.8.1 was faster in every round of every quantized cell in both sweeps.
+Averaged over the two sweeps the cells lie between -8.6% and -17.7%. The
+attribute count hardly matters. The gain is smallest at 20,000 points with one
+or two attributes. The Int32 cells moved with the control. All arms wrote the
+same bytes in every cell.
+
+The data is splat scenes on one machine, so scans and other processors are not
+covered. The harness is `.scratch/bench-core-281` on the branch
+`probe/core-281-sequential-encode`.
+
+Verdict: **landed**.
