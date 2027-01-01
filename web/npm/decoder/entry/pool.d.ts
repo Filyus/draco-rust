@@ -1,7 +1,9 @@
 import type { DracoAttributeRequest, DracoDecodeOptions, DracoDecodeResult, ExactOptions, ExactRequests } from './index.js';
 import type { Pool, PoolOptions, TaskOptions } from './pool-core.js';
 export type { Pool, PoolOptions, TaskOptions } from './pool-core.js';
-export type { DracoAttributeRequest, DracoDecodeOptions, DracoDecodeResult } from './index.js';
+export type {
+  DracoAttributeRequest, DracoDecodeOptions, DracoDecodeResult, ExactOptions, ExactRequests,
+} from './index.js';
 
 export type DecoderPoolOptions = PoolOptions;
 

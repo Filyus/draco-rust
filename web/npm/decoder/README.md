@@ -45,6 +45,23 @@ const { index, attributes, pointCount } = result;
 mesh-shaped result for existing callers. The decoder's types infer the array
 type from each request and require TypeScript 5 or later.
 
+A generic wrapper keeps that inference with `ExactRequests`, which also
+rejects misspelt request keys. Every entry and its `/pool` export it:
+
+```ts
+import { createDecoderPool, type DracoAttributeRequest, type ExactRequests } from "@draco-rust/decoder/mesh/pool";
+
+const pool = createDecoderPool();
+function decodeMesh<const R extends readonly DracoAttributeRequest[] & ExactRequests<R>>(
+  data: ArrayBuffer,
+  requests: R,
+) {
+  return pool.decode(data, requests);
+}
+```
+
+`ExactOptions` does the same for the options object.
+
 ### Metadata
 
 A `.drc` can carry metadata: unnamed byte entries by key, nested blocks, a
@@ -61,7 +78,8 @@ result.attributes[0]?.name;                          // request label or name fr
 
 An entry is whatever bytes the producer wrote -- the bitstream carries no type
 tag -- so `entries` holds them raw and `strings` holds the ones that are valid
-UTF-8 as text. Reading a typed entry back is a `DataView` over the raw array:
+UTF-8 as text. The bytes of an integer are often valid UTF-8 too, so read
+`strings` only for keys you know to be text. Reading a typed entry back is a `DataView` over the raw array:
 `new DataView(entry.buffer, entry.byteOffset).getInt32(0, true)` for an `i32`,
 for instance.
 

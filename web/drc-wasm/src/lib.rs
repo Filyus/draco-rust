@@ -38,10 +38,10 @@ pub fn init() {
     console_error_panic_hook::set_once();
 }
 
-/// The version of this WASM module.
+/// The version of the npm packages this module belongs to.
 #[wasm_bindgen]
 pub fn version() -> String {
-    env!("CARGO_PKG_VERSION").to_string()
+    include_str!("../../npm/VERSION").trim_ascii().to_owned()
 }
 
 /// File extensions this module reads and writes.

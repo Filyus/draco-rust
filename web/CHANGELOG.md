@@ -26,6 +26,9 @@ has changed in them; each package version has a section of its own.
   - Disposing the loader while `GLTFLoader` downloads a file no longer leaves
     workers running. `preload()` now does nothing on a disposed loader.
   - `setPriority()` and `setCache()` from three r187 apply to `.drc` files.
+- **npm types:** `/pool` exports `ExactRequests` and `ExactOptions` for generic
+  wrappers around `decode`. The decoder README shows one.
+- **npm `version()`:** returns the package version instead of 0.1.0.
 
 ## [0.7.0] - 2027-01-01
 

@@ -590,7 +590,7 @@ pub fn init() {
 
 #[wasm_bindgen]
 pub fn version() -> String {
-    env!("CARGO_PKG_VERSION").to_owned()
+    include_str!("../../npm/VERSION").trim_ascii().to_owned()
 }
 
 /// Returns the file extensions accepted by this module.

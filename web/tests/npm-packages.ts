@@ -55,7 +55,9 @@ import { decodeDraco } from '@draco-rust/decoder/mesh';
 import { decode_draco as decodeAny } from '@draco-rust/decoder';
 import { decode_draco as decodeLegacy } from '@draco-rust/decoder/legacy';
 import { createPool as cloudPool } from '@draco-rust/decoder/point-cloud/pool';
-import { createDecoderPool, type PoolOptions } from '@draco-rust/decoder/mesh/pool';
+import {
+  createDecoderPool, type DracoAttributeRequest, type ExactRequests, type PoolOptions,
+} from '@draco-rust/decoder/mesh/pool';
 import { readDracoHeader } from '@draco-rust/decoder/header';
 declare const bytes: Uint8Array;
 const header = readDracoHeader(bytes);
@@ -77,6 +79,16 @@ async function readGeometry(id: number) {
   if (r.attributes[0].itemSize !== 3) throw new Error('expected XYZ');
   return { positions: r.attributes[0].array, indices: r.index };
 }
+function decodeMesh<const R extends readonly DracoAttributeRequest[] & ExactRequests<R>>(data: ArrayBuffer, requests: R) {
+  return pool.decode(data, requests);
+}
+const wrapped = await decodeMesh(new ArrayBuffer(0), [{ id: 0, name: 'position', type: 'Float32Array' }]);
+if (wrapped.success) {
+  const array: Float32Array<ArrayBuffer> = wrapped.attributes[0].array;
+  const label: 'position' = wrapped.attributes[0].name;
+}
+// @ts-expect-error The wrapper rejects misspelt keys too.
+decodeMesh(new ArrayBuffer(0), [{ id: 0, typ: 'Float32Array' }]);
 const geometry: { positions: Float32Array; indices: Uint32Array } = await readGeometry(0);
 const compact = await pool.decode(bytes, [], { index: 'auto' });
 if (compact.success) {
@@ -187,6 +199,7 @@ for (const name of ${JSON.stringify(packages)}) {
     if (!target.default?.endsWith('/index.js')) continue;
     const spec = pkg + entry.slice(1) + '/worker.js';
     expectedWorkers.set(spec, import.meta.resolve(spec));
+    assert.equal((await load(pkg + entry.slice(1))).version(), manifest.version);
   }
 }
 assert.equal(readDracoHeader(streams.mesh).geometry, 'mesh');
