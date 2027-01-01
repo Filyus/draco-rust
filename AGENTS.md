@@ -122,6 +122,10 @@ log's index before starting a round: an idea already sitting there as `null` or
 `rejected` has been paid for once. `PERFORMANCE.md` carries only what is
 currently true, and a round updates it only when it moves a headline figure.
 
+These documents are public, so a round cites only what a reader can open: a file
+on `main` or a branch already on GitHub. The name of a local probe branch goes
+into the knowledge base instead.
+
 The README header, speed charts and speed text are built from the tables in
 `PERFORMANCE.md`: run `python3 tools/readme_figures.py` after changing one, and
 do not edit the pictures or the `readme-figures` blocks by hand. CI checks that

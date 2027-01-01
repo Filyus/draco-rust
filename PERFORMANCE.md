@@ -188,7 +188,7 @@ All 32 cases produced byte-identical output. See the detailed matrix below.
 
 ### Changes since draco-core 2.6.0
 
-In a separate comparison at the earlier candidate `403266ff` (not the
+In a separate comparison at the earlier candidate `8c0222f6` (not the
 final release-candidate suite above), 18 KD-tree cases encoded **1.68x** and decoded **1.55x**
 as fast as `draco-core-v2.6.0` (`d5c2cf05`). Against stock C++ Draco 1.5.9
 the same Rust build reached **2.23x** on encode and **2.01x** on decode.
@@ -292,7 +292,7 @@ cargo run --release --manifest-path crates/Cargo.toml \
   car=testdata/car.drc
 ```
 
-Measured 2026-12-22 at `ab401149` on one logical CPU of a Ryzen AI 7 350 against stock C++ Draco 1.5.9 Release.
+Measured 2026-12-22 at `ad413224` on one logical CPU of a Ryzen AI 7 350 against stock C++ Draco 1.5.9 Release.
 Both encoders produced the same byte count in all six cases.
 
 `model_matrix`, microseconds: the median of its rounds with the range across them, 10-bit positions. A ratio's range is the middle half of the rounds' own ratios.
@@ -588,7 +588,7 @@ two sizes.
 cargo test --manifest-path crates/Cargo.toml -p draco-cpp-test-bridge --test bench_encode_cpp_vs_rust --release -- --nocapture
 ```
 
-Measured 2026-12-22 at `ab401149` on one logical CPU of a Ryzen AI 7 350 against stock C++ Draco 1.5.9 Release.
+Measured 2026-12-22 at `ad413224` on one logical CPU of a Ryzen AI 7 350 against stock C++ Draco 1.5.9 Release.
 
 Synthetic grids, median of alternating rounds, C++/Rust; a ratio's range is the middle half of the rounds' own ratios:
 
@@ -681,7 +681,7 @@ two time side by side.
 cargo test --manifest-path crates/Cargo.toml -p draco-cpp-test-bridge --test bench_encode_decode_matrix --release -- --nocapture --test-threads=1
 ```
 
-Measured 2026-12-22 at `ab401149` on one logical CPU of a Ryzen AI 7 350 against stock C++ Draco 1.5.9 Release.
+Measured 2026-12-22 at `ad413224` on one logical CPU of a Ryzen AI 7 350 against stock C++ Draco 1.5.9 Release.
 
 Both tests of the harness, median of alternating rounds, C++/Rust; a ratio's range is the middle half of the rounds' own ratios:
 
@@ -815,7 +815,7 @@ was slow.
 cargo run --release --manifest-path tools/basis-cpp-oracle/Cargo.toml --example speed
 ```
 
-Measured 2026-12-22 at `ab401149` on one logical CPU, rustc 1.100.0.
+Measured 2026-12-22 at `ad413224` on one logical CPU, rustc 1.100.0.
 
 Best of seven rounds, microseconds per round, our time over the reference's: below `1x` is faster than the reference.
 
@@ -877,7 +877,7 @@ crate alone.
 ZSTD_SOURCE_DIR=<a facebook/zstd checkout> cargo run --release --manifest-path tools/zstd-bench/Cargo.toml
 ```
 
-Measured 2026-12-22 at `ab401149` on one logical CPU.
+Measured 2026-12-22 at `ad413224` on one logical CPU.
 
 Best of seven rounds, microseconds, our time over C zstd's.
 

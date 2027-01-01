@@ -161,7 +161,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [Direct KD-Tree Float32 Quantization And Dense Attribute Packing](#direct-kd-tree-float32-quantization-and-dense-attribute-packing) | landed | `-5.3–13.5% KD-tree encode wall-clock time, -39.23M Ir` |
 | [Batched KD-Tree Leaf Bit Coding And Bulk DirectBitEncoder Write](#batched-kd-tree-leaf-bit-coding-and-bulk-directbitencoder-write) | landed | `-1.6–8.3% enc & -0.6–11.7% dec (+1.4% raw dim=5 outlier), -35.19M Ir` |
 | [Const-Dimension KD-Tree Stack Walk](#const-dimension-kd-tree-stack-walk) | landed | `-3.5–12.1% KD-tree decode, -12.7% Ir (speed-0 enc +2.5–6.2% ms despite -2.4% Ir)` |
-| [Hybrid cl=6 Single-Row Encode Dispatch](#hybrid-cl6-single-row-encode-dispatch) | rejected | `hybrid cl=6 loses inlining (+24.5M Ir vs 7e19d86f, +33.6M Ir vs d36613cf)` |
+| [Hybrid cl=6 Single-Row Encode Dispatch](#hybrid-cl6-single-row-encode-dispatch) | rejected | `hybrid cl=6 loses inlining (+24.5M Ir vs 7e19d86f, +33.6M Ir vs 14cd72be)` |
 | [Inline cl=6 Axis Selection In Fixed KD-Tree Walk](#inline-cl6-axis-selection-in-fixed-kd-tree-walk) | landed | `cg-rgbd 0 -41.38M Ir (-11.2%, -13.4% vs 7e19d86f), raw cl=6 -2.8–5.1% ms` |
 | [Fewer Per-Bit Branches In Binary rANS Bit Coders](#fewer-per-bit-branches-in-binary-rans-bit-coders) | landed | `decode -7.01M Ir (-5.6%), enc -0.17–0.24M simulated mispredicts; speed 5 enc -1.7–5.6% & dec -1.5–5.1%, speed 8 enc -2.1..+1.5%` |
 | [Inline cl=6 Axis Selection In Fixed KD-Tree Decode](#inline-cl6-axis-selection-in-fixed-kd-tree-decode) | landed | `cl=6 dec -3.2–9.0% ms (-2.06M Ir), cl=5 dec -1.79M Ir (-1.5%)` |
@@ -192,7 +192,7 @@ here was withdrawn. `diagnostic` -- measured only, no change proposed.
 | [KD-Tree Small-Node U32 Bitmask Partition (12–31)](#kd-tree-small-node-u32-bitmask-partition-1231) | landed | `raw 200k random -3.7..-5.5% encode (structured -0.03..-0.05%), point_cloud_matrix kd-tree @0/5/8 75.7/64.3/63.7 -> 73.8/62.2/61.8 us/1k (2.58x/2.47x/2.45x vs C++ 1.5.9); drc-wasm +966 B gzip; ungated U32Mask, U32Gated8, U64Mask32, CountSplits2x rejected` |
 | [Batched DirectBitDecoder Leaf Reads (total_bits > 32)](#batched-directbitdecoder-leaf-reads-total_bits--32) | landed | `raw 200k random dim=4..8 decode -3.2..-6.7%, point_cloud_matrix 200k pos+rgb (dim=6) decode 2-4% faster (6.47-8.88 ms vs 6.65-9.08 ms); drc-wasm -85 B gzip` |
 | [Inline Folded Number Coding In KD-Tree Internal Walks](#inline-folded-number-coding-in-kd-tree-internal-walks) | landed | `raw 200k -1.0..-2.6% encode (structured -1.6..-3.1%), -2.6..-9.5% decode combined with batch_read; point_cloud_matrix kd-tree @0/5/8 decode 25.7/26.7/25.8 -> 24.0/24.5/25.5 us/1k (2.43x/2.65x/2.31x vs C++ 1.5.9); drc-wasm +582 B gzip; shallowest_axis_fixed null (-0.01..-0.59%)` |
-| [One Window Helper For DirectBitDecoder Reads](#one-window-helper-for-directbitdecoder-reads) | rejected | `shared window_64 for peek_window_64 / decode_leaf_rotated_32 / DirectBitReadBatch::read_bits: decode +0.5..+1.3% instructions, +0.5..+2.3% cycles at dim 3/4/6 (dim 8 -3.3..-4.3% at +0.1% instructions); probe/direct-bit-window-helper` |
+| [One Window Helper For DirectBitDecoder Reads](#one-window-helper-for-directbitdecoder-reads) | rejected | `shared window_64 for peek_window_64 / decode_leaf_rotated_32 / DirectBitReadBatch::read_bits: decode +0.5..+1.3% instructions, +0.5..+2.3% cycles at dim 3/4/6 (dim 8 -3.3..-4.3% at +0.1% instructions)` |
 | [Constant-Axis Short-Circuit Via 8-Point Probe In best_axis_fixed](#constant-axis-short-circuit-via-8-point-probe-in-best_axis_fixed) | landed | `point_cloud_matrix kd-tree @0 73.3 -> 72.4 us/1k (2.58x -> 2.71x vs C++ 1.5.9; pos+rgb @0 2.88x–3.08x), volume pos+rgb @0 -6.8% isolated; drc-wasm +442 B gzip; full-scan branchy early exit rejected (+16% surface pos+rgb @0)` |
 | [64-Bit Leaf Rotation Decode And ≤64-Bit Batched Leaf Encode](#64-bit-leaf-rotation-decode-and-64-bit-batched-leaf-encode) | landed | `point_cloud_matrix kd-tree @0/5/8 encode 2.83/2.57/2.51x, decode 2.48/2.68/2.37x vs C++ 1.5.9; pos+rgb decode -2.5..-7.7% isolated (volume pos+rgb @0 6.68 -> 6.16 ms), struct dim=8 dec -9.0%; drc-wasm +472 B gzip; shift-chain decode_leaf_rotated_64 rejected` |
 | [KD-Tree Float Attribute Lookup](#kd-tree-float-attribute-lookup) | landed | 8192 scalar attributes, decode 8.67 to 1.23 ms |
@@ -3570,14 +3570,14 @@ own: what needs outlining is the *construction of the message*, one layer up.
   with a `truncate` at the end for the walk that reaches fewer. Speed 5 `-1.8`
   to `-2.6%`, and speed 0 -- which runs the other traverser -- moved by `11`
   instructions, which is the control.
-- **`mark_vert_not_hole`** (`8d78890`): a sentinel test, a bounds test and a
+- **`mark_vert_not_hole`** (`9c59b82`): a sentinel test, a bounds test and a
   store, called `8,836` times a decode and emitted as a call at `33`
   instructions each. Its `format!` sat two layers down, inside `vertex_index`.
   Speed 0 `-1.1` to `-1.4%`, speed 5 `-1.8%` on three payloads and `+3` on the
   ribbon, which never reaches the call: a boundary ribbon leaves every vertex a
   hole vertex, and a call-count profile of that payload lists no callee at all
   above fifty calls.
-- **The active-corner stack's three accessors** (`f49a852`), each a `last`/`pop`
+- **The active-corner stack's three accessors** (`7198bce`), each a `last`/`pop`
   behind an `ok_or_else` with its own `format!`. One shared cold constructor.
   All eight cells negative, `-0.24` to `-0.50%`.
 
@@ -3614,7 +3614,7 @@ slice and calls out to `memset` whether it is written as `fill`, as an indexed
 loop or as `iter_mut`; rewriting it three ways changes nothing. So the zeroing
 stops existing: a sum of wrapping adds does not care what it started at, and
 the first parallelogram actually used sets the accumulator instead. Speed 0
-`-1.1` to `-1.7%` (`9e2745b`), speed 5 the control again and unchanged.
+`-1.1` to `-1.7%` (`6c63d18`), speed 5 the control again and unchanged.
 
 **A call count is a cheap instrument and this document had not been reading
 it.** Four of these six rounds are calls that should not have been calls, and
@@ -4412,7 +4412,7 @@ lands anywhere in it, and `u16` instead of `u32` is what moved them.
 - The wrap transform's delta reconstruction with the clamp taken off the
   chain and a one-component run carried in a register: `-20.9%` against
   `-20.8%` on the splat, the others inside the spread. The loop was already
-  at about 3.6 cycles a value. Kept on `probe/delta-run-unclamped`.
+  at about 3.6 cycles a value. Not taken.
 
 **Correctness, beside the timing.** Each change carries a test holding the new
 path to the old one, seen red once with the new path broken: every rANS run
@@ -4504,8 +4504,7 @@ calling thread and writes the same order on any number; its tests drive it
 on several.
 
 `set_spatial_point_order` moves from its Morton curve to the same Hilbert
-curve. Measured first, behind a switch that is not kept
-(`probe/morton-vs-hilbert`, `spatial_curve_probe.rs`): best of three, the
+curve. Measured first, behind a switch that is not kept: best of three, the
 arms rotated and a pause before each run, the curve's own cost taken on an
 encode of the positions alone.
 
@@ -4566,7 +4565,7 @@ splats, `0.539 -> 0.640 s` and `0.864 -> 1.033 s` (+19%, +20%), and on the
 airborne capture `0.945 -> 1.033 s` (+9%); the rest are within noise. The
 decoder is not what changed: the encoder picks each attribute's schemes by
 size, and in the searched order the compact ones are the slower to decode.
-Timed attribute by attribute (`probe/searched-decode-slowdown`) on the 1.9M
+Timed attribute by attribute on the 1.9M
 splat, `0.545 -> 0.644 s`, the attribute loop accounts for all of it, `423 ->
 523 ms`: in the spatial order the prediction search writes 41 of the
 harmonics' columns as they are (`PREDICTION_NONE`), and in the searched order
@@ -4627,9 +4626,8 @@ three times with a pause before each run, the decoded values hashed equal.
 After the modular sum a one-component differenced column is a vectorized pass
 checking the corrections and a sum pass, one add a value; the searched 1.9M
 splat still decoded 28 ms behind the spatial one, 24 of them in the 41
-columns that moved to `Difference` (timed per attribute,
-`probe/searched-decode-slowdown`). Three ways to shorten the sum
-(`probe/difference-sum-variants`):
+columns that moved to `Difference` (timed per attribute). Three ways to
+shorten the sum:
 
 | variant | splats | captures |
 | --- | ---: | ---: |
@@ -4909,7 +4907,7 @@ Milliseconds, medians. Also measured, and not kept:
   50-65 ms of the first call is memory growth (upstream's: ~35) and ~170 ms is
   code still on V8's baseline tier (upstream's: ~100). WebAssembly has no
   on-stack replacement, so a pass that loops over the whole mesh inside one
-  call runs that call on baseline code. `probe/wasm-symbol-runs` walks the
+  call runs that call on baseline code. A probe that is not kept walked the
   EdgeBreaker symbols in `#[inline(never)]` runs of 4096: that loop's own
   first-call surcharge in the profile fell from +73 to +12 ms and the total did
   not move (609 against 613, 7 processes) -- the surcharge is spread over every
@@ -4948,7 +4946,7 @@ session scratchpad and is not committed.
   --enable-simd`: within 1% everywhere. Nothing on the decode path
   auto-vectorises; it would only narrow the browsers served.
 - **Constrained multi-parallelogram with the component count fixed at 3**
-  (`null`, `probe/cmp-const-components`). The per-entry pass moved into a
+  (`null`). The per-entry pass moved into a
   `const N` function called with 3 for positions: valence grid 449 against
   451. The scheme's time is the fan walk over the corner table, not the
   per-component arithmetic.
@@ -5065,7 +5063,7 @@ it read 1.34-1.43x slower. What followed, by verdict:
   `Import::document` became private, behind a mark `document_mut` drops.
   VirtualCity in the converter build: one primitive per call 64 -> 5.6 ms,
   batches of 32 7.9 -> 5.7 ms.
-- **JSON strings copied a run at a time** (`null`, `probe/json-string-runs`).
+- **JSON strings copied a run at a time** (`null`).
   26.99M against 26.92M instructions, open time unchanged. The parse is
   dominated by allocation -- ~62,000 `malloc`s for 490 kB, one per key, string
   and number plus every object and array growing -- ~11M of its 27M with the
@@ -5077,11 +5075,11 @@ it read 1.34-1.43x slower. What followed, by verdict:
   4.3 -> 3.4 bytes per input byte, the parse 17.5M -> 16.5M instructions,
   WASM open 1.96 -> 1.88 ms. Few glTF objects outgrow the first allocation,
   which is why the count barely moves.
-- **talc as the WASM allocator** (`rejected`, `probe/wasm-talc`). talc 5.1.1's
+- **talc as the WASM allocator** (`rejected`). talc 5.1.1's
   `WasmDynamicTalc` read no faster than dlmalloc (VirtualCity open 1.87-2.16
   against 1.78-1.94 ms) and grew the module 143.0 -> 154.5 kB gzip.
-- **rlsf and rusty_alloc as the WASM allocator** (`rejected`,
-  `probe/wasm-rlsf`, `probe/wasm-rusty-alloc`). The ceiling was small before
+- **rlsf and rusty_alloc as the WASM allocator** (`rejected`).
+  The ceiling was small before
   either was built: dlmalloc itself is 5.4% of the open profile, the `Vec`
   growth around it another 11.3%. Medians of 6: rlsf 0.2's TLSF
   `SmallGlobalTlsf` opened VirtualCity in 2.18 ms and BrainStem in 1.04
@@ -5171,15 +5169,14 @@ unbuilt, scanned for validity only. Opening and reading VirtualCity touches
 `materials`, `animations`, `cameras`, `textures` and `images`, which is 37% of
 its minified JSON (24% of BrainStem's). Before building that, the ceiling was
 measured on a scratch crate that compiles the shipped `tape.rs` in place
-beside a scanner checking the same grammar and recording nothing
-(`probe/json-tape-skim`).
+beside a scanner checking the same grammar and recording nothing.
 
 - **Lazy subtrees** (`rejected`, not built). In WASM at gltf-wasm's profile,
   medians of 41 on VirtualCity: the tape 0.63 ms, the scan alone 0.51-0.54.
   Building nodes is ~20% of the parse and the scan is the rest, so skipping
   nodes for 37% of the text saves ~0.05 ms of a 1.2 ms open. The converter
   reads `nodes` and `materials` anyway, so it would scan them twice.
-- **SWAR scanning** (`null`, `probe/json-tape-skim`). Skipping whitespace runs
+- **SWAR scanning** (`null`). Skipping whitespace runs
   and string bodies eight bytes at a time made the scan slower, 0.67-0.70 ms
   against 0.51-0.54. glTF's indentation runs and keys are a few bytes long,
   shorter than a word costs to load and test at `opt-level = "z"`.
@@ -5319,7 +5316,7 @@ seven models, against upstream and against the shipping build in one process).
 `s` is smaller than `z` here as well as faster, so `z` is never the choice
 for this crate.
 
-- **`s` with the hot spots inlined** (`rejected`, `probe/core-opt-s-hints`).
+- **`s` with the hot spots inlined** (`rejected`).
   The per-function profiles of `s` and `2` differ in a handful of small
   functions (`rabs_desc_read`, `try_push_face`, `set_left_most_corner`,
   `CornerPositions::get_by_vertex`, the portable UV predictor's
@@ -5476,8 +5473,8 @@ anything under `layerCount`, so the declaration is taken only when it is at
 most 256 times the level's compressed bytes (or 1 MiB), read from the frame
 and block headers without decoding, and anything claiming more goes through
 the streaming decoder, which grows on bytes it has produced. Built, with
-tests for both paths and for a frame declaring 128 MiB over one RLE block,
-on `probe/zrip-ktx2`. Natively the Zstd stage went from `3.2x` C's time to
+tests for both paths and for a frame declaring 128 MiB over one RLE block.
+Natively the Zstd stage went from `3.2x` C's time to
 `1.04x`.
 
 `draco-texture` ships only in `ktx2-wasm`, so the browser decides. `zrip`
@@ -6037,8 +6034,7 @@ Verdict: **landed** (the buffer copy); the document cost is open.
 `[-50, 50)`, encoded through `encode_point_cloud_primitive` -- encode, decode
 of the stream just written, and the POSITION bounds the accessor declares from
 that decode. Medians of 7 encodes and 31 bounds passes, the two bounds passes
-interleaved on the same decoded attribute; the probe is on branch
-`probe/gltf-position-bounds-probe`.
+interleaved on the same decoded attribute.
 
 The bounds pass read a component at a time: `mapped_index` per point, checked
 offset arithmetic and a `DataType` dispatch per component. A decoded POSITION
@@ -6859,7 +6855,7 @@ Under Callgrind on Linux (`cg-rgbd-dec 5`, which encodes then decodes a
 `466,280,240 -> 407,231,132` Ir (`-59.05M` Ir, `-12.7%`): `encode_points`
 drops `242,738,937 -> 210,784,617` Ir (`-31.95M` Ir, `-13.2%`), and
 `decode_attributes` drops `163,689,495 -> 136,597,032` Ir (`-27.09M` Ir,
-`-16.6%`). On `cg-rgbd 0` (`cl=6` encode only), `d36613cf` also executes fewer
+`-16.6%`). On `cg-rgbd 0` (`cl=6` encode only), `14cd72be` also executes fewer
 instructions than `7e19d86f` (`377,365,796 -> 368,307,498` Ir, `-9.06M` Ir,
 `-2.4%`), so the `+2.5..6.2%` speed-0 wall-clock slowdown above reflects larger
 monomorphized code layout and run variance rather than extra dynamic work.
@@ -6875,7 +6871,7 @@ Verdict: **landed**.
 
 2026-12-14, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
 codegen unit, pinned to logical CPU 0) and Ubuntu WSL Callgrind (`Ir`). Safe
-Rust (`unsafe_code = "forbid"` in `draco-core`). Measured over `d36613cf`.
+Rust (`unsafe_code = "forbid"` in `draco-core`). Measured over `14cd72be`.
 
 Tested gating `DynamicIntegerPointsKdTreeEncoder::encode_internal` with
 `if self.compression_level != 6` so `cl=6` (`speed 0` and raw `cl=6`) would use
@@ -6883,12 +6879,12 @@ generic single-row `encode_walk` (`row`/`undo`) while keeping
 `encode_walk_fixed` for `cl != 6` (`speed 1..=8`) and `decode_walk_fixed` for
 all compression levels.
 
-Re-benchmarked `d36613cf` (`encode_walk_fixed` for all `cl`) side-by-side in the
+Re-benchmarked `14cd72be` (`encode_walk_fixed` for all `cl`) side-by-side in the
 same Windows thermal run alongside the hybrid patch to separate binary effects
 from run-to-run Windows spread relative to Round 121 (`17.90 ms` -> `18.18 ms`
 on `xyz dim=3` speed 0; FNV-1a hashes unchanged):
 
-| Case (`200k` points) | `d36613cf` (`encode_walk_fixed`) | Hybrid `cl=6` (`encode_walk`) | Change |
+| Case (`200k` points) | `14cd72be` (`encode_walk_fixed`) | Hybrid `cl=6` (`encode_walk`) | Change |
 | --- | ---: | ---: | ---: |
 | `xyz dim=3` speed 0 (`enc ms`) | `18.18` | `19.14` | `+5.3%` |
 | `lidar dim=4` speed 0 (`enc ms`) | `17.96` | `19.12` | `+6.5%` |
@@ -6904,7 +6900,7 @@ so LLVM inlined `get_and_encode_axis` and `partition` into `encode_walk`
 (`377,365,796` Ir). Keeping `encode_walk_fixed<3..=6>` alive alongside
 `encode_walk` prevents that inlining in the hybrid binary (`401,885,119` Ir on
 `cg-rgbd 0` — **`+24.52M` Ir (`+6.5%`)** over `7e19d86f` and **`+33.58M` Ir
-(`+9.1%`)** over `d36613cf`'s `368,307,498` Ir). Keeping `encode_walk_fixed`
+(`+9.1%`)** over `14cd72be`'s `368,307,498` Ir). Keeping `encode_walk_fixed`
 for all compression levels is strictly faster at `cl=6` than the hybrid
 dispatch.
 
@@ -6914,7 +6910,7 @@ Verdict: **rejected**.
 
 2026-12-14, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
 codegen unit, pinned to logical CPU 0) and Ubuntu WSL Callgrind (`Ir`). Safe
-Rust (`unsafe_code = "forbid"` in `draco-core`). Measured over `ba67de94`.
+Rust (`unsafe_code = "forbid"` in `draco-core`). Measured over `89d68ae4`.
 
 In `DynamicIntegerPointsKdTreeEncoder::encode_walk_fixed<const DIM: usize>`,
 `cl=6` previously called out-of-line `get_and_encode_axis` on every node —
@@ -6929,10 +6925,10 @@ all nodes). Replaced that call in `encode_walk_fixed::<DIM>` with:
    `cur.end - cur.begin >= 64`.
 
 200,000-point synthetic clouds (CPU 0 medians against the same-session
-`d36613cf`/`ba67de94` baseline; FNV-1a hashes match `origin/main` on every
+`14cd72be`/`89d68ae4` baseline; FNV-1a hashes match `origin/main` on every
 configuration):
 
-| Case (`200k` points) | `ba67de94` (`enc ms`) | This commit (`enc ms`) | Change |
+| Case (`200k` points) | `89d68ae4` (`enc ms`) | This commit (`enc ms`) | Change |
 | --- | ---: | ---: | ---: |
 | `xyz dim=3` speed 0 | `18.18` | `17.02` | `-6.4%` |
 | `lidar dim=4` speed 0 | `17.96` | `17.84` | `-0.7%` |
@@ -6944,7 +6940,7 @@ configuration):
 
 Under Callgrind on Linux (`cg-rgbd 0`, toggled around `probe_encode_cloud`),
 instructions drop `368,307,498 -> 326,927,524` Ir (**`-41.38M` Ir, `-11.2%`**
-vs `ba67de94`, and **`-50.44M` Ir, `-13.4%`** vs `7e19d86f`'s `377,365,796` Ir),
+vs `89d68ae4`, and **`-50.44M` Ir, `-13.4%`** vs `7e19d86f`'s `377,365,796` Ir),
 with axis selection dropping `89.61M -> 55.82M` Ir and `encode_points` self
 dropping `44.23M -> 40.70M` Ir. On `cg-rgbd-dec 5`, `encode_points` also drops
 `210,784,617 -> 209,107,887` Ir (`-1.68M` Ir) while `decode_attributes` stays
@@ -6957,7 +6953,7 @@ Verdict: **landed**.
 2026-12-14, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
 codegen unit, pinned to logical CPU 0, paired `B N N B` runs) and Ubuntu WSL
 Callgrind (`Ir`, and `--branch-sim=yes` for mispredictions). Safe Rust (`unsafe_code = "forbid"` in `draco-core`).
-Measured over `5ed5578b`.
+Measured over `6f3eaddb`.
 
 Two symmetric changes across `crates/draco-core/src/ans.rs`,
 `crates/draco-core/src/rans_bit_decoder.rs`, and
@@ -6978,9 +6974,9 @@ Two symmetric changes across `crates/draco-core/src/ans.rs`,
    bytes across all 33 encoders in `FoldedBit32Encoder`).
 
 Paired `B N N B` Windows CPU-0 medians (`200k`-point synthetic clouds, mean of
-two medians per binary; FNV-1a hashes identical to `5ed5578b` on every cloud):
+two medians per binary; FNV-1a hashes identical to `6f3eaddb` on every cloud):
 
-| Case (`200k` points) | `5ed5578b` (`enc / dec ms`) | This commit (`enc / dec ms`) | Change (`enc / dec`) |
+| Case (`200k` points) | `6f3eaddb` (`enc / dec ms`) | This commit (`enc / dec ms`) | Change (`enc / dec`) |
 | --- | ---: | ---: | ---: |
 | `xyz dim=3` speed 0 / 5 / 8 | `17.12 / 6.97`, `13.21 / 6.71`, `12.35 / 6.57` | `16.98 / 6.82`, `12.46 / 6.53`, `12.09 / 6.28` | `-0.8 / -2.1%`, `-5.6 / -2.6%`, `-2.1 / -4.5%` |
 | `lidar dim=4` speed 0 / 5 / 8 | `17.05 / 6.68`, `12.60 / 5.52`, `12.27 / 5.44` | `16.56 / 6.38`, `12.31 / 5.23`, `12.18 / 5.15` | `-2.9 / -4.4%`, `-2.3 / -5.1%`, `-0.8 / -5.3%` |
@@ -7021,7 +7017,7 @@ Verdict: **landed**.
 2026-12-14, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
 codegen unit, pinned to logical CPU 0, paired `B N N B` runs) and Ubuntu WSL
 Callgrind (`Ir`). Safe Rust (`unsafe_code = "forbid"` in `draco-core`).
-Measured over `6f6fc39f`.
+Measured over `63c26d05`.
 
 In `DynamicIntegerPointsKdTreeDecoder::decode_walk_fixed<const DIM: usize>`:
 
@@ -7052,9 +7048,9 @@ CPU-0 runs: point-cloud decode `-4.1..+0.3%`, raw KD-tree `-3.8..+4.2%`,
 the untouched mesh decode `-1.0..+1.8%`), so the instruction count decides.
 
 Paired `B N N B` Windows CPU-0 medians (`200k`-point synthetic clouds, mean of
-two medians per binary; output identical to `6f6fc39f`):
+two medians per binary; output identical to `63c26d05`):
 
-| Case (`200k` points) | `6f6fc39f` (`dec ms`) | This commit (`dec ms`) | Change |
+| Case (`200k` points) | `63c26d05` (`dec ms`) | This commit (`dec ms`) | Change |
 | --- | ---: | ---: | ---: |
 | `xyz dim=3` speed 0 | `6.79` | `6.55` | `-3.4%` |
 | `lidar dim=4` speed 0 | `6.53` | `6.31` | `-3.3%` |
@@ -7077,7 +7073,7 @@ Verdict: **landed**.
 2026-12-14, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
 codegen unit, pinned to logical CPU 0, paired `B N N B` runs) and Ubuntu WSL
 Callgrind (`Ir`). Safe Rust (`unsafe_code = "forbid"` in `draco-core`).
-Measured over `63c9d9eb`.
+Measured over `5d566416`.
 
 In `CornerTable::init_inner` (`crates/draco-core/src/corner_table.rs`),
 `break_non_manifold_edges` already swings left to each 1-ring fan's
@@ -7092,10 +7088,10 @@ fan on any vertex is encountered, it clears `self.vertex_corners` and falls
 back to `compute_vertex_corners`.
 
 Paired `B N N B` Windows CPU-0 medians on the 69k-face Bunny mesh (mean of two
-medians per binary). Encoded bytes are identical to `63c9d9eb` (FNV-1a) on all
+medians per binary). Encoded bytes are identical to `5d566416` (FNV-1a) on all
 56 `testdata` meshes at every speed `0..=10`, 616 encodes:
 
-| Case | `63c9d9eb` (`enc ms`) | This commit (`enc ms`) | Change |
+| Case | `5d566416` (`enc ms`) | This commit (`enc ms`) | Change |
 | --- | ---: | ---: | ---: |
 | `bunny speed=0` | `29.90` | `28.30` | `-5.4%` |
 | `bunny speed=4` | `13.70` | `12.55` | `-8.4%` |
@@ -7121,7 +7117,7 @@ Verdict: **landed**.
 2026-12-14, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
 codegen unit, pinned to logical CPU 0, paired `B N N B` runs) and Ubuntu WSL
 Callgrind (`Ir`). Safe Rust (`unsafe_code = "forbid"` in `draco-core`).
-Measured over `ed9f04e1`.
+Measured over `1cac78d4`.
 
 Two changes in `crates/draco-core/src/mesh_edgebreaker_encoder.rs`:
 
@@ -7144,7 +7140,7 @@ total instructions drop `146,198,788 -> 137,278,141` Ir (**`-8.92M` Ir,
 `-6.1%`**), with `corner_table.rs` `22.16M -> 19.22M`, `slice/index.rs`
 `12.65M -> 9.84M`, and `uint_macros.rs` `8.46M -> 5.79M` Ir. On paired
 `B N N B` Windows CPU-0 runs, `bunny speed=5` encode drops `10.67 -> 10.34 ms`
-(`-3.1%`). Encoded bytes are identical to `ed9f04e1` (FNV-1a) on all 56
+(`-3.1%`). Encoded bytes are identical to `1cac78d4` (FNV-1a) on all 56
 `testdata` meshes at every speed `0..=10`, 616 encodes.
 
 Those meshes all decode with an explicit point map, so the identity-map branch
@@ -7161,7 +7157,7 @@ Verdict: **landed**.
 2026-12-14, AMD Ryzen AI 7 350, Windows (`rustc 1.100.0`, release LTO, one
 codegen unit, pinned to logical CPU 0, paired `B N N B` runs) and Ubuntu WSL
 Callgrind (`Ir` / `--branch-sim=yes`). Safe Rust (`unsafe_code = "forbid"` in
-`draco-core`). Measured over `e8bbf0f2`.
+`draco-core`). Measured over `5630b8d4`.
 
 In `symbol_encoding::decode_tagged_symbols`
 (`crates/draco-core/src/symbol_encoding.rs`), replaced per-symbol
@@ -7177,15 +7173,15 @@ Two local reader designs were compared under Callgrind `--branch-sim=yes` on
 
 | Variant | `Ir` | `Bc` | `Bcm` |
 | --- | ---: | ---: | ---: |
-| `e8bbf0f2` (`DecoderBuffer::decode_least_significant_bits32_fast`) | `21,533,423` | `4,332,743` | `116,026` |
+| `5630b8d4` (`DecoderBuffer::decode_least_significant_bits32_fast`) | `21,533,423` | `4,332,743` | `116,026` |
 | 32-bit-refill `bit_buf` (`if bit_count < len`) | `20,363,031` (`-5.4%`) | `3,869,580` | `126,661` |
 | **8-byte unaligned window (`first_chunk::<8>()`)** | `20,811,466` (`-3.4%`) | `3,845,067` | `81,232` |
 
 The 32-bit-refill `bit_buf` (not kept on a branch; rejected on Callgrind `Bcm`
 without a paired wall-clock run) cut more instructions (`-1.17M` Ir) but its
 data-dependent `if bit_count < len` refill test mispredicts more than the code
-it replaces (`+10,635` `Bcm` over `e8bbf0f2`, `+45,429` over the window). The
-8-byte unaligned window has no such test: against `e8bbf0f2` it cuts `-0.72M`
+it replaces (`+10,635` `Bcm` over `5630b8d4`, `+45,429` over the window). The
+8-byte unaligned window has no such test: against `5630b8d4` it cuts `-0.72M`
 Ir (`-3.4%`), `-0.49M` branches (`-11.3%`) and `-34,794` mispredictions
 (`-30.0%`). On paired `B N N B` Windows CPU-0 runs across Bunny speeds
 `0 / 4 / 5 / 8 / 10`, decode clock movement stays within `±1%` (`-0.5%`,
@@ -7200,31 +7196,31 @@ Verdict: **landed**.
 alternating 6+6 paired `BCCBBCCBBCCB` runs), WSL Callgrind (`--branch-sim=yes`,
 `--toggle-collect=*probe_encode_cloud*`), and AMD uProf 5.3.521
 (`collect --config assess` Core PMCs + `timechart --event power -t 50`). Safe
-Rust (`unsafe_code = "forbid"` in `draco-core`). Measured over `8f6eec60`.
+Rust (`unsafe_code = "forbid"` in `draco-core`). Measured over `35e4bfff`.
 
 Initial AMD uProf hardware profiling of `samply-rgbd` (80 encodes of a
 200k-point RGBD cloud) showed **function-level** `PointDVector::partition()`
 consuming **41.1% of CPU cycles** at `1.64` IPC with **12.90 branch
 mispredictions per 1000 instructions** (`6.39%` of function branches
 mispredicted) on `front_item[AXIS] >= value` / `back_item[AXIS] < value`.
-Across the **whole `samply-rgbd` process**, baseline `8f6eec60` ran at `1.873`
+Across the **whole `samply-rgbd` process**, baseline `35e4bfff` ran at `1.873`
 IPC with `8.475` mispredicts PTI (`4.83%` of all process branches).
 
-### Rejected variants (`probe/r129-rejected-partition-variants`, local branch tip `31a16190`)
+### Rejected variants
 
-1. **Unconditional inline block partition (`cb62aaa9` on probe branch):**
+1. **Unconditional inline block partition:**
    `BLOCK = 32` gated only by `pts.len() >= 128` inside `partition_fixed_axis`.
    Added `+13.3–16.7M Ir` (`+7.0–8.5%`) across every cloud. Paid off on
    high-entropy `rgbd` (`-4.4–4.8%` speed 5/8) and `raw kdtree`
    (`-22.9–30.4%`), but regressed structured clouds where the scalar loop is
    already well predicted: `xyz dim=3` speed 5/8 `+5.09% / +4.13%` and
    `pos+rgb dim=6` speed 5/8 `+2.86% / +3.25%`.
-2. **Inline first-block uniformity bailout (`31a16190` on probe branch):**
+2. **Inline first-block uniformity bailout:**
    checked `(raw_l <= 4 || raw_l >= 28) && (raw_r <= 4 || raw_r >= 28)` after
    the first left/right block pair and broke out to the scalar scan. Cut
    roughly half the instruction overhead on `xyz`/`rgb6` (`183.17M -> 176.82M`
    and `224.95M -> 218.82M`), but still added `+7.97M / +9.36M Ir` over
-   `8f6eec60` because (a) nodes of size `128..512` still paid for the first
+   `35e4bfff` because (a) nodes of size `128..512` still paid for the first
    64-point block pass, and (b) keeping the `[u8; 32]` stack buffers and
    `pts[lo..hi]` slice indexing inline inside `partition_fixed_axis` added
    `~4.2M Ir` across the `273k` small-node calls.
@@ -7245,14 +7241,14 @@ Split `partition_fixed_axis<const DIM, const AXIS>` in
   `partition_fixed_axis_scalar`.
 
 Byte-identical output verified on `66/66` cloud encodes (6 cloud types × all
-speeds `0..=10`) against `8f6eec60`, `18/18` 200k-point FNV-1a hashes, and
+speeds `0..=10`) against `35e4bfff`, `18/18` 200k-point FNV-1a hashes, and
 `partition_fixed_dims_match_generic_two_ended_scan` (up to `len = 512`, red-
 checked by reversing right-block swap order and observing immediate
 `permutation mismatch` failure).
 
 ### Callgrind (`--branch-sim=yes`, 200k points, `probe_encode_cloud`)
 
-| Case | `8f6eec60` (`Ir / Bc / Bcm`) | Rejected uncond (`cb62aaa9`) | Rejected bailout (`31a16190`) | Final adaptive (`Ir / Bc / Bcm`) | Final vs base (`Ir / Bcm`) |
+| Case | `35e4bfff` (`Ir / Bc / Bcm`) | Rejected uncond | Rejected bailout | Final adaptive (`Ir / Bc / Bcm`) | Final vs base (`Ir / Bcm`) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `cg-xyz 5` | `168.85M / 26.29M / 2,376,852` | `183.17M / 27.57M / 2,468,672` | `176.82M / 27.31M / 2,407,297` | `169.72M / 26.56M / 2,354,844` | `+0.52% / -0.93%` |
 | `cg-xyz 8` | `172.59M / 25.79M / 2,145,315` | `186.91M / 27.07M / 2,244,192` | `180.56M / 26.82M / 2,175,989` | `173.46M / 26.07M / 2,123,506` | `+0.51% / -1.02%` |
@@ -7265,7 +7261,7 @@ checked by reversing right-block swap order and observing immediate
 
 ### AMD uProf Core PMCs And Power (`samply-rgbd`, 80 × 200k encodes, final code)
 
-| Metric (process-wide `samply-rgbd`) | `8f6eec60` | Final adaptive | Change |
+| Metric (process-wide `samply-rgbd`) | `35e4bfff` | Final adaptive | Change |
 | --- | ---: | ---: | ---: |
 | `CYCLES_NOT_IN_HALT` (samples) | `12,264` | `11,328` | `-7.6%` |
 | `IPC` | `1.873` | `2.002` | `+6.9%` |
@@ -7277,7 +7273,7 @@ checked by reversing right-block swap order and observing immediate
 
 Decode served as the untouched control (`Dec ctrl`); all 18 FNV-1a hashes matched.
 
-| Case (`200k` points) | `8f6eec60` med (`min..max`, ms) | Final adaptive med (`min..max`, ms) | Enc delta | Dec ctrl |
+| Case (`200k` points) | `35e4bfff` med (`min..max`, ms) | Final adaptive med (`min..max`, ms) | Enc delta | Dec ctrl |
 | --- | ---: | ---: | ---: | ---: |
 | `xyz dim=3` speed 0 / 5 / 8 | `16.61 (16.55..18.68)` / `12.48 (12.40..12.62)` / `12.12 (12.09..12.23)` | `16.01 (15.97..16.06)` / `12.48 (12.39..12.54)` / `12.16 (12.11..12.18)` | `-3.58 / +0.00 / +0.33%` | `+0.31 / -0.08 / +1.62%` |
 | `lidar dim=4` speed 0 / 5 / 8 | `16.28 (16.22..16.29)` / `12.21 (12.15..12.30)` / `12.01 (11.94..12.05)` | `15.93 (15.90..15.95)` / `12.36 (12.26..12.48)` / `12.18 (12.10..12.23)` | `-2.15 / +1.27 / +1.46%` | `-0.32 / +0.09 / +1.86%` |
@@ -7294,12 +7290,10 @@ Decode served as the untouched control (`Dec ctrl`); all 18 FNV-1a hashes matche
 
 The full matrix above showed `lidar dim=4` at `+1.27% / +1.46%`. The
 Callgrind `cg-lidar` rows are the `dim=5` cloud, so the case was re-measured on
-its own (`cg-lidar4`, `time-lidar4`), against `8f6eec60` (A), the final code
+its own (`cg-lidar4`, `time-lidar4`), against `35e4bfff` (A), the final code
 (B) and the final code with the block path disabled (`transitions < 100`, C):
 the dispatch and the 8+8 probe stay, every large node takes the scalar scan.
-C and the path counters below are on local branches
-`probe/r129-lidar4-no-block-path` (`e6532bcf`) and
-`probe/r129-lidar4-path-counters` (`b10b4e52`).
+C and the path counters below were probe builds, not kept in the code.
 
 | `lidar dim=4` speed 5 | A | C | B |
 | --- | ---: | ---: | ---: |
@@ -7349,7 +7343,7 @@ and `lidar dim=5` (`-1.71% / -0.25% / -0.32%`) improve.
 
 2026-12-15, WSL Callgrind (`--branch-sim=yes`, `opt-probe` release LTO, one
 codegen unit). Safe Rust (`unsafe_code = "forbid"` in `draco-core`). Measured
-over `9f3be57b`.
+over `24cff490`.
 
 Consolidated duplicated hot-path logic into single-source helpers, checked
 in Callgrind: no case rose by more than `+0.08%` Ir (`cg-xyz 5`), table below:
@@ -7382,11 +7376,11 @@ in Callgrind: no case rose by more than `+0.08%` Ir (`cg-xyz 5`), table below:
   the three per-point packers in `KdTreeAttributesEncoder`; the hand-written
   `next_axis` step in `DirectBitDecoder::decode_rotated_bits_32`.
 
-Paired 4+4 Windows CPU-0 medians (`9f3be57b` vs `9ef3241f`, alternating
+Paired 4+4 Windows CPU-0 medians (`24cff490` vs `c65ad636`, alternating
 `BCCBBCCB`, 18/18 FNV-1a hashes identical; `raw kdtree` decode has no float
 attributes and serves as the untouched control at `-1.3%..+1.0%`):
 
-| Case (`200k` points) | `9f3be57b` dec med (`min..max`, ms) | `9ef3241f` dec med (`min..max`, ms) | Dec delta | Enc delta |
+| Case (`200k` points) | `24cff490` dec med (`min..max`, ms) | `c65ad636` dec med (`min..max`, ms) | Dec delta | Enc delta |
 | --- | ---: | ---: | ---: | ---: |
 | `xyz dim=3` speed 0 / 5 / 8 | `6.36 (6.33..6.37)` / `6.33 (6.29..6.43)` / `6.13 (6.06..6.22)` | `6.07 (6.06..6.11)` / `6.13 (6.11..6.16)` / `5.84 (5.78..6.07)` | **`-4.56 / -3.08 / -4.81%`** | `-1.32 / -0.04 / -0.29%` |
 | `lidar dim=4` speed 0 / 5 / 8 | `6.24 (6.22..6.30)` / `5.38 (5.32..5.43)` / `5.18 (5.14..5.28)` | `5.94 (5.89..5.96)` / `5.12 (5.03..5.16)` / `4.95 (4.90..5.05)` | **`-4.89 / -4.65 / -4.54%`** | `-1.53 / -0.85 / -1.40%` |
@@ -7396,7 +7390,7 @@ attributes and serves as the untouched control at `-1.3%..+1.0%`):
 | `pos+rgb dim=6` speed 0 / 5 / 8 | `9.67 (9.64..9.70)` / `9.19 (9.06..9.33)` / `8.82 (8.64..8.89)` | `9.63 (9.60..9.73)` / `8.96 (8.90..9.02)` / `8.58 (8.45..8.65)` | `-0.36 / -2.50 / -2.67%` | `-0.94 / -1.18 / -0.79%` |
 | `raw kdtree` dec ctrl (`cl=5 dim=3..6`) | `3.92 / 4.43 / 5.28 / 5.71` | `3.87 / 4.40 / 5.21 / 5.75` | `-1.28 / -0.68 / -1.14 / +0.70%` | — |
 
-| Case | `9f3be57b` (`Ir / Bc / Bcm`) | After Round 130 (`Ir / Bc / Bcm`) | Ir delta |
+| Case | `24cff490` (`Ir / Bc / Bcm`) | After Round 130 (`Ir / Bc / Bcm`) | Ir delta |
 | --- | ---: | ---: | ---: |
 | `cg-rgbd 5` | `244.02M / 38.79M / 3,022,706` | `243.18M / 38.78M / 3,041,006` | `-0.35%` |
 | `cg-rgbd-dec 5` | `115.31M / 12.93M / 993,995` | `108.32M / 11.92M / 1,034,378` | **`-6.07%`** (`-7.00M Ir`) |
@@ -7411,7 +7405,7 @@ Verdict: **landed**.
 
 2026-12-15, WSL Callgrind (`--branch-sim=yes`, `opt-probe` release LTO, one
 codegen unit). Safe Rust (`unsafe_code = "forbid"` in `draco-core`). Measured
-over `9ef3241f`.
+over `c65ad636`.
 
 Memory-footprint reductions without breaking public semver:
 - `RAnsBitEncoder::end_encoding`: replaced raw `bits.len() * 4 + 8` reservation
@@ -7443,7 +7437,7 @@ Passing a single shared `scratch: &mut Vec<u8>` via
 `1.05x + 32 B` entropy headroom) fixed the peak and dropped 32 allocations per
 encode:
 
-| Scenario (`std::alloc::System`) | `9ef3241f` (before) | `b6c6fb90` (per-instance scratch) | Shared `FoldedBit32` scratch |
+| Scenario (`std::alloc::System`) | `c65ad636` (before) | `1a879892` (per-instance scratch) | Shared `FoldedBit32` scratch |
 | --- | ---: | ---: | ---: |
 | `rans 10M zeros end_encoding` | `3 calls / 1,257,118 B alloc / 7,102 B live` | `3 calls / 53,220 B / 53,212 B live` | **`3 calls / 55,540 B (-95.6%) / 7,102 B live`** |
 | `direct_bit_dec after end_dec` | `1 call / 1,000,004 B live` | `0 B live` | **`0 B live`** |
@@ -7456,9 +7450,9 @@ Verdict: **landed**.
 
 2026-12-15, WSL Callgrind (`--branch-sim=yes`) and Windows CPU-0 paired 3+3
 (`BCCBBC`) runs (`rustc 1.100.0`, release LTO, one codegen unit). Safe Rust
-(`unsafe_code = "forbid"` in `draco-core`). Measured over `b6c6fb90`.
+(`unsafe_code = "forbid"` in `draco-core`). Measured over `1a879892`.
 
-Callgrind function breakdown of `cg-rgbd 5` on `b6c6fb90` showed
+Callgrind function breakdown of `cg-rgbd 5` on `1a879892` showed
 `PointDVector::partition` accounting for **36.0% of total instructions
 (`87.61M Ir`)**, **51.3% of branch mispredicts (`1.56M Bcm`)**, and **99.99% of
 indirect-branch mispredicts (`439.6k Bim` out of `897.5k Bi`)**:
@@ -7477,17 +7471,17 @@ Three targeted changes in `crates/draco-core/src/dynamic_integer_points_kd_tree.
 3. Replaced the `if left { ... } else { ... }` branch in `encode_walk_fixed`
    with `num_remaining_points / 2 - first_half.min(second_half)`.
 
-| Case | `b6c6fb90` (`Ir / Bc / Bcm / Bi`) | After Round 132 (`Ir / Bc / Bcm / Bi`) | Ir delta |
+| Case | `1a879892` (`Ir / Bc / Bcm / Bi`) | After Round 132 (`Ir / Bc / Bcm / Bi`) | Ir delta |
 | --- | ---: | ---: | ---: |
 | `cg-rgbd 5` | `243.33M / 38.93M / 3,044,841 / 898k` | `225.79M / 35.49M / 2,957,207 / 449k` | **`-7.21%`** (`-17.54M Ir`) |
 | `cg-xyz 5` | `169.92M / 26.62M / 2,175,580 / 273k` | `156.42M / 25.98M / 2,312,075 / 458` | **`-7.94%`** (`-13.50M Ir`) |
 | `cg-rgb6 5` | `210.86M / 32.97M / 2,377,073 / 633k` | `196.33M / 32.02M / 2,369,532 / 317k` | **`-6.89%`** (`-14.52M Ir`) |
 
-Paired 4+4 Windows CPU-0 medians (`b6c6fb90` vs `839cc836`, alternating
+Paired 4+4 Windows CPU-0 medians (`1a879892` vs `2483027b`, alternating
 `BCCBBCCB`, 18/18 FNV-1a hashes identical; untouched `Dec` control stayed within
 `-0.76%..+0.93%` across all 18 point clouds):
 
-| Case (`200k` points) | `b6c6fb90` enc med (`min..max`, ms) | `839cc836` enc med (`min..max`, ms) | Enc delta | Dec ctrl |
+| Case (`200k` points) | `1a879892` enc med (`min..max`, ms) | `2483027b` enc med (`min..max`, ms) | Enc delta | Dec ctrl |
 | --- | ---: | ---: | ---: | ---: |
 | `xyz dim=3` speed 0 / 5 / 8 | `16.22 (16.17..16.26)` / `12.66 (12.63..12.73)` / `12.33 (12.28..12.37)` | `15.79 (15.77..15.84)` / `12.29 (12.26..12.39)` / `11.93 (11.89..11.97)` | **`-2.62 / -2.88 / -3.24%`** | `+0.08 / +0.89 / +0.69%` |
 | `lidar dim=4` speed 0 / 5 / 8 | `15.93 (15.89..15.95)` / `12.27 (12.20..12.34)` / `12.07 (12.01..12.14)` | `15.89 (15.77..15.95)` / `12.21 (12.17..12.27)` / `12.02 (11.91..12.08)` | `-0.25 / -0.53 / -0.46%` | `+0.93 / -0.29 / +0.40%` |
@@ -7503,7 +7497,7 @@ Verdict: **landed**.
 
 2026-12-15, WSL Callgrind (`--branch-sim=yes`, `opt-probe` release LTO, one
 codegen unit). Safe Rust (`unsafe_code = "forbid"` in `draco-core`). Measured
-over `839cc836`.
+over `2483027b`.
 
 Tested three remaining bit-coder / EdgeBreaker speed ideas:
 1. **Landed — branchless `DirectBitEncoder::encode_bit`:** replaced
@@ -7515,7 +7509,7 @@ Tested three remaining bit-coder / EdgeBreaker speed ideas:
      `Bc` `-255.7k`, but `Ir` `156.42M -> 156.98M` (`+0.55M` / `+0.35%`).
    - `cg-rgb6 5`: `Bcm` `2,369,532 -> 2,268,528` (`-101,004` / `-4.3%`),
      `Bc` `-308.8k`, but `Ir` `196.33M -> 197.96M` (`+1.63M` / `+0.83%`).
-   - Verified on paired 4+4 Windows CPU-0 runs (`839cc836` vs `407a0d8b`,
+   - Verified on paired 4+4 Windows CPU-0 runs (`2483027b` vs `da102188`,
      alternating `BCCBBCCB`, 18/18 FNV-1a hashes identical, untouched cloud
      `Dec` control within `-0.75%..+0.32%` on speed 0/5 `xyz`/`rgbd`/`lidar4`):
      despite the small `+0.35% / +0.83% Ir`, eliminating `101k–215k` branch
@@ -7534,7 +7528,7 @@ Tested three remaining bit-coder / EdgeBreaker speed ideas:
    `bunny_cpp_standard.drc` is a sequential mesh (method 0), and its Ir is
    identical to the instruction with and without the change. Measured
    instead with a file-decode probe (`probe_decode_mesh` on a whole file,
-   this commit with only `mesh_edgebreaker_decoder.rs` taken from `839cc836`
+   this commit with only `mesh_edgebreaker_decoder.rs` taken from `2483027b`
    as the base): `lamp_cpp_std.drc` `27.98M -> 27.90M Ir` (`-80.4k`,
    `-0.29%`), `bunny_gltf.drc` `124.90M -> 124.45M Ir` (`-453k`, `-0.36%`),
    `Bcm` within `+3`/`+76` of base; `bunny_cpp.drc` (valence traversal, which
@@ -7552,7 +7546,7 @@ Verdict: **landed** (items 1–2 kept, item 3 rejected).
 
 2026-12-15, WSL Callgrind (`--branch-sim=yes`, `opt-probe` release LTO, one
 codegen unit) and Windows CPU-0 (`rustc 1.100.0`). Safe Rust
-(`unsafe_code = "forbid"` in `draco-core`). Measured over `a5d89a39`.
+(`unsafe_code = "forbid"` in `draco-core`). Measured over `6f9a614e`.
 
 ### Diagnostics: node-size histogram and `dim = 8` vs `dim = 6`
 
@@ -7581,7 +7575,7 @@ and scalar partition.
 
 | Variant | `rgbd0` (`Ir / Bcm`) | `rgbd5` (`Ir / Bcm`) | `xyz5` (`Ir / Bcm`) | `rgb6_5` (`Ir / Bcm`) | Verdict |
 | --- | ---: | ---: | ---: | ---: | --- |
-| Base `a5d89a39` | `308.48M / 2,287,808` | `223.56M / 2,833,800` | `156.91M / 2,108,228` | `197.93M / 2,246,098` | baseline |
+| Base `6f9a614e` | `308.48M / 2,287,808` | `223.56M / 2,833,800` | `156.91M / 2,108,228` | `197.93M / 2,246,098` | baseline |
 | **Landed — single-pass `encode_points_auto_bits`** | `308.13M / 2,291,798` (`-354k`) | `223.26M / 2,812,685` (`-297k`) | `157.05M / 2,091,224` (`+140k`, `-17k Bcm`) | `197.16M / 2,255,005` (`-764k`) | **landed** |
 | Rejected — `best_axis_fixed` `known_split` skip | `307.45M / 2,297,013` (`-1.03M`) | `224.39M / 2,834,906` (`+837k`) | `157.02M / 2,099,143` (`+198k Bc`) | `198.02M / 2,244,361` (`+168k Bc`) | rejected (`cl=5` overhead) |
 | Rejected — `LARGE_NODE = 64` | `308.68M / 2,255,175` (`+551k`) | `224.07M / 2,771,138` (`+813k`) | `157.41M / 2,093,931` (`+361k`) | `197.54M / 2,254,554` (`+374k`) | rejected (`+Ir` from 16-pt probe on 64–127) |
@@ -7601,7 +7595,7 @@ Verdict: **landed** (single-pass `encode_points_auto_bits` kept; `known_split`,
 
 2026-12-15, WSL Callgrind (`--branch-sim=yes`, `opt-probe` release LTO, one
 codegen unit) and Windows CPU-0 (`rustc 1.100.0`). Safe Rust
-(`unsafe_code = "forbid"` in `draco-core`). Measured over `4ca59bf7`.
+(`unsafe_code = "forbid"` in `draco-core`). Measured over `70c47186`.
 
 ### Changes landed
 
@@ -7654,9 +7648,9 @@ codegen unit) and Windows CPU-0 (`rustc 1.100.0`). Safe Rust
   `decode_leaf_rotated_32` stopped inlining into `decode_leaf_fixed`. Kept
   `#[inline]`.
 
-### Callgrind (`--branch-sim=yes`, 200k points / Bunny, `4ca59bf7` → final)
+### Callgrind (`--branch-sim=yes`, 200k points / Bunny, `70c47186` → final)
 
-| Case | `4ca59bf7` (`Ir / Bc / Bcm`) | Final (`Ir / Bc / Bcm`) | Delta (`Ir`) |
+| Case | `70c47186` (`Ir / Bc / Bcm`) | Final (`Ir / Bc / Bcm`) | Delta (`Ir`) |
 | --- | ---: | ---: | ---: |
 | `cg-rgbd 5` | `223.26M / 35.84M / 2,812,685` | `219.00M / 34.29M / 2,804,258` | `-4.26M (-1.91%)` |
 | `cg-rgbd-dec 5` | `108.39M / 11.99M / 1,034,369` | `103.04M / 11.33M / 1,070,289` | `-5.35M (-4.93%)` |
@@ -7665,7 +7659,7 @@ codegen unit) and Windows CPU-0 (`rustc 1.100.0`). Safe Rust
 | `cg-bunny-enc 5` (ctrl) | `135.27M / 30.30M / 874,566` | `135.27M / 30.30M / 874,532` | `0.00%` |
 | `cg-bunny-dec 5` (ctrl) | `20.81M / 3.85M / 81,194` | `20.81M / 3.85M / 81,212` | `0.00%` |
 
-### Paired 4+4 Windows CPU-0 Timings (`BCCBBCCB`, `4ca59bf7` → final)
+### Paired 4+4 Windows CPU-0 Timings (`BCCBBCCB`, `70c47186` → final)
 
 All 18/18 FNV-1a hashes matched; `bunny speed=10` served as the untouched
 control (`+0.00%` enc / `+0.00%` dec).
@@ -7693,7 +7687,7 @@ Verdict: **landed**.
 
 ### Follow-up: rgbd decode at speeds 5 and 8 (task 893)
 
-2026-12-16, `4ca59bf7` against `f7123327` alone, through one small bench
+2026-12-16, `70c47186` against `bdfa076a` alone, through one small bench
 (`200k`-point rgbd cloud, one speed, decode or encode only, identical streams
 on both sides), six rounds with the order rotated.
 
@@ -7717,7 +7711,7 @@ per-leaf shift and mask tables looked like the cost. Reading leaves of up to
 two points field by field instead, the pre-round shape, measured worse:
 `+7.7%` cycles and `+3.5%` instructions at speed 8 on Linux, and on Windows
 `-0.6%` at speed 8 and `+1.3%` at speed 5 with the untouched encode moving
-`+1.8%` -- nothing. Built on `probe/small-leaf-field-by-field`; not taken.
+`+1.8%` -- nothing. Not taken.
 The tables pay even on two points.
 
 AMD uProf on the Windows binaries (Zen 5, `cpi` config: two events, no
@@ -7750,7 +7744,7 @@ and would help both systems.
 
 2026-12-15, WSL Callgrind (`--branch-sim=yes`, `opt-probe` release LTO, one
 codegen unit) and Windows CPU-0 (`rustc 1.100.0`). Safe Rust
-(`unsafe_code = "forbid"` in `draco-core`). Measured over `f7123327`.
+(`unsafe_code = "forbid"` in `draco-core`). Measured over `bdfa076a`.
 
 ### Changes landed
 
@@ -7803,9 +7797,9 @@ codegen unit) and Windows CPU-0 (`rustc 1.100.0`). Safe Rust
   `6` (`6.8%`) split non-manifold vertices, `0` have degenerate faces, and only
   `1` (`1.1%`) has max vertex valence `> 16` (`worst = 36`).
 
-### Callgrind (`--branch-sim=yes`, 200k points / Bunny, `f7123327` → final)
+### Callgrind (`--branch-sim=yes`, 200k points / Bunny, `bdfa076a` → final)
 
-| Case | `f7123327` (`Ir / Bc / Bcm`) | Final (`Ir / Bc / Bcm`) | Delta (`Ir`) |
+| Case | `bdfa076a` (`Ir / Bc / Bcm`) | Final (`Ir / Bc / Bcm`) | Delta (`Ir`) |
 | --- | ---: | ---: | ---: |
 | `cg-rgbd 5` (ctrl) | `219.00M / 34.29M / 2,804,258` | `219.00M / 34.29M / 2,804,283` | `0.00%` |
 | `cg-rgbd-dec 5` | `103.04M / 11.33M / 1,070,289` | `99.54M / 10.63M / 1,070,307` | `-3.50M (-3.40%)` |
@@ -7814,7 +7808,7 @@ codegen unit) and Windows CPU-0 (`rustc 1.100.0`). Safe Rust
 | `cg-bunny-enc 5` | `135.27M / 30.30M / 874,532` | `133.24M / 29.95M / 877,560` | `-2.03M (-1.50%)` |
 | `cg-bunny-dec 5` (ctrl) | `20.81M / 3.85M / 81,212` | `20.81M / 3.85M / 81,194` | `0.00%` |
 
-### Paired 4+4 Windows CPU-0 Timings (`BCCBBCCB`, `f7123327` → final)
+### Paired 4+4 Windows CPU-0 Timings (`BCCBBCCB`, `bdfa076a` → final)
 
 All 18/18 FNV-1a hashes matched; cloud encodes (`-0.89%..+0.56%`) and
 `bunny speed=10` (`+0.50% / +0.00%`) served as untouched controls.
@@ -7833,7 +7827,7 @@ Verdict: **landed**.
 
 2026-12-15, WSL Callgrind (`--branch-sim=yes`, `opt-probe` release LTO, one
 codegen unit) and Windows CPU-0 (`rustc 1.100.0`). Safe Rust
-(`unsafe_code = "forbid"` in `draco-core`). Measured over `5c3eb619`.
+(`unsafe_code = "forbid"` in `draco-core`). Measured over `48bb5c35`.
 
 The six duplications Round 130 left in place were built as four candidates
 (the axis pick and `next_axis` together, the two quantization loops together)
@@ -7857,7 +7851,7 @@ fat-LTO code layout.
 
 ### Tested and rejected
 
-| Candidate deduplication | Callgrind delta vs `5c3eb619` | Paired 4+4 Windows CPU-0 clocks | Verdict |
+| Candidate deduplication | Callgrind delta vs `48bb5c35` | Paired 4+4 Windows CPU-0 clocks | Verdict |
 | --- | ---: | ---: | --- |
 | `encode_split_halves` + `decode_split_halves` (`Option<(u32, u32)>`) | `cg-rgbd 5` `+1.17M Ir / +453k Bc / +109k Bcm`; `cg-rgbd-dec 5` **`+4.77M Ir`** (`+4.79%`) | not promoted (clear Ir/inlining regression) | **rejected** |
 | `pick_best_axis_by` closure + cross-module `bit_utils::next_axis` | `cg-rgbd-dec 5` `+991k Ir / +125k Bc` (`-76k Bcm`) | `rgbd` dec `+2.27..+3.65%`; `xyz` / `raw kdtree` enc `+1.35..+2.15%` | **rejected** |
@@ -7869,7 +7863,7 @@ consolidations reverted after measuring Ir or fat-LTO layout regressions).
 ## Alternating Batched Rounds In The Perf-Suite Harnesses
 
 2026-12-16, Windows, Ryzen AI 7 350 pinned to CPU 0, C++ Draco 1.5.9 release,
-`rustc 1.100.0`. The code measured is `750c7f4f` throughout; only the
+`rustc 1.100.0`. The code measured is `1e7ab09a` throughout; only the
 harnesses change, in the commit that adds this round.
 
 The question was not how fast either side is but how much a perf-suite cell
@@ -7978,7 +7972,7 @@ unchanged, because its remaining noise sits between processes.
 ## Where A Mesh Decode Spends Its Time Against C++
 
 2026-12-16, WSL on the Ryzen AI 7 350 (one core pinned with `taskset`), code at
-`d262dcb6`. C++ Draco 1.5.9 built in WSL with gcc `-O3 -DNDEBUG -g`, Rust
+`b87e4e39`. C++ Draco 1.5.9 built in WSL with gcc `-O3 -DNDEBUG -g`, Rust
 `decode_drc` in the release profile plus line tables. Both sides decode the same
 two streams, the Stanford bunny (`bun_zipper.ply`, 69,451 faces, 10-bit
 positions) encoded by the 1.5.9 CLI at `-cl 10` (speed 0, valence EdgeBreaker,
@@ -8059,7 +8053,7 @@ misses in reconstruction and point assignment.
 
 2026-12-16, same stand as the round above: WSL, one pinned core, the bunny at
 speed 7 (standard EdgeBreaker) and speed 0 (valence, which never reads this
-sequence) as the control, parent `c4fde4c7`.
+sequence) as the control, parent `8558944e`.
 
 `decode_symbol_stream` read each traversal symbol with a branch on its low bit
 and then a `match` from the bit pattern to the symbol id -- two unpredictable
@@ -8090,7 +8084,7 @@ writes behind `+118k` L1 misses in connectivity, is untouched.
 
 ## Fusing The Corner-Table Check Into The Face Copy
 
-2026-12-16, same stand, bunny at speed 7, parent `f6a00ca8`. The second
+2026-12-16, same stand, bunny at speed 7, parent `e1b9888e`. The second
 candidate of the diagnostic round above: `+118k` L1 misses in connectivity
 reconstruction and point assignment, guessed there to be fresh memory written
 twice.
@@ -8114,7 +8108,7 @@ The scan cannot move to the writes: `CornerTable`'s maps are public fields, so
 a "checked" flag maintained by the setters could be bypassed. What can move is
 the corner-to-vertex half, into the face copy that streams that map anyway,
 leaving a scan of the opposite map alone -- half the ceiling at most. Two
-shapes, built on `probe/fused-corner-vertex-check`:
+shapes, both measured:
 
 | Fused loop | Instructions | L1D read misses (sim) | Cycles, six pairs |
 | --- | ---: | ---: | ---: |
@@ -8129,8 +8123,7 @@ reading the map exactly as often as the two separate passes did.
 
 Verdict: **null**. The connectivity L1 gap to C++ is the consistency scan, worth
 ~1.4% at most, and reading the map once instead of twice did not reach any
-of it. A fused loop that keeps the copy vectorised would be the next attempt;
-the probe branch is where to start.
+of it. A fused loop that keeps the copy vectorised would be the next attempt.
 
 ## Fixed-Dimension KD-Tree Walks For Dims 7 And 8
 
@@ -8183,8 +8176,8 @@ the loop over arbitrary buffers, offsets, probabilities and states,
 including the boundary states, pins it; dropping the fallback or making the
 refill condition `<=` fails it.
 
-The shape of the select decided the round. Four variants on
-`probe/branchless-rabs-refill`, against main on WSL (`perf stat`, four
+The shape of the select decided the round. Four variants
+against main on WSL (`perf stat`, four
 pairs, order rotated, streams identical):
 
 | Variant | rgbd s8 | rgbd s5 | rgbd s0 | bunny s0 | Instructions (rgbd) |
@@ -8223,7 +8216,7 @@ Verdict: **landed**.
 Commit references in the following four entries identify the corresponding
 commits after the history rewrite.
 
-2026-12-16. Measured on top of `750b8320`. After round 143 landed variant D,
+2026-12-16. Measured on top of `c31c8ad8`. After round 143 landed variant D,
 disassembly of `decode_number` and `RAnsBitDecoder::decode_next_bit` showed
 why instruction count had jumped `+11..16%`: `read_normalize` was marked
 `#[inline(always)]`, pulling the 48-byte cold multi-byte loop into the middle
@@ -8232,8 +8225,8 @@ behind a `call`/`ret` with two memory stores to `self.state` and a reload of
 `self.l_base` on every bit.
 
 First attempted a 32-byte `&[u8; 32]` window fast path in
-`decode_least_significant_bits32` with `pos.wrapping_sub(1) & 31` indexing
-(`probe/rabs-lsb32-window`, `820c54ab`). Despite cutting instructions on
+`decode_least_significant_bits32` with `pos.wrapping_sub(1) & 31` indexing.
+Despite cutting instructions on
 `rgbd s8` by `-4.83%`, it regressed cycles: `+1.36%` (`+0.7..+1.6`) on
 `rgbd s8` and `+2.36%` (`+1.9..+5.5`) on `rgbd s5` (control), with
 `bunny s7`/`s0` flat (`+0.01%`/`-0.04%`). Disassembly showed two causes:
@@ -8262,7 +8255,7 @@ widths `1..=32`, probabilities `1..=256`, boundary states, and out-of-range
 offsets; mutating `state < ANS_L_BASE` to `<=` fails immediately on
 `offset=1, prob_one=1, init_state=4096, nbits=1`.
 
-WSL `perf stat` (`taskset -c 2`, 4 alternating pairs, against `750b8320`,
+WSL `perf stat` (`taskset -c 2`, 4 alternating pairs, against `c31c8ad8`,
 streams byte-identical):
 
 | Cell | Cycles | Pairs | Instructions | Branch misses |
@@ -8273,7 +8266,7 @@ streams byte-identical):
 | bunny s7 | `+0.64%` | `+0.3..+1.0` | `+0.04%` | `+0.24%` |
 | control: bunny s0 | `+0.07%` | `-0.1..+0.6` | `+0.48%` | `-0.15%` |
 
-Windows CPU 0 (whole runs, 6 alternating rounds, against `750b8320`):
+Windows CPU 0 (whole runs, 6 alternating rounds, against `c31c8ad8`):
 
 | Cell | Median | Pairs |
 | --- | ---: | --- |
@@ -8284,21 +8277,18 @@ Windows CPU 0 (whole runs, 6 alternating rounds, against `750b8320`):
 | bunny s7 | `-0.81%` | `-2.0..+2.8` |
 | bunny s0 | `+0.86%` | `-2.3..+3.0` |
 
-Rejected 32-byte window branch: `probe/rabs-lsb32-window`.
-
 Verdict: **landed**.
 
 ## Two-Way Lockstep FoldedBit32Decoder
 
-2026-12-16. Measured on top of `8d9246da`. The probe was
-`probe/folded-2way-decode` at `01077792`. In
+2026-12-16. Measured on top of `e1ae81ef`. In
 `FoldedBit32Decoder::decode_least_significant_bits32`, each
 bit plane has its own independent `RAnsBitDecoder`. Tested pairing consecutive
 planes via `as_chunks_mut::<2>()` and `RAnsBitDecoder::decode_next_bit_pair`
 (combined `Some`/`Some` refill check and `xa.min(xb) < ANS_L_BASE` cold-path
 guard) to overlap two rABS dependency chains explicitly.
 
-WSL `perf stat` (`taskset -c 2`, 4 alternating pairs, against `8d9246da`,
+WSL `perf stat` (`taskset -c 2`, 4 alternating pairs, against `e1ae81ef`,
 streams byte-identical):
 
 | Cell | Cycles | Pairs | Instructions | Branch misses |
@@ -8315,14 +8305,12 @@ already overlaps consecutive bit planes. Pairing adds a pair-loop entry branch
 and an unpredictable odd-`nbits` remainder branch on short (`nbits` = 1-3)
 KD-tree numbers, adding `+9.3-13.0%` branch misses and `+5.1-7.1%` cycles.
 
-Probe branch: `probe/folded-2way-decode`.
-
 Verdict: **rejected**.
 
 ## L1-Chunked Vectorized Corner-Table Check And Face Copy
 
-2026-12-16. Measured on top of `43d0ca4d`. Follows round 141
-(`probe/fused-corner-vertex-check`), where fusing the corner-to-vertex
+2026-12-16. Measured on top of `94ff65ea`. Follows round 141,
+where fusing the corner-to-vertex
 consistency check element-by-element into the face copy broke
 auto-vectorization (`+0.43..0.78M` Ir) and measured null.
 
@@ -8334,7 +8322,7 @@ exact same 4 KiB slice into `self.faces` while it is still hot in L1D. Both
 the scan and the copy stay vectorized, and `CornerTable::opposites_are_consistent`
 handles the opposite-corner half.
 
-WSL `perf stat` (`taskset -c 2`, 4 alternating pairs, against `43d0ca4d`,
+WSL `perf stat` (`taskset -c 2`, 4 alternating pairs, against `94ff65ea`,
 streams byte-identical):
 
 | Cell | Cycles | Pairs | Instructions | Branch misses |
@@ -8358,7 +8346,7 @@ Verdict: **landed**.
 
 ## Branchless One-Byte Refill In Multi-Symbol rANS Runs
 
-2026-12-16. Measured on top of `afb6357b`. Profiling `branch-misses` on
+2026-12-16. Measured on top of `5e2c6ea6`. Profiling `branch-misses` on
 `bunny_s7` and `bunny_s0` showed that `RAnsSymbolDecoder::decode_run`'s
 `while state < l_base && offset > 0` refill loop accounted for `35.92%` of
 all branch misses on `bunny_s7` and `16.88%` on `bunny_s0`. Unlike the
@@ -8367,8 +8355,8 @@ taken (see earlier note), parallelogram-predicted mesh residuals average 3-6
 bits/symbol, turning `state < l_base` into an unpredictable ~50/50 branch.
 
 First attempted reusing `Lane::next`'s 4-byte `leading_zeros` refill across
-`run_steps`, `run_buckets`, and `run_table` (`probe/rans-symbol-lz-refill`,
-`cbe62dea`). Branch misses dropped `-36.80%` on `bunny_s7` and `-19.45%` on
+`run_steps`, `run_buckets`, and `run_table`.
+Branch misses dropped `-36.80%` on `bunny_s7` and `-19.45%` on
 `bunny_s0`, but cycles were flat (`+0.15%`, `-0.4..+0.5`) on `bunny_s7` and
 regressed `+2.34%` (`+1.6..+2.4`) on `bunny_s0`: `bsr` + variable `shl`/`shr`
 added ~9-10 cycles directly onto the single serial `state` dependency chain
@@ -8381,7 +8369,7 @@ critical path) plus an outlined `#[cold] #[inline(never)] refill_rans_rest`
 for the rare multi-byte or end-of-buffer tail won cleanly on both Linux and
 Windows:
 
-WSL `perf stat` (`taskset -c 2`, 4 alternating pairs, against `afb6357b`,
+WSL `perf stat` (`taskset -c 2`, 4 alternating pairs, against `5e2c6ea6`,
 streams byte-identical):
 
 | Cell | Cycles | Pairs | Instructions | Branch misses |
@@ -8410,13 +8398,11 @@ exact equivalence across `l_base`, offsets `0..=16`, and boundary states
 including `state == l_base`; mutating `s < l_base` to `<=` fails immediately
 on `l_base=16384, offset=1, state=16384`.
 
-Rejected 4-byte `leading_zeros` branch: `probe/rans-symbol-lz-refill`.
-
 Verdict: **landed**.
 
 ## KD-Tree Specialization Alternatives (SoA, Generic Walk, Dropping Const Axis)
 
-2026-12-17. Measured on top of `89ccef93` (Windows, release `lto = "fat"`,
+2026-12-17. Measured on top of `95e9abfb` (Windows, release `lto = "fat"`,
 `codegen-units = 1`, `unsafe_code = "forbid"` in `draco-core`, pinned to CPU
 core 0, 15 alternating rotated rounds per cell inside one process, streams
 byte-identical across all variants). Tested four alternatives to the
@@ -8490,7 +8476,7 @@ Verdict: **landed** (`NoConstAxis` kept; `SoA` and replacing `const DIM` with `G
 
 ## KD-Tree Medium Block Partition (32–127) And Leaf Bit-Encoder Batching
 
-2026-12-17. Measured on top of `c5559b12` / `1730c847` (Windows, release
+2026-12-17. Measured on top of `63f7a722` / `699acf95` (Windows, release
 `lto = "fat"`, `codegen-units = 1`, `unsafe_code = "forbid"` in `draco-core`,
 pinned to CPU core 0, 15 alternating rotated rounds per cell, streams
 byte-identical). Two landed changes plus two rejected probes:
@@ -8512,7 +8498,7 @@ byte-identical). Two landed changes plus two rejected probes:
 
 Raw KD-tree, `200k` 14-bit points (before unifying `partition_fixed_block`):
 
-| Case (`200k`, 14b) | `c5559b12` | `LeafBatch` | `Leaf+Blk16@32p8` |
+| Case (`200k`, 14b) | `63f7a722` | `LeafBatch` | `Leaf+Blk16@32p8` |
 | --- | ---: | ---: | ---: |
 | `cl=6 dim=3` rand | `11.55 ms` | `11.49 ms` (`-0.50%`) | **`10.84 ms` (`-6.12%`)** |
 | `cl=6 dim=4` rand | `12.43 ms` | `12.20 ms` (`-1.84%`) | **`11.53 ms` (`-7.27%`)** |
@@ -8525,7 +8511,7 @@ Raw KD-tree, `200k` 14-bit points (before unifying `partition_fixed_block`):
 
 `point_cloud_matrix` against stock C++ Draco 1.5.9 (final unified
 `partition_fixed_block` + `DirectBitEncoder::batch`, pinned CPU 0, 24/24
-kd-tree encode cells faster than `c5559b12`):
+kd-tree encode cells faster than `63f7a722`):
 - `kd-tree @0`: `77.7 -> 75.7 us/1k` (`2.44x -> 2.51x`)
 - `kd-tree @5`: `66.9 -> 64.3 us/1k` (`2.29x -> 2.40x`)
 - `kd-tree @8`: `65.8 -> 63.7 us/1k` (`2.31x -> 2.38x`)
@@ -8544,7 +8530,7 @@ Verdict: **landed**.
 
 ## KD-Tree Small-Node U32 Bitmask Partition (12–31)
 
-2026-12-17. Measured on top of `db2fd61f` / `bf9d0ecf` (Windows, release
+2026-12-17. Measured on top of `e6845560` / `da61812e` (Windows, release
 `lto = "fat"`, `codegen-units = 1`, `unsafe_code = "forbid"` in `draco-core`,
 pinned to CPU core 0, release harnesses, streams byte-identical).
 
@@ -8578,7 +8564,7 @@ Verdict: **landed**.
 
 ## Batched DirectBitDecoder Leaf Reads (total_bits > 32)
 
-2026-12-17. Measured on top of `27ab9cd6` (Windows, release `lto = "fat"`,
+2026-12-17. Measured on top of `7111277b` (Windows, release `lto = "fat"`,
 `codegen-units = 1`, `unsafe_code = "forbid"` in `draco-core`, pinned to CPU
 core 0, release harnesses, decoded outputs identical).
 
@@ -8601,7 +8587,7 @@ Verdict: **landed**.
 
 ## Inline Folded Number Coding In KD-Tree Internal Walks
 
-2026-12-17. Measured on top of `4d5a563e` (Windows, release `lto = "fat"`,
+2026-12-17. Measured on top of `2cf68bf5` (Windows, release `lto = "fat"`,
 `codegen-units = 1`, `unsafe_code = "forbid"` in `draco-core`, pinned to CPU
 core 0, release harnesses, bitstreams and decoded outputs byte-identical).
 
@@ -8631,12 +8617,12 @@ Verdict: **landed**.
 ### Follow-up: per-commit cells under `perf stat` (rounds 150-152)
 
 Re-measured on WSL (`perf stat`, `taskset -c 2`, 200k random 14-bit points,
-four builds `bf9d0ecf` / `27ab9cd6` / `4d5a563e` / `1dea9ef3` in four rotated
+four builds `da61812e` / `7111277b` / `2cf68bf5` / `5979ec57` in four rotated
 orders; encode streams FNV-identical across all four). Median of 4 rounds,
 cycles, with instructions after the slash; each commit is the control for the
 other two, since the partition is encode-only and the leaf batch decode-only:
 
-| Cell | `27ab9cd6` small partition | `4d5a563e` leaf batch | `1dea9ef3` inline Folded | All three |
+| Cell | `7111277b` small partition | `2cf68bf5` leaf batch | `5979ec57` inline Folded | All three |
 | --- | ---: | ---: | ---: | ---: |
 | enc dim 3 cl 6 | `-3.3%` / `+1.8%` | `-1.3%` / `0.0%` | `-0.5%` / `-2.8%` | `-5.1%` |
 | enc dim 8 cl 6 | `-3.9%` / `+1.5%` | `-1.0%` / `0.0%` | `-0.2%` / `-1.2%` | `-5.0%` |
@@ -8657,7 +8643,7 @@ here than on Windows (`-0.2..-1.3%` against `-1.0..-2.6%`), and the
 
 ## One Window Helper For DirectBitDecoder Reads
 
-2026-12-17. Measured on top of `1dea9ef3` (WSL, `perf stat`, `taskset -c 2`,
+2026-12-17. Measured on top of `5979ec57` (WSL, `perf stat`, `taskset -c 2`,
 200k random 14-bit points, base and candidate in alternating order over 4
 rounds, `draco-core` tests green on both).
 
@@ -8683,12 +8669,11 @@ added instructions come from `read_bits` itself: returning the window through an
 the arm. The dim 8 drop moves cycles at flat instructions, the same placement
 effect as in round 152's follow-up, and is not a reason to take the helper.
 
-Verdict: **rejected**. The three loads stay written out. Both variants are on
-`probe/direct-bit-window-helper`.
+Verdict: **rejected**. The three loads stay written out.
 
 ## Constant-Axis Short-Circuit Via 8-Point Probe In best_axis_fixed
 
-2026-12-17. Measured on top of `1dea9ef3` / `1342b57c` (Windows, release
+2026-12-17. Measured on top of `5979ec57` / `4d6598d1` (Windows, release
 `lto = "fat"`, `codegen-units = 1`, `unsafe_code = "forbid"` in `draco-core`,
 pinned to CPU core 0, release harnesses, bitstreams byte-identical).
 
@@ -8721,7 +8706,7 @@ Verdict: **landed**.
 
 ## 64-Bit Leaf Rotation Decode And ≤64-Bit Batched Leaf Encode
 
-2026-12-17. Measured on top of `b8659c56` (Windows, release `lto = "fat"`,
+2026-12-17. Measured on top of `dc80acec` (Windows, release `lto = "fat"`,
 `codegen-units = 1`, `unsafe_code = "forbid"` in `draco-core`, pinned to CPU
 core 0, release harnesses, bitstreams and decoded outputs byte-identical).
 
@@ -8734,8 +8719,8 @@ core 0, release harnesses, bitstreams and decoded outputs byte-identical).
    writing `33..=64`-bit points in two `encode_bits` calls (`32` high bits +
    `total_bits - 32` low bits).
 
-- Isolated `200k` 14-bit (`kdtree_probe2`, 15 rounds vs `1dea9ef3`, combined with
-  `b8659c56`): `volume pos+rgb @0/5/8` decode `6.68/7.36/7.61 -> 6.16/7.01/7.22 ms`
+- Isolated `200k` 14-bit (`kdtree_probe2`, 15 rounds vs `5979ec57`, combined with
+  `dc80acec`): `volume pos+rgb @0/5/8` decode `6.68/7.36/7.61 -> 6.16/7.01/7.22 ms`
   (`-4.7..-7.7%`), `surface pos+rgb @5/8` decode `-2.5..-2.6%`, `pos+rgb @5/8`
   encode `-4.7..-6.1%`, `struct dim=8 cl=6` encode `-5.4%` / decode `-9.0%`.
 - `point_cloud_matrix` against stock C++ Draco 1.5.9 (CPU 0, 32/32 cells
@@ -8757,11 +8742,11 @@ Verdict: **landed**.
 ### Follow-up: rounds 154-155 on random 14-bit clouds
 
 Re-measured on WSL (`perf stat`, `taskset -c 2`, 200k random 14-bit points,
-builds `1342b57c` / `b8659c56` / `7d4365d9` in four rotated orders; encode
+builds `4d6598d1` / `dc80acec` / `8cccfe5b` in four rotated orders; encode
 streams FNV-identical across the three). Median of 4 rounds, cycles, with
 instructions after the slash:
 
-| Cell (total point width) | `b8659c56` probe | `7d4365d9` 64-bit leaves |
+| Cell (total point width) | `dc80acec` probe | `8cccfe5b` 64-bit leaves |
 | --- | ---: | ---: |
 | enc dim 3 cl 6 | `+0.6%` / `+2.3%` | `-0.8%` / `-0.5%` |
 | enc dim 8 cl 6 | `-0.3%` / `+0.2%` | `+0.3%` / `+0.1%` |
@@ -8784,19 +8769,19 @@ is not reproduced here, and not contradicted.
 ## KD-Tree Float Attribute Lookup
 
 On one point with 8192 scalar Float32 attributes, the per-attribute search
-introduced in `9f3be57b` made decode quadratic. Portable decode pushes one
+introduced in `24cff490` made decode quadratic. Portable decode pushes one
 layout per ID in order, so the transform can check that ID at the same index.
 The growth test compares 4096 and 16384 attributes with input setup untimed.
 
 Windows x64, rustc 1.100, opt-probe release profile, CPU 0. Four paired
 process runs (AB, BA, BA, AB), each taking the median of nine public decodes
 including output drop. At 8192 attributes the median went from 8.67 ms
-at `1f1edbd6` to 1.23 ms with indexed lookup (-85 to -87% per pair).
+at `f6d30566` to 1.23 ms with indexed lookup (-85 to -87% per pair).
 At 64 attributes it went from 9.75 to 9.20 us (-3 to -7%).
 
 ## KD-Tree Constant Runs
 
-Against `463bbcac`, copy a constant point once and double the initialized
+Against `bd518637`, copy a constant point once and double the initialized
 prefix up to the exact run length. Both walks keep the fallible reservation.
 On 65536 Uint32 XYZ points sampled from the eight corners of a unit cube,
 median public decode fell from 378 to 336 us (-10 to -13% across pairs).
@@ -8808,7 +8793,7 @@ calls per batch including output drop. Forced KD-tree at speed 0.
 
 ## KD-Tree Full Row Unpacking
 
-Against `c01d79f5`, reuse the validated source and destination lengths
+Against `cfd7408a`, reuse the validated source and destination lengths
 to unpack consecutive unsigned components in a single loop when the
 attribute spans the full point. Same public benchmark and paired order
 as the constant run round. For 65536 XYZ points the median decode time
@@ -8824,14 +8809,14 @@ without estimating entropy or constructing reciprocal steps. The test
 compares both writers for versions 2.1, 2.2 and 2.3.
 
 Same paired public benchmark as the constant run round, against
-`401f88d1`. One XYZ point took 2.00 to 0.88 us (-55 to -59%), 16 took
+`a8a97061`. One XYZ point took 2.00 to 0.88 us (-55 to -59%), 16 took
 2.39 to 1.43 us (-38 to -43%). At 65536 points with 12-bit coordinates
 the change was -2 to 0%. All encoded and decoded hashes matched.
 
 ## KD-Tree Full Row Packing
 
 The encoder can also walk the scalars of an unsigned dense identity
-attribute directly when it covers the entire point. Against `20946b2f`,
+attribute directly when it covers the entire point. Against `5181294f`,
 using the same paired public benchmark as the constant run round, median
 encode for 65536 XYZ points fell from 505 to 439 us at one bit (-11 to
 -14%) and from 3.65 to 3.53 ms at 12 bits (-2 to -8%). The 4096-point
@@ -8862,7 +8847,7 @@ Full matrix, 4096 one-bit XYZ points after the zero-bit case. A separate
 build read the process page fault count around each batch with
 `K32GetProcessMemoryInfo`. Counts below are integer faults per encode.
 
-| Heap before matrix | 2.6.0 time | 2.6.0 faults | ad4c7cfe time | ad4c7cfe faults | Paired time change |
+| Heap before matrix | 2.6.0 time | 2.6.0 faults | a466b831 time | a466b831 faults | Paired time change |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Fresh process | 35.84 us | 8 | 43.16 us | 23 | +13 to +25% |
 | Memory-only warm-up | 25.08 us | 0 | 16.14 us | 0 | -35 to -38% |
@@ -8889,7 +8874,7 @@ four bytes per scalar at the high water mark (48 KiB for 4096 XYZ points).
 `--reuse` mode selects `usize::MAX` to reproduce this round.
 `release_spare_storage()` frees the buffer without changing the limit.
 
-Compared with `4015d6d1` on Windows x64, rustc 1.100, CPU 0, release
+Compared with `d9ba5277` on Windows x64, rustc 1.100, CPU 0, release
 profile. Both builds ran `kd_tree_edges --reuse`, assigning one input per
 case outside the clock and creating a fresh output buffer per call. Four
 process pairs (AB, BA, BA, AB), each taking the median of seven batches
@@ -8913,8 +8898,8 @@ code was unchanged. With a fresh encoder per call and `--warm-heap`,
 ## Bounded Corner Walks
 
 Windows x64, rustc 1.100, CPU 0. Compare clean source snapshots of
-`2dc16d05` and `aa121da4` using the same `corner_walks` example from
-`9e9a74c6` on both sides. Build from the repository root with
+`7ac978d5` and `e8fc1a15` using the same `corner_walks` example from
+`a502f082` on both sides. Build from the repository root with
 `cargo build --release --manifest-path tools/opt-probe/Cargo.toml --example corner_walks`.
 Each binary encodes its input once per case with 10-bit quantization,
 checks the face count on five warm-up decodes and reports the median of
@@ -8932,7 +8917,7 @@ and the full range in percent. Positive values mean slower.
 | 8192 disconnected tetrahedra s7 | +1.57 [+0.86, +29.81] | +1.15 [-11.45, +3.32] |
 | 8192-triangle fan s7 | -1.77 [-4.99, +1.39] | -1.56 [-10.27, +5.73] |
 
-The intermediate build `47d58517` cost +2.72% [+1.31, +3.12] on Bunny
+The intermediate build `4693b7fc` cost +2.72% [+1.31, +3.12] on Bunny
 s0 over eight pairs with the same baseline and a +0.05% sequential
 control. The final build moves fan error construction out of line and
 lets the single R/L attachment validate its own two slots once. Both
@@ -9443,7 +9428,6 @@ or two attributes. The Int32 cells moved with the control. All arms wrote the
 same bytes in every cell.
 
 The data is splat scenes on one machine, so scans and other processors are not
-covered. The harness is `.scratch/bench-core-281` on the branch
-`probe/core-281-sequential-encode`.
+covered.
 
 Verdict: **landed**.
