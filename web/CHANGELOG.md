@@ -8,6 +8,8 @@ has changed in them; each package version has a section of its own.
 
 ## Unreleased
 
+## [0.7.1] - 2027-01-01
+
 - **npm wasm loading:**
   - A server that sends `application/wasm; charset=utf-8` works again. 0.7.0
     failed to load from it.
