@@ -196,7 +196,7 @@ emit the Google decoder assets referenced by three's base loader.
 ### From a CDN, without a bundler
 
 ```js
-import init from "https://cdn.jsdelivr.net/npm/@draco-rust/decoder@0.6/mesh/index.js";
+import init from "https://cdn.jsdelivr.net/npm/@draco-rust/decoder@0.7/mesh/index.js";
 await init(); // finds index_bg.wasm next to the script
 ```
 

@@ -8,20 +8,25 @@ has changed in them; each package version has a section of its own.
 
 ## Unreleased
 
-- **npm worker pools:** worker URLs work in production bundles. Workers wait
-  for initialization before taking tasks. Startup failures fall back to the
-  calling thread and a failed wasm fetch can be retried. Queued tasks can be
-  cancelled before transfer. Transferring a partial view copies just that view.
-  Relative wasm strings resolve against the document. Use a file URL for local
-  wasm in Node. Without `transfer`, inputs are copied when a task is submitted,
-  so later changes to them do not affect queued work. Every package exports its
-  worker scripts for use with the new `createWorker` option. Set `fallback:
-  false` to reject tasks when workers cannot start.
-- **Breaking pool behavior:** invalid worker limits now throw `RangeError`.
-  `preload()` starts all configured workers during wasm loading. Use
-  `preload(1)` for the previous worker count. The promise rejects if
-  startup fails or a limit reduction stops a worker during startup.
-  Subsequent tasks can still run on the calling thread by default.
+## [0.7.0] - 2027-01-01
+
+- **npm worker pools:**
+  - Bundling: worker URLs work in production bundles. Every package exports its
+    worker scripts for the new `createWorker` option.
+  - Startup: workers take tasks only once they are initialized. If they cannot
+    start, tasks run on the calling thread. Set `fallback: false` to reject
+    them instead. A failed wasm fetch can be retried.
+  - Inputs: without `transfer`, they are copied when a task is submitted, so
+    later changes do not affect queued work. Transferring a partial view copies
+    just that view. Queued tasks can be cancelled before transfer.
+  - Wasm location: relative strings resolve against the document. Use a file
+    URL for local wasm in Node.
+- **Breaking pool behavior:**
+  - Invalid worker limits throw `RangeError`.
+  - `preload()` starts all configured workers. Use `preload(1)` for the
+    previous worker count.
+  - The `preload()` promise rejects if startup fails or a lower limit stops a
+    starting worker. Later tasks can still run on the calling thread by default.
 - **Node versions:** every package now declares the Node versions it supports
   in `engines`: 20.16+ on 20.x, 22.3+ on 22.x or 23+.
 - **Decoder three.js loader:** standalone loads preserve buffers shared by
@@ -43,7 +48,7 @@ has changed in them; each package version has a section of its own.
   instead of assigning it later or making both selectors optional. Unknown
   request and option keys are rejected.
 - **Codec:** the packages that use `draco-core` are updated to [draco-core
-  2.8.0](https://github.com/Filyus/draco-rust/releases/tag/draco-core-v2.8.0).
+  2.8.1](https://github.com/Filyus/draco-rust/releases/tag/draco-core-v2.8.1).
   `@draco-rust/encoder` and `@draco-rust/gltf/writer` write EdgeBreaker
   attributes in C++ Draco's order at speeds 0 to 5. At speeds 0 to 3 they code
   texture coordinates beside 21-bit positions as C++ Draco does. Some encoded
