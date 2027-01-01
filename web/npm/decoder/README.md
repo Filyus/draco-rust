@@ -194,7 +194,10 @@ attribute with whatever its failed conversion left in memory.
 The constructor takes three's `LoadingManager` and then the pool's options,
 `new DRACOLoader(manager, { workers: 2 })`, or `{ pool }` to share one pool
 between loaders. The pool's creator controls its worker limit and disposal.
-Disposing a loader releases its own workers. The loader can be used again.
+Disposing a loader releases its own workers. `load` and `parse` put it back to
+use. A model that `GLTFLoader` finishes downloading after `dispose()` still
+decodes, and the workers it needs close afterwards. `preload()` does nothing
+on a disposed loader because `GLTFLoader` calls it for such late files.
 `three` is a peer dependency from r150 (`0.150.0`). From r185, bundlers may
 emit the Google decoder assets referenced by three's base loader.
 

@@ -22,6 +22,10 @@ has changed in them; each package version has a section of its own.
   - A page that blocks for more than 10 seconds during startup no longer loses
     healthy workers.
   - webpack and Rspack bundles no longer contain paths from the build machine.
+- **npm three.js loader:**
+  - Disposing the loader while `GLTFLoader` downloads a file no longer leaves
+    workers running. `preload()` now does nothing on a disposed loader.
+  - `setPriority()` and `setCache()` from three r187 apply to `.drc` files.
 
 ## [0.7.0] - 2027-01-01
 

@@ -690,12 +690,54 @@ assert.equal(loader.pool, reused, 'explicit reuse keeps the workers warm');
 
 const cancelled = assert.rejects(parseAgain(streams.cloud.slice().buffer), /disposed/);
 loader.dispose();
-loader.preload();
 const warmed = loader.pool;
 await Promise.all([cancelled, warmed.preload()]);
 await parseAgain(streams.cloud.slice().buffer);
 assert.equal(loader.pool, warmed, 'old callbacks must not close a new pool');
 loader.dispose();
+
+// GLTFLoader preloads the loader for each file, also for one that arrives
+// after the component that asked for it has gone.
+const running = new Set();
+let started = 0;
+threads.Worker = class extends NodeWorker {
+  constructor(url, options) {
+    super(url, options);
+    started++;
+    running.add(this);
+    this.on('exit', () => running.delete(this));
+  }
+};
+const late = new DRACOLoader(undefined, { workers: 2 });
+late.dispose();
+const lateModel = await new GLTFLoader().setDRACOLoader(late).parseAsync((await fixture('bun_zipper.glb')).buffer, '');
+assert.ok(lateModel.scene);
+for (let wait = 0; running.size && wait < 40; wait++) await new Promise((resolve) => setTimeout(resolve, 50));
+assert.ok(started > 0, 'the late model decodes on a worker');
+assert.equal(running.size, 0, 'no worker outlives a late model');
+threads.Worker = NodeWorker;
+
+// three forwards these to its file loader from r187.
+const seen = {};
+const hinted = new DRACOLoader(undefined, { workers: 0 });
+Object.assign(hinted, { priority: 'high', cache: 'no-store' });
+const originals = { load: FileLoader.prototype.load, setPriority: FileLoader.prototype.setPriority, setCache: FileLoader.prototype.setCache };
+try {
+  FileLoader.prototype.load = () => {};
+  FileLoader.prototype.setPriority = (value) => { seen.priority = value; };
+  FileLoader.prototype.setCache = (value) => { seen.cache = value; };
+  hinted.load('one.drc', () => {});
+  assert.deepEqual(seen, { priority: 'high', cache: 'no-store' });
+  delete FileLoader.prototype.setPriority;
+  delete FileLoader.prototype.setCache;
+  hinted.load('two.drc', () => {});
+} finally {
+  for (const [name, method] of Object.entries(originals)) {
+    if (method) FileLoader.prototype[name] = method;
+    else delete FileLoader.prototype[name];
+  }
+  hinted.dispose();
+}
 
 const shared = createDecoderPool({ workers: 1 });
 const firstLoader = new DRACOLoader(undefined, { pool: shared });

@@ -54,6 +54,9 @@ export class DRACOLoader extends ThreeDRACOLoader {
     // A file response belongs to the load that started it. Calling our public
     // parse() here would reactivate a loader disposed while the file was in flight.
     const file = new FileLoader(this.manager);
+    // three has these from r187.
+    file.setPriority?.(this.priority);
+    file.setCache?.(this.cache);
     file.setPath(this.path);
     file.setResponseType('arraybuffer');
     file.setRequestHeader(this.requestHeader);
@@ -121,7 +124,9 @@ export class DRACOLoader extends ThreeDRACOLoader {
   }
 
   preload() {
-    this.#disposed = false;
+    // GLTFLoader calls this for a file that arrives after dispose(), when
+    // nobody is left to close the workers.
+    if (this.#disposed) return this;
     // Keep three's chainable API. The pool reports startup failure and a
     // later decode can retry the wasm load.
     this.pool.preload().catch(() => {});
