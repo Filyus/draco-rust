@@ -70,6 +70,7 @@ fn cpp_and_rust_decode_fingerprints_match_for_mesh_fixtures() {
         "production_draco/test_pos_color.mesh_eb.v2.2.pos_color.drc",
         "octahedral_transform_2/icosphere.sequential.transform_2.drc",
         "octahedral_transform_2/icosphere.edgebreaker.transform_2.drc",
+        "mixed_attribute_encodings/grid.sequential.drc",
     ];
 
     let cases = cases

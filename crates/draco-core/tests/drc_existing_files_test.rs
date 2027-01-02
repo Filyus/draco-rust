@@ -8,7 +8,7 @@ use draco_core::draco_types::DataType;
 use draco_core::encoder_buffer::EncoderBuffer;
 use draco_core::encoder_options::EncoderOptions;
 use draco_core::geometry_attribute::{GeometryAttributeType, PointAttribute};
-use draco_core::geometry_indices::PointIndex;
+use draco_core::geometry_indices::{FaceIndex, PointIndex};
 use draco_core::mesh::Mesh;
 use draco_core::mesh_decoder::MeshDecoder;
 use draco_core::mesh_encoder::MeshEncoder;
@@ -580,6 +580,60 @@ fn version_22_transform_2_normals_match_draco_1_5_9() {
         assert_eq!(actual.len(), golden.len(), "{stem}: point count");
         assert!(actual == golden, "{stem}: normals differ from Draco 1.5.9");
     }
+}
+
+/// Raw, quantized and integer attributes in one sequential mesh.
+/// `testdata/mixed_attribute_encodings/README.md` describes the stream. Every
+/// value must match the Draco 1.5.9 decoder bit for bit, in point order.
+#[test]
+fn mixed_attribute_encodings_match_draco_1_5_9() {
+    let dir = repo_testdata_dir().join("mixed_attribute_encodings");
+    let bytes = read_file_bytes(&dir.join("grid.sequential.drc"));
+    let (major, minor, geometry_type, method) = parse_header(&bytes);
+    assert_eq!((major, minor, method), (2, 2, 0));
+    assert_eq!(geometry_type, EncodedGeometryType::TriangularMesh);
+
+    let mut mesh = Mesh::new();
+    MeshDecoder::new()
+        .decode(&mut DecoderBuffer::new(&bytes), &mut mesh)
+        .expect("decode");
+    assert_eq!((mesh.num_points(), mesh.num_faces()), (25, 32));
+
+    let golden = read_file_bytes(&dir.join("grid.sequential.golden.bin"));
+    let mut rest = golden.as_slice();
+    let expected = [
+        (GeometryAttributeType::Position, DataType::Float32, 3),
+        (GeometryAttributeType::Generic, DataType::Float32, 3),
+        (GeometryAttributeType::TexCoord, DataType::Float32, 2),
+        (GeometryAttributeType::Generic, DataType::Uint8, 4),
+        (GeometryAttributeType::Color, DataType::Uint8, 4),
+    ];
+    assert_eq!(mesh.num_attributes() as usize, expected.len());
+    for (id, layout) in expected.into_iter().enumerate() {
+        let attribute = mesh.attribute(id as i32);
+        assert_eq!(attribute.unique_id(), id as u32);
+        assert_eq!(
+            (
+                attribute.attribute_type(),
+                attribute.data_type(),
+                attribute.num_components()
+            ),
+            layout,
+            "attribute {id}"
+        );
+        let values = attribute
+            .read_packed_bytes(mesh.num_points())
+            .expect("packed values");
+        let (golden_values, tail) = rest.split_at(values.len());
+        assert_eq!(values, golden_values, "attribute {id}");
+        rest = tail;
+    }
+
+    let faces = (0..mesh.num_faces() as u32)
+        .flat_map(|face| mesh.face(FaceIndex(face)))
+        .flat_map(|point| point.0.to_le_bytes())
+        .collect::<Vec<_>>();
+    assert_eq!(faces, rest, "faces");
 }
 
 #[test]
